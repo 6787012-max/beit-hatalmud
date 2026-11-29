@@ -72,8 +72,8 @@
     const money = ['pettycash', 'exporter', 'trips', 'ads', 'prints'];
     // מלמד: כל מעקב הלמידה — מעקב, נוכחות, מבחנים, מעקב קריאה ודרכון.
     // **בלי תל"א**: זו תכנית חינוכית אישית שנכתבת ע"י המחנך והצוות הרב-מקצועי.
-    const entry = ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'passport', 'weekly', 'prints'];
-    const nonMoney = ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'weekly', 'tla', 'passport', 'students', 'medical', 'incidents', 'forms', 'calendar', 'trips', 'reports', 'exporter', 'ads', 'prints'];
+    const entry = ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'passport', 'weekly', 'prints', 'studentcontacts'];
+    const nonMoney = ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'weekly', 'tla', 'passport', 'students', 'studentcontacts', 'medical', 'incidents', 'forms', 'calendar', 'trips', 'reports', 'exporter', 'ads', 'prints'];
     switch (role) {
       case 'מנהל':  return { perms: null, mode: 'full', scoped: false };          // הכל + שינויים + כספים
       case 'מפקח':  return { perms: null, mode: 'readonly', scoped: false };       // הכל, ללא שינויים
@@ -99,6 +99,8 @@
     const caps = roleCaps(u.role);
     // הרשאות מסך: אם המנהל הגדיר perms פרטניות למשתמש — הן גוברות; אחרת ברירת-מחדל לפי התפקיד
     A.perms = (u.perms && u.perms.length) ? u.perms : caps.perms;
+    // מי שמורשה למעקב ההתנהגות בהרשאות פרטניות (למשל מלמד עם perms מפורשים) מקבל גם פרטי תלמידים
+    if (A.perms && A.perms.includes('behavior') && !A.perms.includes('studentcontacts')) A.perms = A.perms.concat(['studentcontacts']);
     // רמת גישה: אם המנהל הגדיר למשתמש override (full/readonly/writeonly) — גובר על ברירת-המחדל של התפקיד
     A.mode = (u.access_mode && ['full', 'readonly', 'writeonly'].includes(u.access_mode)) ? u.access_mode : caps.mode;
     A.scope = null;                    // null = הכל; מערך = כיתות מורשות

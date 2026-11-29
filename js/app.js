@@ -25,6 +25,9 @@
     { id: 'tla',           label: 'תל"א',             icon: 'bi-journal-bookmark', group: G1, color: '#8a5a2b' },
     { id: 'passport',      label: 'דרכון',            icon: 'bi-passport',        group: G1, color: '#b7791f' },
     { id: 'students',      label: 'תלמידים',          icon: 'bi-people-fill',     group: G2, color: '#2b7c98' },
+    // פרטי תלמידים: שם התלמיד ושמות/טלפונים/מיילים של האב והאם, קריאה בלבד (js/student-contacts.js).
+    // מוצג למי שמורשה למעקב ההתנהגות (ראו auth.js).
+    { id: 'studentcontacts', label: 'פרטי תלמידים',   icon: 'bi-person-lines-fill', group: G2, color: '#2b7c98' },
     { id: 'medical',       label: 'רפואי',            icon: 'bi-capsule',         group: G2, color: '#d35400' },
     // כדורים — לשונית נפרדת לרב קליין (ומנהל). הגישה נבדקת ב-Auth.canAccess ובשרת (can_manage_meds).
     { id: 'meds',          label: 'כדורים',           icon: 'bi-capsule-pill',    group: G2, color: '#c0392b' },
