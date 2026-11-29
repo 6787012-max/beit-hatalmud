@@ -162,7 +162,18 @@
   }
   async function renderHomeReports() {
     const box = $('#homeReports'); if (!box || !window.store) return;
-    box.innerHTML =
+    // הודעת "חדש" לצוות (29/11/2026, בקשת יוסף): עד 14/12/2026, רק למי שיש לו גישה לטאב, ניתנת לסגירה (נשמר במכשיר).
+    let whatsNew = '';
+    try {
+      const wnOk = Date.now() < Date.UTC(2026, 11, 14) && !localStorage.getItem('wn_studentcontacts_1129') &&
+        window.Auth && window.Auth.canAccess && window.Auth.canAccess('studentcontacts');
+      if (wnOk) whatsNew = '<div class="qr-card" id="wnStudentContacts"><div class="hrb-head">' +
+        '<h3 style="margin:0"><i class="bi bi-person-lines-fill"></i> חדש: טאב פרטי תלמידים</h3>' +
+        '<button class="btn-ghost sm" id="wnClose" title="סגירה"><i class="bi bi-x-lg"></i></button></div>' +
+        '<div style="margin:6px 0">שמות, טלפונים ומיילים של האבא ושל האמא, לכל התלמידים, לצפייה בלבד.</div>' +
+        '<a href="#studentcontacts" class="btn-primary sm" id="wnOpen">לפתיחת הטאב ←</a></div>';
+    } catch (_) {}
+    box.innerHTML = whatsNew +
       // סיכום AI על המוסד — לפי ההרשאות של המשתמש (הנתונים נאספים בשמו, דרך RLS)
       '<div class="qr-card"><div class="hrb-head"><h3 style="margin:0">' +
         '<i class="bi bi-stars"></i> תמונת מצב — ניתוח AI</h3></div>' +
@@ -175,6 +186,11 @@
     if (window.cv3AI) setTimeout(() => window.cv3AI.renderOrg($('#homeAiSum')), 80);
     const nb = $('#homeNewReport'); if (nb) nb.addEventListener('click', () => showPage('behavior'));
     const al = $('#homeAllReports'); if (al) al.addEventListener('click', (e) => { e.preventDefault(); showPage('behavior'); });
+    const wnc = $('#wnClose'); if (wnc) wnc.addEventListener('click', () => {
+      try { localStorage.setItem('wn_studentcontacts_1129', '1'); } catch (_) {}
+      const w = $('#wnStudentContacts'); if (w) w.remove();
+    });
+    const wno = $('#wnOpen'); if (wno) wno.addEventListener('click', (e) => { e.preventDefault(); showPage('studentcontacts'); });
     try {
       if (window.Author) await window.Author.load();
       const [studs, cats, evs, allCmts] = await Promise.all([
