@@ -47,14 +47,44 @@
   // השם מגיע מ-staff_names, והתפקיד נשמר בשותפות עצמה.
   const ROLE_OPTIONS = ['מחנך', 'מטפל רגשי', 'מורה לקריאה', 'מורה פרטי', 'סייעת', 'מנהל חינוכי', 'יועצת'];
   const roleDatalist = id => '<datalist id="' + id + '">' + ROLE_OPTIONS.map(r => '<option value="' + esc(r) + '"></option>').join('') + '</datalist>';
+  // רשימת הבחירה: בדיוק האנשים שהוגדרו במסד (איש צוות לפי מזהה, או אדם מהרשימה הנפרדת של התל"א),
+  // עם תפקיד לתצוגה. מגיעה מ-RPC tla_picker_list. אם הטעינה נכשלת מציגים הודעה, ולא נופלים לרשימת כל הצוות.
+  let _pickCache = null;
+  async function pickerList() {
+    if (_pickCache) return _pickCache;
+    try {
+      const { data, error } = await window.sb.rpc('tla_picker_list');
+      if (error) throw error;
+      _pickCache = { ok: true, list: (data || []).map(r => ({ key: r.kind + ':' + r.id, kind: r.kind, id: r.id, name: r.name, role: r.role || '' })) };
+    } catch (_) { _pickCache = { ok: false, list: [] }; }
+    return _pickCache;
+  }
+  let _pickWarned = false;
+  function warnPickerOnce() {
+    if (_pickWarned) return; _pickWarned = true;
+    window.UI.toast('רשימת אנשי הצוות לבחירה לא נטענה. שותפים שמורים נשמרים, אפשר לנסות לרענן את העמוד.', 'err');
+  }
+  // שותפים שמורים משני מקורות: איש צוות (student_partners) ואדם מהרשימה הנפרדת (student_partner_people).
+  // כשל בטעינת אחד המקורות לא מעלים את השני, ושותף שהשם שלו לא נטען מוצג בשם ניטרלי ולא נעלם.
   async function partnersOf(sid) {
     if (!sid) return [];
     const names = await staffNames();
     const rows = (await S.list('student_partners', { eq: { student_id: sid } })) || [];
-    return rows.map(r => {
+    const out = rows.map(r => {
       const n = names.find(x => x.id == r.staff_id);
-      return n ? { id: r.id, staff_id: r.staff_id, name: n.name, role: r.role || '' } : null;
+      return n ? { id: r.id, src: 'staff', key: 'staff:' + r.staff_id, staff_id: r.staff_id, name: n.name, role: r.role || '' } : null;
     }).filter(Boolean);
+    const prow = (await S.list('student_partner_people', { eq: { student_id: sid } })) || [];
+    if (prow.length) {
+      const pk = await pickerList();
+      if (!pk.ok) warnPickerOnce();
+      prow.forEach(r => {
+        const n = pk.list.find(x => x.kind === 'person' && x.id == r.person_id);
+        out.push({ id: r.id, src: 'person', key: 'person:' + r.person_id, person_id: r.person_id,
+          name: n ? n.name : 'שותף (השם לא נטען)', role: r.role || '' });
+      });
+    }
+    return out;
   }
   // יוסף 26/11: יעד הוא אובייקט {text, acts, eval_form, eval_sum, notes}.
   // acts = מה כל איש צוות עושה ליעד הזה: [{who, what}]. מחרוזת ישנה ב-goals_list נקראת כ-{text} בלבד.
@@ -330,41 +360,48 @@
     ensureGoalCss();
     const box = host.querySelector('#tpPartnersBox');
     if (!box || !plan.student_id) return;
-    const names = await staffNames();
+    const pk = await pickerList();
+    if (!pk.ok) warnPickerOnce();
     const cur = await partnersOf(plan.student_id);
-    const free = names.filter(n => !cur.some(c => c.staff_id == n.id));
+    const free = pk.list.filter(n => !cur.some(c => c.key === n.key));
     box.innerHTML = '<h3><i class="bi bi-people"></i> שותפים בלמידה</h3>' +
       '<p class="login-hint" style="margin:0 0 8px">אנשי הצוות שמלווים את התלמיד הזה ותפקיד כל אחד. בעורך היעדים יופיעו לבחירה רק השותפים האלה.</p>' +
       (cur.length
-        ? '<div class="tla-plist">' + cur.map(c => '<div class="tla-prow" data-pid="' + c.id + '"><span class="tla-pname">' + esc(c.name) + '</span>' +
+        ? '<div class="tla-plist">' + cur.map(c => '<div class="tla-prow" data-pid="' + c.id + '" data-src="' + c.src + '"><span class="tla-pname">' + esc(c.name) + '</span>' +
             '<input class="inp mb0 tla-prole" list="tlaRolesP" value="' + esc(c.role) + '" placeholder="תפקיד">' +
             '<button type="button" class="mini danger tla-pdel" title="הסר שותף"><i class="bi bi-trash"></i></button></div>').join('') + '</div>'
         : '<p class="login-hint">עדיין לא הוגדרו שותפים בלמידה לתלמיד.</p>') +
-      '<div class="tla-srow" style="margin-top:8px"><select class="inp mb0" id="tpPick"><option value="">בחירת איש צוות…</option>' +
-        free.map(n => '<option value="' + n.id + '">' + esc(n.name) + (n.role_label ? ' — ' + esc(n.role_label) : '') + '</option>').join('') +
+      '<div class="tla-srow" style="margin-top:8px"><select class="inp mb0" id="tpPick"><option value="">' + (pk.ok ? 'בחירת איש צוות…' : 'הרשימה לא נטענה') + '</option>' +
+        free.map(n => '<option value="' + esc(n.key) + '">' + esc(n.name) + (n.role ? ' — ' + esc(n.role) : '') + '</option>').join('') +
       '</select><input class="inp mb0" list="tlaRolesP" id="tpPickRole" placeholder="תפקיד בתכנית">' +
       '<button class="btn-ghost sm" id="tpAddP" type="button"><i class="bi bi-plus-lg"></i> הוספה</button></div>' +
       roleDatalist('tlaRolesP');
+    // בבחירת אדם התפקיד שלו מהרשימה נכנס לשדה התפקיד, וניתן לעריכה לפני ההוספה.
+    box.querySelector('#tpPick').addEventListener('change', e => {
+      const it = pk.list.find(x => x.key === e.target.value);
+      const ri = box.querySelector('#tpPickRole');
+      if (it && !ri.value.trim()) ri.value = it.role || '';
+    });
     box.querySelector('#tpAddP').addEventListener('click', async () => {
-      const sid = +box.querySelector('#tpPick').value;
-      if (!sid) { window.UI.toast('בוחרים איש צוות מהרשימה', 'err'); return; }
+      const it = pk.list.find(x => x.key === box.querySelector('#tpPick').value);
+      if (!it) { window.UI.toast('בוחרים איש צוות מהרשימה', 'err'); return; }
       const role = box.querySelector('#tpPickRole').value.trim() || null;
-      const r = await S.add('student_partners', {
-        student_id: plan.student_id, staff_id: sid, role: role,
-        created_by: (window.currentUser && window.currentUser.id) || null,
-      });
+      const by = (window.currentUser && window.currentUser.id) || null;
+      const r = it.kind === 'person'
+        ? await S.add('student_partner_people', { student_id: plan.student_id, person_id: it.id, role: role, created_by: by })
+        : await S.add('student_partners', { student_id: plan.student_id, staff_id: it.id, role: role, created_by: by });
       if (!r.ok) { window.UI.toast('לא נשמר: ' + (r.error || 'כבר שותף לתלמיד'), 'err'); return; }
       window.UI.toast('נוסף'); drawPartners(host, plan);
     });
     box.querySelectorAll('.tla-prole').forEach(inp => inp.addEventListener('change', async () => {
-      const pid = +inp.closest('.tla-prow').dataset.pid;
-      const r = await S.update('student_partners', pid, { role: inp.value.trim() || null });
+      const row = inp.closest('.tla-prow'), pid = +row.dataset.pid;
+      const r = await S.update(row.dataset.src === 'person' ? 'student_partner_people' : 'student_partners', pid, { role: inp.value.trim() || null });
       window.UI.toast(r.ok ? 'נשמר' : 'לא נשמר', r.ok ? undefined : 'err');
     }));
     box.querySelectorAll('.tla-pdel').forEach(b => b.addEventListener('click', async () => {
-      const pid = +b.closest('.tla-prow').dataset.pid;
+      const row = b.closest('.tla-prow'), pid = +row.dataset.pid;
       if (!await window.UI.confirm('להסיר את השותף הזה מהתלמיד?')) return;
-      const r = await S.remove('student_partners', pid);
+      const r = await S.remove(row.dataset.src === 'person' ? 'student_partner_people' : 'student_partners', pid);
       if (!r.ok) { window.UI.toast('לא הוסר', 'err'); return; }
       drawPartners(host, plan);
     }));
