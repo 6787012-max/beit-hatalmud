@@ -662,12 +662,11 @@
       if (!base) { window.UI.toast('קודם למלא את קו הבסיס', 'err'); return; }
       const topEl = el.querySelector('#g_top');
       readDom();
-      // ההצעה עובדת רק לפי השותפים בלמידה. בלי שותפים לא מציעים, ולא נופלים לתפקידים כלליים
-      if (!M.staff.some(s => s.who)) { window.UI.toast('קודם מגדירים שותפים בלמידה לתלמיד בדף ההכנה', 'err'); return; }
       const hasGoals = M.goals.some(x => x.text.trim());
       if ((topEl.value.trim() || hasGoals) && !confirm('ההצעה תחליף את מטרת העל והיעדים שכבר כתובים. ההערכות וההערות נשארות לפי סדר היעדים. להמשיך?')) return;
+      const usingDefault = !M.staff.some(s => s.who);
       // ההצעה עובדת לפי תפקיד בלבד (בלי שמות). שני אנשים באותו תפקיד: "מחנך 1", "מחנך 2"
-      const who = roleLabels(M.staff.filter(s => s.who)).map(x => x.label);
+      const who = roleLabels(usingDefault ? DEFAULT_ROLES.map(w => ({ who: w, role: '' })) : M.staff.filter(s => s.who)).map(x => x.label);
       const domain = el.querySelector('#g_dom').value.trim();
       // נשלח: דף ההכנה, התחום, קו הבסיס ותפקידי הצוות. בלי שם התלמיד, ומוחקים ת"ז וטלפונים.
       const scrub = s => String(s || '').replace(/\b\d{9}\b/g, '[ת"ז]').replace(/\b0\d{1,2}-?\d{7}\b/g, '[טלפון]').trim();
@@ -699,6 +698,7 @@
           : { text: String(x && x.text || '').trim(), acts: Array.isArray(x && x.acts) ? x.acts : [] }).filter(x => x.text);
         if (!goals.length) throw new Error('לא התקבלו יעדים');
         topEl.value = String(out.top_goal).trim();
+        if (usingDefault) M.staff = DEFAULT_ROLES.map(w => ({ sid: M.nextSid++, who: w, what: '', role: '' }));
         const pairs = roleLabels(M.staff.filter(s => s.who));
         // הערכות והערות נשארות לפי סדר היעדים, כדי שלא יאבדו
         const oldGoals = M.goals;
