@@ -2,9 +2,9 @@
 // network-first לנכסי האפליקציה: תיקון/עדכון שנפרס מגיע למשתמש מיד.
 // ה-cache משמש רק כגיבוי כשאין רשת. (cache-first עם CACHE קבוע גרם לכך
 // שמשתמש שטען את האתר פעם אחת המשיך לקבל את הגרסה הישנה לנצח.)
-const CACHE = 'cv3-v122';
+const CACHE = 'cv3-v123';
 const ASSETS = ['./', 'index.html', 'css/main.css', 'css/ads-editor.css', 'manifest.webmanifest', 'favicon.svg', 'icon-192.png',
-  'js/config.js', 'js/phone-utils.js', 'js/supabase.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sortui.js', 'js/auth.js',
+  'js/config.js', 'js/phone-utils.js', 'js/session-store.js', 'js/supabase.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sortui.js', 'js/auth.js',
   'js/author.js', 'js/students.js', 'js/student-contacts.js', 'js/picker.js', 'js/behavior.js', 'js/tla.js', 'js/tla-autofill.js', 'js/letter.js', 'js/form-templates.js', 'css/letter.css', 'js/passport.js', 'js/medical.js', 'js/meds-info.js', 'js/meds.js', 'js/books.js', 'js/reading-assess.js', 'js/writing-track.js', 'js/certificate.js', 'js/tracking.js', 'js/dashboard.js',
   'js/admin.js', 'js/pettycash.js', 'js/lobby.js', 'js/forms.js', 'js/teacher.js', 'js/tasks.js',
   'js/calendar.js', 'js/trips.js', 'js/staffcard.js', 'js/guide-data.js', 'js/help.js', 'js/yemot.js', 'js/yemot-line.js', 'js/voicereports.js', 'js/messaging.js', 'js/asifa.js', 'js/asifa-staff.js', 'js/app.js',

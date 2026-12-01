@@ -17,10 +17,15 @@
         '<div class="login-logo"><img src="img/logo.png" alt="לוגו המכינה" class="login-logo-img"></div>' +
         '<h2>כניסה למערכת</h2>' +
         '<p class="login-sub">מערכת מעקב — מכינה בית התלמוד</p>' +
-        '<label class="lbl">' + (DEMO ? 'שם משתמש' : 'מספר טלפון') + '</label>' +
-        '<input type="text" id="loginTz" class="inp" placeholder="' + (DEMO ? 'השם המלא שלך' : 'מספר הטלפון שלך') + '" autocomplete="username"' + (DEMO ? '' : ' inputmode="tel"') + '>' +
-        '<label class="lbl">סיסמה</label>' +
-        '<input type="password" id="loginPw" class="inp" placeholder="סיסמה (בפעם הראשונה — מספר הטלפון)" autocomplete="current-password">' +
+        '<div id="loginAuto" class="login-msg" role="status"></div>' +
+        // autocomplete=off + readonly עד מגע + ניקוי מושהה: מצמצמים מילוי אוטומטי של מנהל הסיסמאות במחשב משותף.
+        '<label class="lbl" for="loginTz">' + (DEMO ? 'שם משתמש' : 'מספר טלפון') + '</label>' +
+        '<input type="text" id="loginTz" name="bht_id" class="inp" placeholder="' + (DEMO ? 'השם המלא שלך' : 'מספר הטלפון שלך') + '" autocomplete="off" autocapitalize="off" spellcheck="false" readonly' + (DEMO ? '' : ' inputmode="tel"') + '>' +
+        '<label class="lbl" for="loginPw">סיסמה</label>' +
+        '<input type="password" id="loginPw" name="bht_secret" class="inp" placeholder="סיסמה (בפעם הראשונה — מספר הטלפון)" autocomplete="off" readonly>' +
+        (DEMO ? '' :
+          '<label class="login-personal" for="loginPersonal"><input type="checkbox" id="loginPersonal"> <span>זה המכשיר האישי שלי, להשאיר אותי מחובר</span></label>' +
+          '<p class="login-hint login-personal-hint">אל תסמנו במחשב של חדר הרמי"ם או בכל מחשב משותף.</p>') +
         '<button class="btn-primary" id="loginBtn"><i class="bi bi-box-arrow-in-left"></i> כניסה</button>' +
         '<div id="loginMsg" class="login-msg"></div>' +
         (DEMO
@@ -30,7 +35,48 @@
     $('#pages').appendChild(sec);
     $('#loginBtn').addEventListener('click', doLogin);
     $('#loginPw').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+    $('#loginTz').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+    const pc = $('#loginPersonal');
+    if (pc) pc.checked = !!(window.SessionStore && window.SessionStore.isPersonal());
+    setupLoginFields();
+    if (window.SessionStore && window.SessionStore.autoReason) {
+      $('#loginAuto').textContent = 'החיבור נותק אוטומטית כי האתר נסגר. נא להיכנס מחדש.';
+    }
   }
+
+  // ── שדות כניסה נקיים במחשב משותף ──────────────────────────────────────
+  // אתר לא יכול לחסום מנהל סיסמאות של הדפדפן; מצמצמים: readonly עד שהמשתמש נוגע בשדה,
+  // וניקוי מושהה של מה שהדפדפן מילא לפני שהמשתמש הקליד משהו. הקלדה של המשתמש לעולם לא נמחקת.
+  let userTyped = false;
+  function loginFields() { return [$('#loginTz'), $('#loginPw')].filter(Boolean); }
+  function clearLoginFields() {
+    userTyped = false;
+    loginFields().forEach(f => { f.value = ''; f.readOnly = true; });
+    const pc = $('#loginPersonal');
+    if (pc) pc.checked = !!(window.SessionStore && window.SessionStore.isPersonal());
+  }
+  function scrubAutofill() {
+    if (userTyped) return;
+    loginFields().forEach(f => { if (f.value) f.value = ''; });
+  }
+  function setupLoginFields() {
+    loginFields().forEach(f => {
+      const unlock = () => { f.readOnly = false; };
+      f.addEventListener('pointerdown', unlock);
+      f.addEventListener('touchstart', unlock, { passive: true });
+      f.addEventListener('focus', () => { unlock(); scrubAutofill(); });
+      // סימן שהמשתמש עצמו מקליד/מדביק (ולא מילוי אוטומטי): מרגע זה לא מנקים.
+      ['keydown', 'beforeinput', 'paste', 'compositionstart'].forEach(ev =>
+        f.addEventListener(ev, () => { userTyped = true; }));
+    });
+    [0, 150, 500, 1200, 2500].forEach(ms => setTimeout(scrubAutofill, ms));
+  }
+  // חזרה מ-bfcache: הדף משוחזר כמו שהיה, כולל מה שנכתב בשדות.
+  window.addEventListener('pageshow', e => {
+    if (!e.persisted) return;
+    if (!DEMO && A.currentUser && window.SessionStore && !window.SessionStore.hasSession()) { location.reload(); return; }
+    if (!A.currentUser) clearLoginFields();
+  });
 
   async function doLogin() {
     const id = ($('#loginTz').value || '').trim();
@@ -44,6 +90,7 @@
       const u = users.find(x => (x.name === id || x.tz === id || x.phone === id) && x.password === pw && x.active !== false);
       if (!u) { msg.textContent = 'שם או סיסמה שגויים.'; return; }
       msg.textContent = '';
+      clearLoginFields();
       await setUser({ id: u.id, name: u.name, role: u.role, tz: u.tz, perms: u.perms });
     } else {
       // Supabase: המזהה ממופה למייל סינתטי; הסיסמה מאומתת בצד-שרת (hashed).
@@ -55,14 +102,21 @@
       if (id.includes('@')) email = id;
       else if (/^[0-9()+\-\s]+$/.test(id)) email = id.replace(/[^0-9]/g, '') + '@bht.co.il';
       else { usedName = true; email = id + '@bht.co.il'; }
+      // מסמנים "מכשיר אישי" לפני הכניסה, כדי שהחיבור ייכתב לאחסון הנכון.
+      const SSt = window.SessionStore;
+      const prevPersonal = SSt ? SSt.isPersonal() : false;
+      const pcb = $('#loginPersonal');
+      if (SSt) SSt.setPersonal(!!(pcb && pcb.checked));
       const { error } = await window.sb.auth.signInWithPassword({ email, password: pw });
       if (error) {
+        if (SSt) SSt.setPersonal(prevPersonal);
         msg.textContent = usedName
           ? 'כניסה עם שם אינה נתמכת — נא להזין את מספר הטלפון שלך.'
           : 'מספר טלפון או סיסמה שגויים.';
         return;
       }
       msg.textContent = '';   // onAuthStateChange יטען את הפרופיל
+      clearLoginFields();     // לא משאירים טלפון וסיסמה בשדות אחרי כניסה
     }
   }
 
@@ -137,7 +191,7 @@
         (A.currentUser.name || '') + ' · ' + (A.currentUser.role || '') + '</span>' +
         '<button class="icon-btn" id="pwBtn" title="שינוי סיסמה" aria-label="שינוי סיסמה"><i class="bi bi-key"></i></button>' +
         '<button class="icon-btn" id="helpBtn" title="עזרה והדרכה" aria-label="עזרה"><i class="bi bi-question-lg"></i></button>' +
-        '<button class="icon-btn" id="logoutBtn" title="יציאה" aria-label="יציאה"><i class="bi bi-box-arrow-right"></i></button>';
+        '<button class="logout-btn" id="logoutBtn" type="button" title="יציאה מהמערכת" aria-label="יציאה"><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span>יציאה</span></button>';
       const pb = $('#pwBtn'); if (pb) pb.addEventListener('click', changeOwnPassword);
       const hb = $('#helpBtn'); if (hb) hb.addEventListener('click', () => { if (window.cv3Help) { const a = document.querySelector('.page.active'); const id = a ? (a.id || '').replace('page-', '') : ''; window.cv3Help(id && id !== 'home' ? id : null); } });
       const lb = $('#logoutBtn'); if (lb) lb.addEventListener('click', logout);
@@ -255,12 +309,31 @@
     });
   }
 
+  // יציאה: מנתקת רק את המכשיר הזה (scope local). גם אם הרשת נפלה, החיבור המקומי נמחק תמיד,
+  // הסימון "מכשיר אישי" מתבטל, ובמצב חי הדף נטען מחדש כדי שנתוני המשתמש הקודם לא יישארו בזיכרון.
+  // אין באתר מנגנון אזהרה על עריכה שלא נשמרה (beforeunload קיים רק בדף הציבורי asifa-review), ולכן אין מה לכבד.
+  let loggingOut = false;
   async function logout() {
-    if (!DEMO && window.sb) { try { await window.sb.auth.signOut(); } catch (_) {} }
+    if (loggingOut) return;
+    loggingOut = true;
+    const btn = $('#logoutBtn'); if (btn) btn.disabled = true;
+    if (!DEMO && window.sb) {
+      try {
+        await Promise.race([
+          window.sb.auth.signOut({ scope: 'local' }),
+          new Promise(r => setTimeout(r, 3500))
+        ]);
+      } catch (_) {}
+      try { await Promise.race([window.sb.auth.stopAutoRefresh(), new Promise(r => setTimeout(r, 500))]); } catch (_) {}
+    }
+    if (window.SessionStore) window.SessionStore.clearAll();
     A.currentUser = null; window.currentUser = null; A.pwOk = false;
     document.body.classList.remove('mode-readonly', 'mode-writeonly');
     renderUserInfo();
-    if (window.showPage) window.showPage('login');
+    clearLoginFields();
+    if (DEMO) { loggingOut = false; if (window.showPage) window.showPage('login'); return; }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+    location.reload();
   }
 
   async function loadProfile(user) {
@@ -287,7 +360,7 @@
           // אל תטען מחדש ואל תחזור לבית אם זה אותו משתמש (רענון טוקן/מעבר טאב מפעילים את האירוע הזה) — רק אם התחלף
           if (!A.currentUser || A.currentUser.id !== s.user.id) await loadProfile(s.user);
         } else if (A.currentUser) {
-          A.currentUser = null; window.currentUser = null; renderUserInfo(); if (window.showPage) window.showPage('login');
+          A.currentUser = null; window.currentUser = null; renderUserInfo(); clearLoginFields(); if (window.showPage) window.showPage('login');
         }
       });
     } catch (_) { if (window.showPage) window.showPage('login'); }

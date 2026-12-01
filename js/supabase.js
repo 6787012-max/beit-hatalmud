@@ -17,7 +17,13 @@
     console.error('[cheder-v3] supabase-js לא נטענה — עוצר כדי לא לאבד נתונים.');
     return;
   }
+  // החיבור נשמר לפי js/session-store.js: ב-sessionStorage (נעלם בסגירת האתר) או,
+  // במכשיר שסומן אישי, ב-localStorage. אם הקובץ לא נטען, לא שומרים חיבור בכלל
+  // (עדיף להיכנס מחדש מאשר להשאיר חיבור קבוע במחשב משותף).
+  const store = window.SessionStore && window.SessionStore.adapter;
   window.sb = window.supabase.createClient(c.SUPABASE_URL, c.SUPABASE_ANON_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true },
+    auth: store
+      ? { persistSession: true, autoRefreshToken: true, storage: store }
+      : { persistSession: false, autoRefreshToken: true },
   });
 })();
