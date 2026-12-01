@@ -324,8 +324,9 @@
     if (!window.sb || !(window.Auth && window.Auth.currentUser)) return;
     const link = await rpc('print_nedarim_link'); const me = link.data[0];
     if (!me || !me.staff_id) return;
-    const [bal, jobs, credits] = await Promise.all([
+    const [bal, prices, jobs, credits] = await Promise.all([
       rpc('print_balances'),
+      window.db.list('print_prices', { order: 'size' }),
       window.sb.from('print_jobs').select('printed_at,qty,size,color,cost').eq('staff_id', me.staff_id).order('printed_at', { ascending: false }).limit(3),
       window.sb.from('print_credits').select('credited_at,amount,source').eq('staff_id', me.staff_id).order('credited_at', { ascending: false }).limit(3),
     ]);
@@ -338,10 +339,14 @@
     const b = Number(row.balance);
     host.innerHTML = '<div class="qr-card" style="margin:0 0 14px"><div class="card-h-row"><h3><i class="bi bi-printer"></i> יתרת ההדפסות שלי</h3>' +
       '<span style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn-ghost sm" target="_blank" rel="noopener" href="' + esc(nedarimUrl(me.mosad, me.groupe, me.staff_id, me.name)) + '"><i class="bi bi-credit-card"></i> טעינה בנדרים פלוס</a>' +
-      '<button class="btn-primary sm" onclick="showPage(\'prints\')"><i class="bi bi-list-ul"></i> כל ההיסטוריה</button></span></div>' +
+      '<button class="btn-ghost sm" onclick="showPage(\'prints\')"><i class="bi bi-list-ul"></i> כל ההיסטוריה</button>' +
+      '<button class="btn-primary sm" data-home-print><i class="bi bi-plus-lg"></i> עדכון הדפסות</button></span></div>' +
       '<div style="font-size:1.6rem;' + balCls(b) + '">' + money(b) + (b < 0 ? ' <span style="font-size:.9rem">— אין יתרה, יש לטעון</span>' : '') + '</div>' +
       (ev.length ? '<div class="tl-note" style="margin-top:4px">' + ev.map(e => fmtD(e.at) + ' · ' + esc(e.t) + ' · ' + (e.a >= 0 ? '+' : '') + money(e.a)).join('<br>') + '</div>' : '') +
       '</div>';
+    // בלי rows: הטופס האישי. הדיווח נרשם תמיד על איש הצוות המחובר, גם אצל מנהל.
+    host.querySelector('[data-home-print]').addEventListener('click', () =>
+      jobForm({ rows: [row], prices: prices.data || [] }, row, () => homeCard(host)));
   }
   window.cv3Prints = { homeCard };
 
