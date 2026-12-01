@@ -356,10 +356,15 @@
       if (session && session.user) await loadProfile(session.user);
       else if (window.showPage) window.showPage('login');
       window.sb.auth.onAuthStateChange(async (_e, s) => {
+        const SSt = window.SessionStore;
         if (s && s.user) {
+          // אירוע שהגיע מלשונית אחרת: המשתמש שלה אינו המשתמש של הלשונית הזאת.
+          if (SSt && SSt.sessionUserId() !== s.user.id) return;
           // אל תטען מחדש ואל תחזור לבית אם זה אותו משתמש (רענון טוקן/מעבר טאב מפעילים את האירוע הזה) — רק אם התחלף
           if (!A.currentUser || A.currentUser.id !== s.user.id) await loadProfile(s.user);
         } else if (A.currentUser) {
+          if (loggingOut) return;   // logout() מנקה ומרענן בעצמו
+          if (_e === 'SIGNED_OUT' && SSt) { SSt.clearAuth(); location.reload(); return; }
           A.currentUser = null; window.currentUser = null; renderUserInfo(); clearLoginFields(); if (window.showPage) window.showPage('login');
         }
       });

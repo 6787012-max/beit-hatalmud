@@ -18,6 +18,7 @@
   var AUTH_PREFIX = REF ? 'sb-' + REF + '-auth-token' : '';
   var PREF = 'cv3_personal_device';
   var ACT = 'cv3_last_active';
+  var OUT = 'cv3_logout_at';   // זמן היציאה האחרונה בדפדפן הזה: מנתק גם את שאר הלשוניות
   var GAP_MS = 120000, BEAT_MS = 20000;
   var mem = {};            // גיבוי בזיכרון כשהאחסון חסום או זורק שגיאה (החיבור יחזיק עד רענון)
   var autoReason = '';
@@ -73,6 +74,18 @@
     return authKeys(s).length > 0 || Object.keys(mem).some(function (k) { return k.indexOf(AUTH_PREFIX) === 0; });
   }
 
+  // מזהה המשתמש של החיבור ששמור בלשונית הזאת. לכל לשונית חיבור משלה, אבל Supabase משדר
+  // כניסה ויציאה בין לשוניות (BroadcastChannel), ולכן auth.js משווה לפני שהוא מציג משתמש.
+  function sessionUserId() {
+    try { return JSON.parse(adapter.getItem(AUTH_PREFIX)).user.id || ''; } catch (_) { return ''; }
+  }
+  // מוחק רק את החיבור של הלשונית הזאת (וגם את הקבוע), בלי לגעת בהעדפות.
+  function clearAuth() {
+    mem = {};
+    removeAuthKeys(ls());
+    removeAuthKeys(ss());
+  }
+
   // ביטול החיבור בצד השרת (המכשיר הזה בלבד), בלי לחכות. נכשל בשקט.
   function revokeRemote() {
     try {
@@ -94,9 +107,20 @@
     removeAuthKeys(ss());
     try { ss().removeItem(ACT); } catch (_) {}
     setPersonal(false);
+    // כתיבה ל-localStorage מפעילה אירוע storage בשאר הלשוניות, גם כשאין רשת.
+    try { ls().setItem(OUT, String(Date.now())); } catch (_) {}
+  }
+
+  // יצאו בלשונית אחרת אחרי שהלשונית הזאת הייתה פעילה לאחרונה (למשל לשונית שנסגרה ושוחזרה).
+  function loggedOutElsewhere() {
+    try {
+      var t = Number(ss().getItem(ACT)) || 0, o = Number(ls().getItem(OUT)) || 0;
+      return !!(t && o > t && authKeys(ss()).length);
+    } catch (_) { return false; }
   }
 
   function gapExpired() {
+    if (loggedOutElsewhere()) return true;
     if (isPersonal()) return false;
     var s = ss(); if (!s) return false;
     if (!authKeys(s).length) return false;
@@ -134,11 +158,22 @@
     beat();
   });
 
+  // יציאה בלשונית אחת מנתקת את כל הלשוניות של האתר באותו דפדפן. בלי זה לשונית שנייה
+  // הייתה מציגה מסך כניסה בזמן שהחיבור עוד שמור בה, ורענון היה מחזיר את המשתמש הקודם.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== OUT || !e.newValue) return;
+    var had = hasSession() || !!window.currentUser;
+    clearAuth();
+    if (had) location.reload();
+  });
+
   window.SessionStore = {
     adapter: adapter,
     isPersonal: isPersonal,
     setPersonal: setPersonal,
     hasSession: hasSession,
+    sessionUserId: sessionUserId,
+    clearAuth: clearAuth,
     clearAll: clearAll,
     get autoReason() { return autoReason; }
   };
