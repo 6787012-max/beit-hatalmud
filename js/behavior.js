@@ -740,9 +740,14 @@
         '<span class="tl-note" style="font-size:.78rem">לחיצה על שורה מסננת אליה</span></div>' +
         '<div id="byStats"></div></div>' : '') +
       '<div id="timeline"></div>' +
+      '<div style="text-align:center;margin:10px 0"><button type="button" class="btn-ghost sm" id="behMore" hidden></button></div>' +
       '<div id="evEmpty" class="empty-state" hidden><i class="bi bi-clipboard-check"></i><div>אין דיווחים עדיין — השתמש בדיווח המהיר למעלה</div></div>';
 
-    const fpick = window.cv3Picker.wire(page, 'f', () => draw());
+    // מציירים 50 דיווחים בכל פעם. הסינון, הספירות והייצוא עובדים על כל הנתונים.
+    const STEP = 50;
+    let limit = STEP;
+    const redraw = () => { limit = STEP; draw(); };       // שינוי סינון מתחיל מההתחלה
+    const fpick = window.cv3Picker.wire(page, 'f', () => redraw());
     wireSmart(page);
     let list = evs;
     const filtered = () => {
@@ -844,7 +849,7 @@
       host.querySelectorAll('.by-row').forEach(tr => tr.addEventListener('click', () => {
         const sel = page.querySelector('#fBy');
         sel.value = sel.value === tr.dataset.by ? '' : tr.dataset.by;   // לחיצה שנייה מבטלת
-        draw();
+        redraw();
       }));
     }
 
@@ -853,15 +858,19 @@
       drawByStats();
       const g = page.querySelector('#fGroup').value;
       if (!g) {
-        page.querySelector('#timeline').innerHTML = rows.map(itemHtml).join('');
+        page.querySelector('#timeline').innerHTML = rows.slice(0, limit).map(itemHtml).join('');
       } else {
         const groups = {};
         rows.forEach(e => { const k = groupKey(e, g); (groups[k] = groups[k] || []).push(e); });
+        let room = limit;
         page.querySelector('#timeline').innerHTML = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'he'))
-          .map(k => '<div class="group-sec"><h4 class="group-title" style="margin:14px 2px 6px;font-size:.95rem;color:var(--primary-dark)">' +
+          .map(k => { const part = groups[k].slice(0, Math.max(0, room)); room -= part.length; return !part.length ? '' : '<div class="group-sec"><h4 class="group-title" style="margin:14px 2px 6px;font-size:.95rem;color:var(--primary-dark)">' +
             esc(k) + ' <span style="color:var(--muted);font-weight:400">(' + groups[k].length + ')</span></h4>' +
-            groups[k].map(itemHtml).join('') + '</div>').join('');
+            part.map(itemHtml).join('') + '</div>'; }).join('');
       }
+      const more = page.querySelector('#behMore');
+      more.hidden = rows.length <= limit;
+      more.textContent = 'הצג עוד (' + Math.max(0, rows.length - limit) + ' נוספים)';
       page.querySelector('#evCount').textContent = rows.length + ' דיווחים';
       page.querySelector('#evEmpty').hidden = rows.length > 0;
       page.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
@@ -897,12 +906,13 @@
     page.querySelector('#timeline').addEventListener('click', ev => {
       const n = ev.target.closest('.nt'); if (n) n.classList.toggle('full');
     });
-    page.querySelector('#fCat').addEventListener('change', draw);
-    page.querySelector('#fStatus').addEventListener('change', draw);
+    page.querySelector('#behMore').addEventListener('click', () => { limit += STEP; draw(); });
+    page.querySelector('#fCat').addEventListener('change', redraw);
+    page.querySelector('#fStatus').addEventListener('change', redraw);
     const binBtn = page.querySelector('#behBin');
     if (binBtn) binBtn.addEventListener('click', () => openTrash({ onChange: async () => { list = await events(); draw(); } }));
-    const fByEl = page.querySelector('#fBy'); if (fByEl) fByEl.addEventListener('change', draw);
-    page.querySelector('#fGroup').addEventListener('change', draw);
+    const fByEl = page.querySelector('#fBy'); if (fByEl) fByEl.addEventListener('change', redraw);
+    page.querySelector('#fGroup').addEventListener('change', redraw);
     page.querySelector('#behCsv').addEventListener('click', () => {
       const head = ['תלמיד', 'סוג', 'חומרה', 'מצב', 'למעקב של', 'תאריך', 'שעה', 'הערה', 'נרשם ע"י', 'תפקיד'];
       const lines = [head.join(',')].concat(filtered().map(e =>

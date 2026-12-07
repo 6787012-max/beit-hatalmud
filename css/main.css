@@ -471,9 +471,21 @@ button.chip{border:none; cursor:pointer; font-family:inherit}
 .hr-subitem .hr-note{font-size:.82rem; -webkit-line-clamp:unset; overflow:visible}
 
 /* דף בית: תוכן ראשי + חלונית "מעקב דחוף" צדדית (נדבקת בגלילה במסך רחב) */
-.home-grid{display:grid; grid-template-columns:1fr 300px; gap:16px; align-items:start}
-.home-side{position:sticky; top:12px}
-@media (max-width:900px){ .home-grid{grid-template-columns:1fr} .home-side{position:static} }
+.home-grid{display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:16px; align-items:start}
+.home-grid>*{min-width:0}
+.home-side{position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto}
+#thFollowupWidget{max-height:60vh; overflow:auto}
+@media (max-width:900px){
+  .home-grid{grid-template-columns:minmax(0,1fr)}
+  .home-side{position:static; order:-1; max-height:55vh}
+  #thFollowupWidget{max-height:45vh}
+}
+@media (max-width:560px){
+  .hr-item{flex-wrap:wrap}
+  .hr-item>.tl-main{flex:1 1 calc(100% - 24px); min-width:0}
+  .hr-item>.tl-meta{white-space:normal}
+  .hr-item>.hr-act{margin-inline-start:auto}
+}
 .fu-widget-item{padding:9px 10px; border-bottom:1px solid var(--line)}
 .fu-widget-item:last-child{border-bottom:none}
 .fu-widget-item .fu-w-head{display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:.86rem; font-weight:700}

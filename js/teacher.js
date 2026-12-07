@@ -34,8 +34,8 @@
       '</span></button>';
     host.innerHTML =
       // טופס גרסה 2 (behavior.js → quickForm): מי (אפשר כמה) → מה קרה → כמה חמור → צריך המשך?
-      '<div class="teacher-card"><h3><i class="bi bi-lightning-charge"></i> דיווח מהיר</h3><div id="thForm"></div></div>' +
       '<div id="thFollowupWidget"></div>' +
+      '<div class="teacher-card"><h3><i class="bi bi-lightning-charge"></i> דיווח מהיר</h3><div id="thForm"></div></div>' +
       '<div class="teacher-actions">' + allowed.map(goBtn).join('') + '</div>';
     if (seq !== runSeq) return;
     if (window.cv3Behavior) window.cv3Behavior.renderFollowupWidget(host.querySelector('#thFollowupWidget'));
