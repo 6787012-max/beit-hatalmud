@@ -28,7 +28,9 @@
     if (!window.store) return;
     // טעינה מקבילה; מערכים מקומיים ששומרים על מצב ומתעדכנים בזיכרון (mutate + redraw) בלי לרענן מהשרת בכל פעם.
     const projects = await safe(window.store.list('projects'));
+    const t0 = Date.now();
     const tasks = await safe(window.store.list('tasks'));
+    const tasksFail = ((window.cv3ReadFail || {}).tasks || 0) >= t0;
     const students = await safe(window.cv3Students ? window.cv3Students.getStudents() : Promise.resolve([]));
     let staff = await safe(window.store.list('profiles'));      // חי: profiles
     if (!staff || !staff.length) staff = await safe(window.store.list('users')); // דמו/נפילה: users
@@ -156,7 +158,7 @@
             '<strong style="font-size:.92rem;color:var(--primary-dark)"><i class="bi ' + col.ic + '"></i> ' + col.label + '</strong>' +
             '<span class="det-badge" style="margin-inline-start:auto">' + items.length + '</span></div>' +
           '<div class="kb-list">' +
-            (items.length ? items.map(taskCard).join('') : '<div class="tl-note" style="text-align:center;padding:16px 6px;font-size:.8rem;opacity:.7">— אין משימות —</div>') +
+            (items.length ? items.map(taskCard).join('') : '<div class="tl-note" style="text-align:center;padding:16px 6px;font-size:.8rem;opacity:.7">' + (tasksFail ? 'לא נטען, נסו לרענן' : '— אין משימות —') + '</div>') +
           '</div></div>';
       }).join('');
       page.querySelector('#tskCount').textContent = rows.length + ' משימות בתצוגה';

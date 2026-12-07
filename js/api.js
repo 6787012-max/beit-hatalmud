@@ -32,6 +32,7 @@
         if (!explicitOrder && orderCol && (error.code === '42703' || /column .* does not exist/i.test(error.message || ''))) {
           noIdCol[table] = 1; orderCol = null; continue;
         }
+        (window.cv3ReadFail = window.cv3ReadFail || {})[table] = Date.now();   // מסכים מציגים "לא נטען" ולא "אין"
         return { ok: false, data: out, error: error.message };
       }
       out = out.concat(data || []);

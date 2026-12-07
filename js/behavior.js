@@ -228,8 +228,10 @@
 
   async function patternCard(sid) {
     const [studs, cls, ts, rules, all] = await Promise.all([students(), classes(), types(), rulesList(), events()]);
-    let att = [];
-    try { att = await window.store.byStudent('attendance', sid); } catch (_) {}
+    let att = [], attFail = false;
+    const t0 = Date.now();
+    try { att = await window.store.byStudent('attendance', sid); } catch (_) { attFail = true; }
+    attFail = attFail || ((window.cv3ReadFail || {}).attendance || 0) >= t0;
     if (window.Author) await window.Author.load();
     const s = studs.find(x => x.id == sid) || {};
     const c = cls.find(x => x.id == s.class_id);
@@ -258,7 +260,8 @@
       bodyHTML: '<div class="pc">' +
         hits.map(r => '<div class="pc-alert"><i class="bi bi-exclamation-triangle-fill"></i> עובר את הכלל "' + esc(r.name) + '"</div>').join('') +
         '<div class="pc-kpis">' + kpi(last30.length, 'דיווחים בחודש') + kpi('⭐ ' + pos, 'חיוביים', 'pos') + kpi(cor, 'לתיקון', cor ? 'cor' : '') +
-          kpi(late30, 'איחורים בנוכחות') + kpi(abs30, 'היעדרויות') + '</div>' +
+          kpi(attFail ? '—' : late30, 'איחורים בנוכחות') + kpi(attFail ? '—' : abs30, 'היעדרויות') + '</div>' +
+        (attFail ? '<div class="tl-note">הנוכחות לא נטענה, נסו לרענן</div>' : '') +
         '<h4>חיובי מול לתיקון (חודש אחרון)</h4>' +
         (pos + cor ? '<div class="pc-ratio"><span class="pos" style="flex:' + pos + '">' + (pos ? '⭐ ' + pos : '') + '</span><span class="cor" style="flex:' + cor + '">' + (cor ? cor + ' לתיקון' : '') + '</span></div>'
           : '<div class="tl-note">אין דיווחים חיוביים או מתקנים בחודש האחרון</div>') +
@@ -330,15 +333,17 @@
     if (DEMO || !window.db || window.db.DEMO) return '';
     try {
       const r = await window.db.list('notifications', { order: 'created_at', asc: false });
-      const d = ((r && r.ok && r.data) || []).filter(n => !n.read_at).slice(0, 8);
+      const unread = ((r && r.ok && r.data) || []).filter(n => !n.read_at);
+      const d = unread.slice(0, 8);
       if (!d.length) return '';
       const studs = await students();
       const nm = id => (studs.find(s => s.id == id) || {}).name || '';
       return '<div class="qr-card nt-card"><div class="card-h-row"><h3 style="margin:0"><i class="bi bi-bell-fill" style="color:var(--danger)"></i> התראות</h3>' +
-        '<button class="btn-ghost sm" data-nread="all">סימון הכול כנקרא</button></div>' +
+        '<button class="btn-ghost sm" data-nread="all" data-ids="' + d.map(n => n.id).join(',') + '">סימון הכול כנקרא</button></div>' +
         d.map(n => '<div class="nt-item"><div><b>' + esc(nm(n.student_id)) + '</b> — ' + esc(n.title) + (n.body ? ' <span class="tl-note">(' + esc(n.body) + ')</span>' : '') + '</div>' +
           '<div class="nt-act">' + (n.student_id ? '<button class="btn-ghost sm" data-pc="' + n.student_id + '">כרטיס דפוסים</button>' : '') +
-          '<button class="mini" data-nread="' + n.id + '" title="נקרא"><i class="bi bi-check2"></i></button></div></div>').join('') + '</div>';
+          '<button class="mini" data-nread="' + n.id + '" title="נקרא"><i class="bi bi-check2"></i></button></div></div>').join('') +
+        (unread.length > d.length ? '<div class="tl-note" style="padding:6px 2px">ועוד ' + (unread.length - d.length) + '</div>' : '') + '</div>';
     } catch (_) { return ''; }
   }
   // לחיצות משותפות: כרטיס דפוסים + סימון התראה כנקראה
@@ -351,7 +356,9 @@
       if (pc) { ev.preventDefault(); patternCard(Number(pc.dataset.pc)); return; }
       const nr = ev.target.closest('[data-nread]');
       if (nr) {
-        try { await window.sb.rpc('notification_read', { p_id: nr.dataset.nread === 'all' ? null : Number(nr.dataset.nread) }); } catch (_) {}
+        // "הכול" = מה שמוצג על המסך בלבד, כדי שלא ייעלמו התראות שלא נראו
+        const ids = String(nr.dataset.nread === 'all' ? nr.dataset.ids || '' : nr.dataset.nread).split(',').map(Number).filter(Boolean);
+        try { await Promise.all(ids.map(id => window.sb.rpc('notification_read', { p_id: id }))); } catch (_) {}
         if (root._smartCb) root._smartCb();
       }
     });
@@ -598,7 +605,7 @@
         '<div class="tl-meta">' + esc(String(a.at || '').slice(0, 16).replace('T', ' ')) + ' · ' + (window.Author ? window.Author.cell(a.actor) : '') + '</div></div>';
     });
     window.UI.modal({ title: 'היסטוריית שינויים', cancelLabel: 'סגירה',
-      bodyHTML: rows.length ? rows.join('') : '<div class="tl-note">אין שינויים מאז שנוצר (היומן פעיל מ-19/10/2026)</div>' });
+      bodyHTML: r && r.ok === false ? '<div class="tl-note">לא נטען, נסו לרענן</div>' : rows.length ? rows.join('') : '<div class="tl-note">אין שינויים מאז שנוצר (היומן פעיל מ-19/10/2026)</div>' });
   }
 
   // ── סל מחזור (מנהל) ──────────────────────────────────────────────────
@@ -619,7 +626,7 @@
           ' · עוד ' + Math.max(0, left) + ' ימים</div>' +
         '<button class="mini" data-restore="' + x.id + '" title="שחזור"><i class="bi bi-arrow-counterclockwise"></i></button>' +
         '<button class="mini danger" data-purge="' + x.id + '" title="מחיקה לצמיתות"><i class="bi bi-x-octagon"></i></button></div>';
-    }).join('') : '<div class="tl-note">הסל ריק</div>';
+    }).join('') : '<div class="tl-note">' + (r && r.ok === false ? 'לא נטען, נסו לרענן' : 'הסל ריק') + '</div>';
     const m = window.UI.modal({ title: 'סל מחזור — נמחק סופית אחרי 30 יום', cancelLabel: 'סגירה', bodyHTML: '<div id="trashList">' + html() + '</div>' });
     m.el.querySelector('#trashList').addEventListener('click', async ev => {
       const rb = ev.target.closest('[data-restore]'), pb = ev.target.closest('[data-purge]');
@@ -935,7 +942,8 @@
          e.assignee ? authorName(e.assignee) : '', e.event_date, e.event_time || '', e.note || '',
          window.Author ? window.Author.name(e.created_by) : '',
          window.Author ? window.Author.role(e.created_by) : '']
-          .map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(',')));
+          // תא שמתחיל ב- = + - @ היה מורץ בגיליון כנוסחה; גרש הופך אותו לטקסט
+          .map(v => '"' + String(v == null ? '' : v).replace(/^(?=[=+\-@])/, "'").replace(/"/g, '""') + '"').join(',')));
       const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'behavior_report.csv'; a.click();
     });

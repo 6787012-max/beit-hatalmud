@@ -191,6 +191,7 @@
       const w = $('#wnStudentContacts'); if (w) w.remove();
     });
     const wno = $('#wnOpen'); if (wno) wno.addEventListener('click', (e) => { e.preventDefault(); showPage('studentcontacts'); });
+    const t0 = Date.now();
     try {
       if (window.Author) await window.Author.load();
       const [studs, cats, evs, allCmts] = await Promise.all([
@@ -229,7 +230,8 @@
           '<button class="mini" data-edit="' + e.id + '" title="עריכת הדיווח"><i class="bi bi-pencil"></i></button>' +
         '</div></div>';
       }).join('')
-        : '<div class="empty-state" style="padding:12px"><i class="bi bi-clipboard-check"></i><div>אין דיווחים עדיין — הקש "דיווח חדש"</div></div>';
+        : '<div class="empty-state" style="padding:12px"><i class="bi bi-clipboard-check"></i><div>' +
+          (((window.cv3ReadFail || {}).behavior_events_enc || 0) >= t0 ? 'לא נטען, נסו לרענן' : 'אין דיווחים עדיין — הקש "דיווח חדש"') + '</div></div>';
 
       // הרחבה/כיווץ של ההערה. מסמנים רק הערות שבאמת נחתכות, כדי שלא יופיע
       // "הצג עוד" על דיווח בן שורה אחת.
@@ -266,7 +268,7 @@
         const e = rows.find(x => String(x.id) === b.dataset.edit);
         if (e && window.cv3Behavior) window.cv3Behavior.open(e, { onSaved: renderHomeReports });
       }));
-    } catch (e) { console.warn('homeReports', e); const l = $('#homeReportList'); if (l) l.innerHTML = ''; }
+    } catch (e) { console.warn('homeReports', e); const l = $('#homeReportList'); if (l) l.innerHTML = '<div class="empty-state" style="padding:12px">לא נטען, נסו לרענן</div>'; }
   }
   window.renderHomeReports = renderHomeReports;
 
