@@ -172,17 +172,31 @@
       };
       const gid = chosen.length > 1 && window.crypto && crypto.randomUUID ? crypto.randomUUID() : null;
       const saved = [];
-      for (const sid of chosen) {
-        const r = await saveQuick(btn, Object.assign({ student_id: sid, group_id: gid }, base));
-        if (!r) return;                                   // ביטול באישור הכפילות
-        if (!r.ok) { window.UI.toast(friendlyErr(r.error) + (saved.length ? ' (נשמרו ' + saved.length + ')' : ''), 'err'); break; }
+      const done = [];
+      let error = null;
+      $('#' + p + 'Msg').textContent = '';
+      for (const sid of chosen.slice()) {
+        let r;
+        try { r = await saveQuick(btn, Object.assign({ student_id: sid, group_id: gid }, base)); }
+        catch (e) { r = { ok: false, error: e && e.message }; }
+        if (!r) { if (!saved.length) return; break; }     // ביטול באישור הכפילות
+        if (!r.ok) { error = r.error || ''; break; }
+        done.push(sid);
         saved.push((r.data && r.data[0]) || Object.assign({ student_id: sid }, base));
       }
-      if (!saved.length) return;
-      $('#' + p + 'Msg').textContent = '✓ נשמר' + (saved.length > 1 ? ' ל-' + saved.length + ' תלמידים' : '');
-      window.UI.toast(saved.length > 1 ? 'נשמר ל-' + saved.length + ' תלמידים' : 'הדיווח נשמר');
-      reset();
-      if (opts.onSaved) opts.onSaved(saved);
+      const partial = done.length < chosen.length;
+      if (partial) {
+        // הטופס נשאר מלא, ומסומנים רק מי שלא נשמר — לחיצה נוספת לא תכפיל את השאר
+        chosen = chosen.filter(id => !done.includes(id)); pick.reset(); drawChips();
+        const left = 'לא נשמר ל: ' + chosen.map(nameOf).join(', ');
+        $('#' + p + 'Msg').textContent = (saved.length ? '✓ נשמר ל-' + saved.length + '. ' : '') + left;
+        window.UI.toast((error === null ? '' : friendlyErr(error) + '. ') + esc(left), 'err');
+      } else {
+        $('#' + p + 'Msg').textContent = '✓ נשמר' + (saved.length > 1 ? ' ל-' + saved.length + ' תלמידים' : '');
+        window.UI.toast(saved.length > 1 ? 'נשמר ל-' + saved.length + ' תלמידים' : 'הדיווח נשמר');
+        reset();
+      }
+      if (saved.length && opts.onSaved) opts.onSaved(saved, partial);
     });
     return { reset };
   }
@@ -546,7 +560,8 @@
               onClose: () => res(val) });
           });
           if (!summary) return false;
-          await addComment(ev.id, { comment_date: today(), note: 'סיכום סגירה: ' + summary });
+          const c = await addComment(ev.id, { comment_date: today(), note: 'סיכום סגירה: ' + summary });
+          if (!c || c.ok === false) { window.UI.toast('שמירת הסיכום נכשלה', 'err'); return false; }
         }
         const r = isNew ? await addEvent(row) : await updEvent(ev.id, row);
         if (!r || r.ok === false) { window.UI.toast(friendlyErr(r && r.error), 'err'); return false; }
@@ -929,7 +944,7 @@
     page.querySelector('#behFab').addEventListener('click', () => openQuick(true));
     page.querySelector('#behQuickX').addEventListener('click', () => openQuick(false));
     await quickForm(page.querySelector('#behQuickForm'), 'q', {
-      onSaved: rows => { list = rows.concat(list); openQuick(false); draw(); },
+      onSaved: (rows, partial) => { list = rows.concat(list); if (!partial) openQuick(false); draw(); },
     });
     draw();
   }
@@ -1159,6 +1174,7 @@
         const sid = pick.value(); if (!sid) { window.UI.toast('בחר תלמיד', 'err'); return; }
         const row = { student_id: Number(sid), level: page.querySelector('#lLevel-' + uid).value.trim(), note: page.querySelector('#lNote-' + uid).value.trim(), date: today() };
         const r = await window.store.add(table, row);
+        if (!r || r.ok === false) { window.UI.toast(friendlyErr(r && r.error), 'err'); return; }
         data = data.concat([(r.data && r.data[0]) || row]);
         page.querySelector('#lLevel-' + uid).value = ''; page.querySelector('#lNote-' + uid).value = '';
         draw(); window.UI.toast('נוסף');

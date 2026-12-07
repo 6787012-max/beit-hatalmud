@@ -28,9 +28,16 @@
       card.querySelector('[data-act="cancel"]').addEventListener('click', close);
     }
     const saveBtn = card.querySelector('[data-act="save"]');
+    // נעילה נגד לחיצה כפולה בזמן שהשמירה רצה. דגל ולא disabled: יש מסכים
+    // שמשתמשים באותו כפתור כ"עצור" בזמן הריצה, והוא חייב להישאר לחיץ.
+    let saving = false;
     if (saveBtn) saveBtn.addEventListener('click', async () => {
-      const ok = await opts.onSave(card);
-      if (ok !== false) close();
+      if (saving) return;
+      saving = true; saveBtn.setAttribute('aria-busy', 'true');
+      try {
+        const ok = await opts.onSave(card);
+        if (ok !== false) close();
+      } finally { saving = false; saveBtn.removeAttribute('aria-busy'); }
     });
     return { el: card, close };
   }

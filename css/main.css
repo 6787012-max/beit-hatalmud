@@ -1203,3 +1203,4 @@ body.dark{ --heading:#cfe6ef; --lift:0 2px 4px rgba(0,0,0,.35), 0 12px 30px rgba
 .qf-asg span{white-space:nowrap}
 .qf-asg select{flex:1}
 .pc-link{text-decoration-color:color-mix(in srgb,var(--muted) 60%,transparent)}
+.modal-foot [aria-busy="true"]{opacity:.7; cursor:progress}
