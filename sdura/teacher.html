@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>סדורה משנתו — מסך הרב</title>
+  <meta name="theme-color" content="#003048">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link href="../vendor/heebo.css" rel="stylesheet">
+  <link rel="stylesheet" href="../vendor/bootstrap-icons.css">
+  <!-- גרסת הקבצים (?v=) כאן ובסקריפטים למטה: להעלות את המספר בכל שינוי בקבצים המקומיים -->
+  <link rel="stylesheet" href="sd.css?v=20261214a">
+</head>
+<body class="sd-page sd-teacher">
+  <div id="modeBanner" class="sd-banner" hidden>מצב מקומי (הדגמה). הכול נשמר רק בדפדפן הזה</div>
+  <header class="sd-bar">
+    <h1><i class="bi bi-list-ol"></i> סדורה משנתו — מסך הרב</h1>
+    <a class="sd-iconbtn" href="../index.html"><i class="bi bi-box-arrow-in-left"></i> האתר הראשי</a>
+    <button type="button" class="sd-iconbtn" id="darkBtn" aria-label="מצב לילה או יום"><i class="bi bi-moon-stars"></i></button>
+  </header>
+  <noscript><div class="sd-wrap"><div class="sd-panel sd-err">צריך להפעיל JavaScript.</div></div></noscript>
+  <main id="app" class="sd-app" aria-live="polite"></main>
+
+  <script src="../js/config.js"></script>
+  <script src="../js/session-store.js"></script>
+  <script src="../vendor/supabase.js"></script>
+  <script src="../js/supabase.js"></script>
+  <script src="sd-demo.js?v=20261214a"></script>
+  <script src="sd.js?v=20261214a"></script>
+  <script src="sd-teacher.js?v=20261214a"></script>
+</body>
+</html>

@@ -1,0 +1,225 @@
+/* sd.css — "סדורה משנתו". מקומי בלבד: בלי גופני רשת ובלי תמונות.
+   הפלטה והמצב הלילי זהים למפת הסוגיה (gemara/gm.css). גופן הגמרא: FrankRuehl (גופני מערכת). */
+:root{
+  --primary:#0a4256; --primary-dark:#003048; --primary-light:#2b7c98;
+  --accent:#a87830; --accent-soft:#f3e7cf;
+  --bg:#f3f6f9; --card:#ffffff; --ink:#1c2733; --muted:#5f6f7e; --line:#d9e1e8;
+  --ok:#1f8a5b; --danger:#c0392b; --warn:#a15c00; --bad:#e67e22;
+  --radius:14px; --shadow:0 1px 2px rgba(16,40,56,.06),0 6px 20px rgba(16,40,56,.07);
+  --font:'Heebo','Segoe UI',system-ui,'Arial Hebrew',Arial,sans-serif;
+  --page-font:"FrankRuehl","Frank Ruehl CLM","Frank Ruehl Libre","David","David CLM","Times New Roman",serif;
+  --sheet:#fbf6e8; --sheet-ink:#2a2216; --sheet-mute:#7d6e55; --sheet-line:#dccfae;
+  --tint-b:rgba(48,98,124,.11);
+  --focus:#d84315;
+  --yellow:#ffe66b; --green-tag:#1f8a5b; --red-word:#b3261e;
+}
+body.dark{
+  --primary:#3aa0c0; --primary-dark:#0b2530; --primary-light:#4fb6d6;
+  --accent:#caa24a; --accent-soft:#2a2416;
+  --bg:#0d151c; --card:#151f28; --ink:#e7edf3; --muted:#93a3b2; --line:#2c3a45;
+  --ok:#4cc38a; --danger:#ff7b6b; --warn:#f0b35a; --bad:#ffab5e;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 26px rgba(0,0,0,.34);
+  --sheet:#2b261e; --sheet-ink:#efe6d0; --sheet-mute:#a99a7c; --sheet-line:#4a4130;
+  --tint-b:rgba(110,180,215,.14);
+  --focus:#ffb74d; --yellow:#7a6a1c; --red-word:#ff9b8d;
+}
+*{box-sizing:border-box}
+html{font-size:16px}
+html,body.sd-page{height:100%}
+body.sd-page{margin:0;font-family:var(--font);background:var(--bg);color:var(--ink);line-height:1.5;direction:rtl;overflow-x:hidden;
+  display:flex;flex-direction:column;overflow-y:hidden}
+body.sd-page button,body.sd-page input,body.sd-page select,body.sd-page textarea{font-family:inherit;font-size:1rem}
+body.sd-page a{color:var(--primary-light)}
+:focus-visible{outline:4px solid var(--focus);outline-offset:2px}
+kbd{font-family:var(--font);font-size:.72rem;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:0 5px;color:var(--muted)}
+
+/* ---- כותרת עליונה ---- */
+.sd-bar{display:flex;align-items:center;gap:12px;padding:8px 16px;background:linear-gradient(135deg,var(--primary-dark),var(--primary));color:#fff;flex-shrink:0}
+.sd-bar h1{margin:0;font-size:1.2rem;font-weight:800;flex:1}
+.sd-bar a{color:#fff;text-decoration:none}
+.sd-iconbtn{min-width:44px;min-height:44px;border:0;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px}
+.sd-iconbtn:hover{background:rgba(255,255,255,.26)}
+.sd-banner{background:var(--accent-soft);color:var(--ink);padding:6px 16px;font-weight:700;text-align:center;flex-shrink:0}
+.sd-app{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto}
+.sd-wrap{max-width:1280px;margin:0 auto;padding:16px}
+.sd-panel{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px;margin:16px auto;max-width:760px;width:calc(100% - 32px)}
+.sd-center{text-align:center}
+.sd-entry{max-width:560px}
+.sd-err{color:var(--danger);font-weight:700}
+
+/* ---- כפתורים, שדות, הודעות ---- */
+.sd-btn{min-height:44px;padding:6px 14px;border-radius:12px;border:2px solid var(--line);background:var(--card);cursor:pointer;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;color:var(--ink);white-space:nowrap}
+.sd-btn:hover{border-color:var(--primary-light)}
+.sd-btn[disabled]{opacity:.5;cursor:not-allowed}
+.sd-btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+body.dark .sd-btn-primary{color:#07161d}
+.sd-btn-primary:hover{background:var(--primary-dark);border-color:var(--primary-dark);color:#fff}
+body.dark .sd-btn-primary:hover{color:#07161d}
+.sd-btn-warn{border-color:var(--warn);color:var(--warn)}
+.sd-btn-big{font-size:1.2rem;min-height:56px;padding:10px 32px}
+.sd-btn-sm{min-height:44px;padding:6px 10px;font-size:.92rem}
+.sd-field{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;min-width:0}
+.sd-lbl{font-weight:700;font-size:.9rem;color:var(--muted)}
+body.sd-page input[type=text],body.sd-page input[type=number],body.sd-page select,body.sd-page textarea{min-height:44px;padding:8px 12px;border:2px solid var(--line);border-radius:10px;background:var(--card);width:100%}
+body.sd-page textarea{resize:vertical}
+body.sd-page input[type=checkbox]{width:22px;height:22px;vertical-align:middle;margin-inline-end:6px}
+.sd-code{font-family:ui-monospace,Consolas,monospace;font-weight:800;letter-spacing:.14em;background:var(--accent-soft);padding:2px 10px;border-radius:8px;direction:ltr;unicode-bidi:isolate}
+.sd-code-big{font-size:1.6rem;padding:4px 16px}
+.sd-entry .sd-code{font-size:1.5rem;letter-spacing:.3em;text-align:center;display:block;padding:8px}
+.sd-entry #code{font-size:1.5rem;letter-spacing:.3em;text-align:center;direction:ltr}
+.sd-row{display:flex;gap:12px;flex-wrap:wrap}
+.sd-row>*{flex:1 1 180px}
+.sd-note{padding:10px 14px;border-radius:10px;background:var(--accent-soft);border:1px solid var(--accent);margin-bottom:10px}
+.sd-msg{min-height:1.5em;font-weight:700;color:var(--muted)}
+.sd-msg-ok{color:var(--ok)}
+.sd-msg-err{color:var(--danger)}
+.sd-msg-info{color:var(--warn)}
+.sd-hint{color:var(--muted);font-size:.92rem;margin:6px 0}
+.sd-empty{padding:24px;text-align:center;color:var(--muted)}
+.sd-grow{flex:1;min-width:0}
+.sd-ph{width:44px;flex:0 0 44px}
+.sd-pill{font-size:.8rem;padding:2px 10px;border-radius:999px;background:var(--line);white-space:nowrap}
+.sd-pill.sd-on{background:#d4f1e3;color:#0d5c3a}
+.sd-pill.sd-off{background:#eceff2;color:#4a5560}
+body.dark .sd-pill.sd-on{background:#174a33;color:#bff2d6}
+
+/* ---- מסך התלמיד: שורה עליונה, שלבים, טקסט וצד ----
+   בשולחן עבודה: הכול נכנס למסך בלי גלילה של העמוד כולו (הטקסט והרשימה גוללים בתוך עצמם). */
+.sd-work{flex:1;min-height:0;display:flex;flex-direction:column}
+.sd-top{display:flex;align-items:center;gap:10px 14px;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap;flex-shrink:0}
+.sd-ttl{min-width:180px;flex:1 1 220px}
+.sd-ttl h2{margin:0;font-size:1.05rem;line-height:1.3}
+.sd-meta{display:flex;gap:4px 12px;flex-wrap:wrap;color:var(--muted);font-size:.88rem}
+.sd-steps{display:flex;align-items:center;gap:4px;list-style:none;margin:0;padding:0;flex-wrap:wrap}
+.sd-steps li{display:flex}
+.sd-step{min-height:44px;padding:4px 12px;border-radius:999px;border:2px solid var(--line);background:var(--card);font-weight:700;cursor:pointer;color:var(--muted)}
+.sd-step.cur{background:var(--primary);border-color:var(--primary);color:#fff}
+body.dark .sd-step.cur{color:#07161d}
+.sd-step.done{color:var(--ink);border-color:var(--primary-light)}
+.sd-main{flex:1;min-height:0;display:flex;flex-direction:column}
+.sd-cols{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:10px;padding:10px}
+.sd-text{min-height:0;overflow:auto;background:var(--sheet);color:var(--sheet-ink);border-radius:var(--radius);padding:18px 22px;font-family:var(--page-font);font-size:1.32rem;line-height:2.25;box-shadow:var(--shadow)}
+.sd-side{min-height:0;overflow:auto;background:var(--card);border-radius:var(--radius);padding:12px 14px;box-shadow:var(--shadow)}
+.sd-foot{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line);background:var(--card);flex-shrink:0}
+.sd-foot .sd-msg{flex:1 1 260px}
+.sd-acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.sd-tablewrap{flex:1;min-height:0;overflow:auto;padding:12px}
+.sd-tablewrap[hidden],.sd-cols[hidden]{display:none}
+
+/* ---- נוסח הגמרא ---- */
+.sd-w{display:inline-block;position:relative;padding:.12em .2em;margin:0 .01em;border-radius:7px;cursor:pointer;min-height:1.9em;transition:background .12s}
+.sd-w:hover{background:var(--tint-b)}
+.sd-sug{background:var(--yellow);color:var(--sheet-ink);font-weight:700}
+.sd-tp{background:rgba(31,138,91,.2);font-weight:600}
+.sd-sug::before,.sd-tp::before{content:attr(data-tag);position:absolute;top:-1.4em;right:-.25em;font-family:var(--font);font-size:.74rem;font-weight:900;min-width:1.6em;height:1.6em;line-height:1.6em;border-radius:50%;text-align:center;color:#fff;background:#8a6d12;padding:0 .2em;box-shadow:0 0 0 2px var(--sheet)}
+.sd-tp::before{background:var(--green-tag)}
+.sd-red{color:var(--red-word);font-weight:800;background:rgba(192,57,43,.12)}
+.sd-ok{outline:3px solid var(--ok);outline-offset:1px}
+.sd-bad{outline:3px solid var(--bad);outline-offset:1px}
+.sd-miss{outline:3px dashed var(--bad);outline-offset:2px}
+.sd-focus{box-shadow:0 0 0 4px var(--focus)}
+.sd-pre{opacity:.5}
+.sd-amud{display:inline-block;font-family:var(--font);font-size:.62rem;font-weight:700;color:var(--sheet-mute);background:var(--accent-soft);border-radius:6px;padding:0 .45em;margin-inline-end:.25em;vertical-align:middle;user-select:none;line-height:1.7}
+.sd-credit{font-family:var(--font);font-size:.8rem;color:var(--sheet-mute);margin-top:12px;border-top:1px dashed var(--sheet-line);padding-top:6px}
+
+/* ---- צד: רשימות וקשרים ---- */
+.sd-sh{margin:6px 0 4px;font-size:1rem}
+.sd-block{border:1px solid var(--line);border-radius:12px;padding:8px;margin:8px 0}
+.sd-bh{font-weight:800;margin-bottom:4px}
+.sd-item{display:flex;gap:8px;align-items:flex-end;margin:6px 0}
+.sd-item.sd-sub{padding-inline-start:6px}
+.sd-letter{min-width:44px;min-height:44px;border-radius:12px;border:2px solid;font-weight:800;cursor:pointer;background:var(--card);color:var(--ink);flex-shrink:0}
+.sd-l-sug{background:var(--yellow);border-color:#8a6d12;color:var(--sheet-ink)}
+.sd-l-top{background:rgba(31,138,91,.2);border-color:var(--ok)}
+.sd-l-red{background:rgba(192,57,43,.14);border-color:var(--red-word);color:var(--red-word)}
+.sd-item label{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sd-item label .sd-lbl{font-size:.82rem}
+.sd-runtxt{font-family:var(--page-font);font-size:1.05rem;align-self:center}
+.sd-ref{margin:-2px 0 8px;padding:4px 8px;border-radius:8px;background:var(--accent-soft);font-size:.92rem;line-height:1.5;color:var(--ink)}
+.sd-ref-no{color:var(--muted);font-style:italic}
+.sd-missed .sd-ref{background:rgba(230,126,34,.14)}
+.sd-missed .sd-bh{color:var(--warn)}
+
+/* ---- טבלה "סדורה משנתו" ---- */
+.sd-tbl-wrap{background:var(--sheet);color:var(--sheet-ink);font-family:var(--page-font);padding:16px 18px;border-radius:var(--radius);font-size:1.12rem;line-height:1.7;box-shadow:var(--shadow)}
+.sd-tbl-h{font-size:1.35rem;margin:0 0 10px;text-align:center}
+.sd-tbl-wrap table{border-collapse:collapse;width:100%;margin-bottom:14px}
+.sd-tbl-wrap th,.sd-tbl-wrap td{border:1px solid var(--sheet-line);padding:4px 8px;vertical-align:top;text-align:right}
+.sd-tbl-wrap th{background:rgba(120,98,52,.1);font-weight:700}
+.sd-tbl-wrap .sd-l{text-align:center;font-weight:700}
+.sd-tbl-wrap .sd-start{color:var(--sheet-mute)}
+.sd-tbl-s{font-size:1.15rem;margin:14px 0 4px;border-bottom:1px solid var(--sheet-line)}
+.sd-tbl-tools{min-height:0}
+.sd-print-head{display:none}
+
+/* ---- מסך הרב ---- */
+body.sd-teacher{height:auto;min-height:100%;overflow-y:auto}
+body.sd-teacher .sd-app{overflow:visible}
+.sd-t-wrap{max-width:1100px}
+.sd-t-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.sd-t-head h2{margin:0;font-size:1.2rem}
+.sd-t-head select{width:auto;min-height:44px}
+.sd-t-list{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.sd-t-item{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card)}
+.sd-t-item h3{margin:0 0 4px;font-size:1.05rem}
+.sd-t-btns{display:flex;gap:6px;flex-wrap:wrap}
+.sd-t-edit{max-width:1280px;margin:0 auto;padding:10px;width:100%}
+.sd-t-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 2px 10px}
+.sd-t-bar strong{font-size:1.05rem}
+.sd-t-set{background:var(--card);border-radius:12px;padding:8px 14px;margin-bottom:10px;box-shadow:var(--shadow)}
+.sd-t-set summary{font-weight:800;cursor:pointer;min-height:44px;display:flex;align-items:center}
+.sd-t-set-in{padding-top:6px}
+.sd-checks{align-items:center;gap:6px 18px}
+.sd-checks label{display:inline-flex;align-items:center;min-height:36px}
+.sd-t-modes{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px;align-items:center}
+.sd-seg{min-height:44px;background:var(--card)}
+.sd-seg-on{background:var(--primary);border-color:var(--primary);color:#fff}
+body.dark .sd-seg-on{color:#07161d}
+.sd-t-cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:10px;height:62vh;min-height:360px}
+.sd-t-cols .sd-text,.sd-t-cols .sd-side{height:100%}
+.sd-t-cols .sd-side{background:var(--card)}
+.sd-acts-in{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.sd-t-tbl{width:100%;border-collapse:collapse;font-size:.95rem}
+.sd-t-tbl th,.sd-t-tbl td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:right}
+.sd-t-tbl th{color:var(--muted);font-weight:700}
+.sd-t-view{margin-top:10px}
+
+/* ---- מסכים צרים (טאבלט וטלפון): הכול נערם בעמודה אחת, בלי גלילה אופקית ---- */
+@media (max-width:900px){
+  body.sd-page{height:auto;min-height:100%;overflow-y:auto}
+  .sd-app{overflow:visible}
+  .sd-work,.sd-main{flex:none}
+  .sd-cols{grid-template-columns:minmax(0,1fr);flex:none}
+  .sd-text{overflow:auto;max-height:52vh;font-size:1.2rem;line-height:2.1;padding:14px 14px}
+  .sd-side{overflow:visible;max-height:none}
+  .sd-tablewrap{overflow:visible;padding:8px}
+  .sd-ttl{min-width:0}
+  .sd-bar h1{font-size:1.05rem}
+  .sd-t-cols{grid-template-columns:minmax(0,1fr);height:auto}
+  .sd-t-cols .sd-text{max-height:50vh}
+  .sd-t-cols .sd-side{height:auto;overflow:visible}
+  .sd-btn{white-space:normal}
+}
+
+/* ---- הדפסה: רק הטבלה, בגודל A4 ---- */
+@media print{
+  @page{size:A4 portrait;margin:12mm}
+  html,body.sd-page{height:auto;overflow:visible;background:#fff}
+  body.sd-page{display:block}
+  body.sd-page .sd-bar,body.sd-page .sd-foot,body.sd-page .sd-top,body.sd-page .sd-banner,
+  body.sd-page .sd-noprint,body.sd-page .sd-t-head,body.sd-page .sd-t-bar,body.sd-page .sd-t-set,
+  body.sd-page .sd-t-modes,body.sd-page .sd-t-cols,body.sd-page #aList,body.sd-page .sd-steps,
+  body.sd-page #sdCols,body.sd-page .sd-panel:not(.sd-t-wrap),body.sd-page .sd-t-list{display:none !important}
+  body.sd-page .sd-app,body.sd-page .sd-work,body.sd-page .sd-main,body.sd-page .sd-tablewrap,body.sd-page .sd-t-wrap,body.sd-page .sd-t-edit{display:block !important;overflow:visible !important;height:auto !important;padding:0 !important;margin:0 !important;box-shadow:none !important;background:#fff !important;max-width:none !important;width:auto !important}
+  body.sd-page #sdTable{display:block !important}
+  body.sd-page #sdTable[hidden],body.sd-page #aView[hidden]{display:none !important}
+  body.sd-page #aView{display:block !important}
+  .sd-print-head{display:block;font-size:11pt;color:#000;margin-bottom:8px;border-bottom:1px solid #000;padding-bottom:4px}
+  .sd-tbl-wrap{background:#fff !important;color:#000 !important;box-shadow:none;padding:0;font-size:11pt;line-height:1.5}
+  .sd-tbl-wrap th{background:#eee !important}
+  .sd-tbl-wrap th,.sd-tbl-wrap td{border:1px solid #000}
+  .sd-tbl-wrap thead{display:table-header-group}
+  .sd-tbl-s{break-after:avoid}
+  .sd-tbl-wrap table{break-inside:auto}
+  .sd-tbl-wrap tr{break-inside:avoid}
+}
