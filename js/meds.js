@@ -498,6 +498,20 @@
 .mds-rvst{font-size:12px;color:#64748b;display:block}
 .mds-rvmeta{font-size:12px;color:#64748b;white-space:nowrap}
 .mds-rvmeds{font-size:13px;min-width:160px}
+.mds-rep-box{border:1px solid #cbd5e1;border-radius:10px;padding:8px 10px;margin:0 2px 12px;background:#f8fafc}
+.mds-rep-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.mds-rep-badge{background:#b91c1c;color:#fff;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:bold}
+.mds-rep-none,.mds-rep-empty{font-size:12px;color:#64748b}
+.mds-rep-item{border-top:1px solid #e2e8f0;padding:8px 2px}
+.mds-rep-item.unread{background:#fff7ed;border-right:3px solid #b91c1c;padding-right:8px}
+.mds-rep-item.out{background:#f1f5f9;border-right:3px solid #134F5C;padding-right:8px}
+.mds-rep-meta{font-size:12px;color:#475569;line-height:1.6}
+.mds-rep-subj{font-size:12px;color:#64748b;margin:2px 0}
+.mds-rep-txt{white-space:pre-wrap;line-height:1.6;font-size:14px}
+.mds-rep-test{background:#e0f2fe;color:#0369a1;border-radius:4px;padding:0 6px;font-size:11px}
+.mds-rep-acts{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
+.mds-rep-compose{margin-top:6px}
+.mds-rep-more summary{cursor:pointer;color:#134F5C;font-size:13px}
 @media print{
   body.mds-print-rv *{visibility:hidden!important}
   body.mds-print-rv #mdsRvPrint,body.mds-print-rv #mdsRvPrint *{visibility:visible!important}
@@ -633,12 +647,85 @@
       (S.dir * String(a.label).localeCompare(String(b.label), 'he', { numeric: true })));
   }
 
+  // ───────── תגובות מהורים למייל הכדורים (migration_meds_replies) ─────────
+  // הנתונים מההורים הם לא מהימנים: כל טקסט עובר esc, ובלי innerHTML לטקסט שלהם.
+  const REP_PREVIEW = 300;
+  async function repPost(payload) {
+    const gasUrl = window.CV3 && window.CV3.GAS_URL;
+    if (!gasUrl) throw new Error('כתובת השרת לא הוגדרה');
+    const sess = await window.sb.auth.getSession();
+    const jwt = sess && sess.data && sess.data.session && sess.data.session.access_token;
+    if (!jwt) throw new Error('החיבור פג. התחבר מחדש.');
+    const r = await fetch(gasUrl, {
+      method: 'POST',
+      // text/plain כדי להימנע מ-CORS preflight (Apps Script חוסם OPTIONS)
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ token: jwt }, payload)),
+    });
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+  // "אבא" / "אמא" / "כתובת אחרת", לפי כתובת השולח מול רשומת התלמיד
+  function repRoleOf(row, stud) {
+    const reg = (stud && stud.reg) || {};
+    const f = String(reg['אימייל אב'] || '').trim().toLowerCase();
+    const m = String((stud && stud.mother_email) || reg['אימייל אם'] || '').trim().toLowerCase();
+    const e = String(row.from_email || '').toLowerCase();
+    if (e && e === f) return 'אבא';
+    if (e && e === m) return 'אמא';
+    return 'כתובת אחרת';
+  }
+  function repTextHtml(text) {
+    const t = String(text || '');
+    if (!t) return '<i style="color:#94a3b8">(ללא טקסט)</i>';
+    if (t.length <= REP_PREVIEW) return '<div class="mds-rep-txt">' + esc(t) + '</div>';
+    return '<div class="mds-rep-txt">' + esc(t.slice(0, REP_PREVIEW)) + '…</div>' +
+      '<details class="mds-rep-more"><summary>המשך</summary><div class="mds-rep-txt">' + esc(t.slice(REP_PREVIEW)) + '</div></details>';
+  }
+  // השרשור המלא: המייל המקורי, התגובות מההורים והמענים מהלשונית, לפי זמן
+  async function openThreadModal(logId) {
+    const ov = makeOverlay('השרשור המלא');
+    ov.body.innerHTML = '<div class="mds-rep-empty">טוען…</div>';
+    try {
+      const [o, reps, outs] = await Promise.all([
+        window.sb.from('med_parent_mail_log').select('*').eq('id', logId).maybeSingle(),
+        window.sb.from('med_parent_replies').select('*').eq('log_id', logId),
+        window.sb.from('med_parent_mail_log').select('*').eq('reply_to_log_id', logId),
+      ]);
+      if (o.error) throw new Error(o.error.message);
+      if (reps.error) throw new Error(reps.error.message);
+      if (outs.error) throw new Error(outs.error.message);
+      const items = [];
+      if (o.data) items.push({ t: o.data.created_at, who: 'מהמכינה', line: o.data.is_test ? 'כתובת בדיקה' : 'נשלח אל: ' + (o.data.recipients || []).join(', '),
+        subj: o.data.subject, body: o.data.body, cls: 'out' });
+      (reps.data || []).forEach(x => items.push({ t: x.received_at, who: 'מההורה', line: (x.from_name ? x.from_name + ' ' : '') + x.from_email,
+        subj: '', body: x.body_text, cls: 'in' }));
+      (outs.data || []).forEach(x => items.push({ t: x.created_at, who: 'מענה מהמכינה', line: 'נשלח אל: ' + (x.recipients || []).join(', '),
+        subj: x.subject, body: x.body, cls: 'out' }));
+      items.sort((a, b) => new Date(a.t) - new Date(b.t));
+      ov.body.innerHTML = items.length ? items.map(it => '<div class="mds-rep-item ' + it.cls + '"><div class="mds-rep-meta"><b>' + esc(it.who) + '</b> · ' +
+        esc(fmtTs(it.t)) + '<br><span dir="ltr">' + esc(it.line) + '</span></div>' + (it.subj ? '<div class="mds-rep-subj"><b>' + esc(it.subj) + '</b></div>' : '') +
+        repTextHtml(it.body) + '</div>').join('') : '<div class="mds-rep-empty">אין תגובות</div>';
+    } catch (e) { ov.body.innerHTML = '<div class="mds-rep-empty">השרשור לא נטען: ' + esc(e.message) + '</div>'; }
+  }
+  // מענה מהלשונית: הכתובת נקבעת בשרת (רק באותו שרשור). כאן רק הטקסט ומזהה התגובה.
+  async function sendRepReply(row, text) {
+    if (!text) { window.UI.toast('כתבו טקסט למענה', 'err'); return false; }
+    const ok = await window.UI.confirm('לשלוח את המענה?\nיצא אל: ' + row.from_email + '\n\n' + text.slice(0, 300));
+    if (!ok) return false;
+    const j = await repPost({ action: 'medsReply', log_id: row.log_id, reply_id: row.id, body: text });
+    window.UI.toast('המענה נשלח אל ' + (j.to || row.from_email));
+    return true;
+  }
+
   async function render(page) {
     style();
     page.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button>' +
       '<h2>כדורים</h2><div class="head-actions"><button class="btn-ghost sm" id="mdsRev"><i class="bi bi-journal-text"></i> פגישות מעקב</button><button class="btn-ghost sm" id="mdsImport"><i class="bi bi-clipboard"></i> הדבקה מאקסל</button>' +
       '<button class="btn-ghost sm" id="mdsXls"><i class="bi bi-download"></i> ייצוא לאקסל</button></div></div>' +
       '<div class="demo-note" style="margin:0 2px 10px"><i class="bi bi-shield-lock"></i> מידע רפואי — גישה למנהל ולמי שמורשה לנהל כדורים. כל שינוי נרשם ביומן.</div>' +
+      '<div id="mdsReplies"></div>' +
       '<div class="mds-filters" id="mdsChips"></div>' +
       '<div class="mds-sortbar" id="mdsSortBar"><span class="mds-sb-lbl">סדר ותצוגה:</span>' +
       '<label>מיין לפי <select class="inp mb0" id="mdsS1">' + sortOpts(false) + '</select></label>' +
@@ -703,6 +790,93 @@
       }
       fillNames();
       draw();
+    }
+
+    // ───────── תיבת "תגובות מהורים" בראש הלשונית ─────────
+    let repList = null, repErr = '', repShowAll = false;
+    let repOpen = true;
+    try { repOpen = localStorage.getItem('cv3.mdsRepOpen') !== '0'; } catch (_) { repOpen = true; }
+    function repItemHtml(x) {
+      const st = D.studs.find(s => s.id == x.student_id);
+      const lg = x.med_parent_mail_log || {};
+      return '<div class="mds-rep-item' + (x.is_read ? '' : ' unread') + '" data-rep-id="' + x.id + '">' +
+        '<div class="mds-rep-meta"><b>' + esc(sName(x.student_id)) + '</b> · ' + esc(repRoleOf(x, st)) + ' · <span dir="ltr">' + esc(x.from_email) + '</span> · ' +
+        esc(fmtTs(x.received_at)) + (lg.is_test ? ' <span class="mds-rep-test">בדיקה</span>' : '') +
+        (x.is_read ? '' : ' <span class="mds-rep-badge">חדש</span>') + '</div>' +
+        '<div class="mds-rep-subj">על: ' + esc(lg.subject || '') + '</div>' +
+        repTextHtml(x.body_text) +
+        '<div class="mds-rep-acts">' + (x.is_read ? '' : '<button class="btn-ghost sm" data-rep="read">סמן כנקרא</button>') +
+          '<button class="btn-ghost sm" data-rep="reply">השב</button>' +
+          '<button class="btn-ghost sm" data-rep="thread">השרשור המלא</button></div>' +
+        '<div class="mds-rep-compose" hidden><textarea class="inp mb0" rows="3" style="width:100%"></textarea>' +
+          '<div class="mds-row" style="margin-top:6px"><button class="btn-primary sm" data-rep="send">שליחת המענה</button>' +
+          '<button class="btn-ghost sm" data-rep="cancel">ביטול</button></div></div>' +
+        '</div>';
+    }
+    function drawRepliesBox() {
+      const box = $('#mdsReplies'); if (!box || !D) return;
+      if (!repList) { box.innerHTML = '<div class="mds-rep-box"><div class="mds-rep-empty">התגובות לא נטענו: ' + esc(repErr) + '</div></div>'; return; }
+      const unread = repList.filter(x => !x.is_read).length;
+      const head = '<div class="mds-rep-head"><button class="btn-ghost sm" data-rep="tog">' + (repOpen ? '▾' : '▸') + ' תגובות מהורים</button> ' +
+        (unread ? '<span class="mds-rep-badge">' + unread + ' לא נקראו</span>' : '<span class="mds-rep-none">אין תגובות חדשות</span>') +
+        ' <button class="btn-ghost sm" data-rep="refresh"><i class="bi bi-arrow-clockwise"></i> רענון</button></div>';
+      let inner = '';
+      if (repOpen && repList.length) {
+        const shown = repShowAll ? repList : repList.slice(0, 30);
+        inner = shown.map(repItemHtml).join('') +
+          (!repShowAll && repList.length > 30 ? '<button class="btn-ghost sm" data-rep="more">הצג את כל ' + repList.length + '</button>' : '');
+      }
+      box.innerHTML = '<div class="mds-rep-box">' + head + inner + '</div>';
+    }
+    async function loadRepliesBox() {
+      const box = $('#mdsReplies'); if (!box) return;
+      if (!live()) { box.innerHTML = ''; return; }
+      try {
+        const r = await window.sb.from('med_parent_replies').select('*,med_parent_mail_log(subject,is_test)')
+          .order('received_at', { ascending: false }).limit(200);
+        if (r.error) throw new Error(r.error.message);
+        repList = r.data || [];
+      } catch (e) { repList = null; repErr = e.message || ''; }
+      drawRepliesBox();
+    }
+    async function refreshReplies() {
+      try {
+        const j = await repPost({ action: 'medsSyncReplies' });
+        if (j.added) window.UI.toast('נמצאו ' + j.added + ' תגובות חדשות');
+        if (j.errors && j.errors.length) window.UI.toast(j.errors.join(' · '), 'err');
+      } catch (e) { window.UI.toast('רענון מההורים נכשל: ' + e.message, 'err'); }
+      await loadRepliesBox();
+    }
+    async function markRepRead(x) {
+      try {
+        const r = await window.sb.rpc('med_reply_mark_read', { p_id: x.id });
+        if (r.error) throw new Error(r.error.message);
+        x.is_read = true; drawRepliesBox();
+      } catch (e) { window.UI.toast('הסימון נכשל: ' + e.message, 'err'); }
+    }
+    function bindRepliesBox() {
+      const box = $('#mdsReplies'); if (!box || box.dataset.bound) return; box.dataset.bound = '1';
+      box.addEventListener('click', async e => {
+        const btn = e.target.closest('[data-rep]'); if (!btn) return;
+        const kind = btn.dataset.rep;
+        if (kind === 'tog') { repOpen = !repOpen; try { localStorage.setItem('cv3.mdsRepOpen', repOpen ? '1' : '0'); } catch (_) {} drawRepliesBox(); return; }
+        if (kind === 'refresh') { await refreshReplies(); return; }
+        if (kind === 'more') { repShowAll = true; drawRepliesBox(); return; }
+        const item = btn.closest('[data-rep-id]'); if (!item) return;
+        const x = (repList || []).find(r => String(r.id) === item.dataset.repId); if (!x) return;
+        const comp = item.querySelector('.mds-rep-compose');
+        if (kind === 'read') { await markRepRead(x); return; }
+        if (kind === 'reply') { comp.hidden = !comp.hidden; if (!comp.hidden) comp.querySelector('textarea').focus(); return; }
+        if (kind === 'cancel') { comp.hidden = true; return; }
+        if (kind === 'thread') { openThreadModal(x.log_id); return; }
+        if (kind === 'send') {
+          const ta = comp.querySelector('textarea'); const text = ta.value.trim();
+          btn.disabled = true;
+          try { if (await sendRepReply(x, text)) { ta.value = ''; await refreshReplies(); } }
+          catch (err) { window.UI.toast(err.message || 'המענה נכשל', 'err'); }
+          finally { btn.disabled = false; }
+        }
+      });
     }
 
     // רשימת שמות תרופות להשלמה: ייחודיים, לפי שכיחות
@@ -1397,16 +1571,30 @@
         const el = body.querySelector('#pmHist'); if (!el) return;
         if (!live()) { el.textContent = 'במצב הדגמה אין יומן מיילים.'; return; }
         try {
-          const r = await window.sb.from('med_parent_mail_log').select('*').eq('student_id', sid)
+          const r = await window.sb.from('med_parent_mail_log').select('*').eq('student_id', sid).is('reply_to_log_id', null)
             .order('created_at', { ascending: false }).limit(50);
           if (r.error) throw new Error(r.error.message);
           const rows = r.data || [];
+          // התגובות מההורים מופיעות מתחת לכל מייל (מענים מהלשונית — בשרשור המלא)
+          let reps = [];
+          if (rows.length) {
+            const rr = await window.sb.from('med_parent_replies').select('*').in('log_id', rows.map(x => x.id))
+              .order('received_at', { ascending: true });
+            if (rr.error) throw new Error(rr.error.message);
+            reps = rr.data || [];
+          }
+          const st = studNow();
           el.innerHTML = rows.length ? rows.map(x => '<div style="padding:6px 0;border-bottom:1px solid #eee"><time>' + esc(fmtTs(x.created_at)) + '</time> · ' +
             (x.is_test ? '<b>בדיקה</b>' : '<b>להורים</b>') + (x.urgent ? ' · <b style="color:#b91c1c">דחוף</b>' : '') + ' · ' + esc(x.subject) +
             '<br><small>סטטוס: ' + esc(x.status || '') + ' · נשלח: ' + x.sent_count + ' · נכשל: ' + x.failed_count +
             (x.remaining_count != null ? ' · כדורים: ' + x.remaining_count : '') + (x.remaining_days != null ? ' · ימים: ' + x.remaining_days : '') +
-            (x.is_test ? '' : ' · אל: ' + esc((x.recipients || []).join(', '))) + '</small></div>').join('')
+            (x.is_test ? '' : ' · אל: ' + esc((x.recipients || []).join(', '))) + '</small>' +
+            reps.filter(y => y.log_id === x.id).map(y => '<div class="mds-rep-item in"><div class="mds-rep-meta"><b>תגובה מ' + esc(repRoleOf(y, st)) + '</b> · ' +
+              esc(fmtTs(y.received_at)) + (y.is_read ? '' : ' <span class="mds-rep-badge">חדש</span>') + ' · <span dir="ltr">' + esc(y.from_email) + '</span></div>' +
+              repTextHtml(y.body_text) + '</div>').join('') +
+            '<div class="mds-rep-acts"><button class="btn-ghost sm" data-thread="' + x.id + '">השרשור המלא</button></div></div>').join('')
             : '<span style="color:#94a3b8">עדיין לא נשלח מייל לתלמיד זה</span>';
+          el.onclick = e => { const b = e.target.closest('[data-thread]'); if (b) openThreadModal(Number(b.dataset.thread)); };
         } catch (e) { el.textContent = 'היומן לא נטען: ' + e.message; }
       }
       async function pmSavePref() {
@@ -1740,7 +1928,10 @@
     $('#mdsXls').addEventListener('click', () => exportXls());
     $('#mdsImport').addEventListener('click', () => { if (D) openImport(); });
 
+    bindRepliesBox();
+    loadRepliesBox();
     await reload();
+    drawRepliesBox();   // אם התגובות נטענו לפני שהתלמידים נטענו
     const want = window.__medsOpenSid; window.__medsOpenSid = null;
     if (want && D.studs.some(x => x.id == want)) openStudent(want);
   }
