@@ -433,6 +433,21 @@ body.dark .gm-section-title{color:var(--primary-light)}
   .gm-r3txt{line-height:1.45}
 }
 
+/* ---- תיקוני נייד (גלישה אופקית וכפתורי התחתית): כלים נשברים לשורה שנייה במקום לדחוף את הדף ---- */
+.gm-top{flex-wrap:wrap}
+.gm-tools{flex:none}
+.gm-menu{min-width:min(330px,calc(100vw - 24px))}
+@media (max-width:560px){
+  .gm-top{gap:6px}
+  .gm-step{padding:0}
+  .gm-stepn{width:28px;height:28px}
+  .gm-steps li+li::before{width:6px}
+  .gm-tool{min-width:40px;padding:0 4px}
+  .gm-chips{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;padding:6px 8px}
+  .gm-chip{min-height:44px;padding:4px 10px 4px 8px}
+  .gm-chip kbd{display:none}
+}
+
 /* ---- הצג את התשובות: השוואה לפתרון של הרב (תואם = ירוק, שונה = כתום) ---- */
 .gm-btn-show{background:var(--sheet);border:2px solid var(--focus,#d84315);color:inherit;font-weight:700}
 .gm-cmp{display:block}
@@ -467,4 +482,10 @@ body.dark .gm-section-title{color:var(--primary-light)}
 
 /* מסך השוואה: בלי פאנל צדדי, רוחב מלא */
 .gm-body.gm-body-cmp{grid-template-columns:minmax(0,1fr)}
+
 .gm-body-cmp .gm-sheet:has(.gm-cmp-table){max-width:min(100%,60em)}
+
+/* מסך נמוך (720-800): הגוף מקבל עוד מעט גובה, כדי שהעץ (שלב 3-4) ייכנס בגודל קריא */
+@media (max-height:740px) and (min-width:900px){
+  .gm-body{height:calc(100vh - 286px)}
+}

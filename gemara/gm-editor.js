@@ -17,10 +17,14 @@
 
   // ---------- תרשים: התאמה לרוחב, זום והזזה ----------
   // מתאים לרוחב המכל, אבל לא פחות מ-60% מהגודל המקורי (מתחתיו גוללים). z = כפל נוסף מגודל התרשים שבחר התלמיד.
+  // במחשב: מתאימים גם לרוחב וגם לגובה (כל הצמתים נכנסים בלי חיתוך). בנייד: מינימום 60% כמו קודם.
   GM.fitChart = function (wrap, z) {
     var svg = wrap.querySelector('svg.gm-chart'); if (!svg) return;
-    var W = +svg.getAttribute('data-w') || 1, cw = Math.max(0, wrap.clientWidth - 12);
-    var fit = Math.max(0.6, Math.min(1, cw / W));
+    var W = +svg.getAttribute('data-w') || 1, H = +svg.getAttribute('data-h') || 1;
+    var cw = Math.max(0, wrap.clientWidth - 12);
+    var desk = !!(window.matchMedia && window.matchMedia('(min-width: 900px)').matches);
+    var fh = desk ? Math.max(0, wrap.clientHeight - 12) / H : Infinity;
+    var fit = Math.max(desk ? 0.05 : 0.6, Math.min(1, cw / W, fh));
     var w = Math.round(W * fit * (z || 1));
     svg.style.display = 'block';
     svg.style.width = w + 'px';
@@ -946,7 +950,7 @@
       : this.hSideHead(false) + '<div class="gm-cards-wrap">' + GM.cardsHtml(units, { step: s.step, sel: s.sel }) + '</div>';
     this.root.innerHTML = '<div class="gm-app" data-tab="' + s.tab + '" data-step="' + s.step + '" data-role="' + this.role + '" style="--gm-ts:' + this.zoom.t + '">' + this.hTop() +
       (this.practice ? '<div class="gm-practice-note" role="note">תרגול חופשי — הרב יראה את העבודה שלך</div>' : '') + tabs +
-      '<div class="gm-body' + (cmpOn ? ' gm-body-cmp' : '') + '"><section class="gm-main" aria-label="הטקסט">' + this.hMain(units) + '</section>' +
+      '<div class="gm-body' + (cmpOn ? ' gm-body-cmp' : '') + (chart && !cmpOn ? ' gm-body-tree' : '') + '"><section class="gm-main" aria-label="הטקסט">' + this.hMain(units) + '</section>' +
       (cmpOn ? '' : '<aside class="gm-side" aria-label="' + (chart ? 'תרשים הסוגיה' : 'היחידות') + '">' + side + '</aside>') + '</div>' +
       this.hFoot() + (this.hasCredit() ? '<div class="gm-credit">' + esc(GM.CREDIT) + '</div>' : '') + '</div>';
     var nw = this.root.querySelector('.gm-side .gm-chart-wrap');
