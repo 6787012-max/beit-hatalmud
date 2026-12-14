@@ -877,7 +877,7 @@
     var s = this.st, step = s.step, self = this;
     var msg = s.msg ? '<div class="gm-msg gm-msg-' + s.msg.k + '" role="status">' + esc(s.msg.t) + '</div>' : '<div class="gm-msg" role="status"></div>';
     var pal = '';
-    if (step === 2 && s.sel != null) {
+    if (step === 2 && s.sel != null && !s.cmp) {
       var cur = this.units().filter(function (u) { return s.sel >= u.start && s.sel < u.end; })[0];
       pal = '<div class="gm-chips" role="group" aria-label="בחירת סוג ליחידה הנבחרת">' + this.typeIds.map(function (id, i) {
         var ty = T[id], on = cur && cur.type === id;
@@ -940,14 +940,14 @@
       '<button type="button" role="tab" class="' + (s.tab === 'chart' ? 'on' : '') + '" data-act="tab" data-t="chart" aria-selected="' + (s.tab === 'chart') + '">תרשים</button></div>';
     var prevScroll = window.pageYOffset;
     // שלבים 1-2: כרטיסים (בלי תרשים, כי אין עוד חיבור). שלב 3 ומעלה: התרשים
-    var chart = s.step >= 3;
+    var chart = s.step >= 3, cmpOn = !!s.cmp && this.role !== 'author';
     var side = chart
       ? this.hSideHead(true) + '<div class="gm-chart-wrap' + (this.hideTxt ? ' gm-hide-txt' : '') + '">' + GM.buildChart(units, { sel: s.sel }) + '</div>'
       : this.hSideHead(false) + '<div class="gm-cards-wrap">' + GM.cardsHtml(units, { step: s.step, sel: s.sel }) + '</div>';
     this.root.innerHTML = '<div class="gm-app" data-tab="' + s.tab + '" data-step="' + s.step + '" data-role="' + this.role + '" style="--gm-ts:' + this.zoom.t + '">' + this.hTop() +
       (this.practice ? '<div class="gm-practice-note" role="note">תרגול חופשי — הרב יראה את העבודה שלך</div>' : '') + tabs +
-      '<div class="gm-body"><section class="gm-main" aria-label="הטקסט">' + this.hMain(units) + '</section>' +
-      '<aside class="gm-side" aria-label="' + (chart ? 'תרשים הסוגיה' : 'היחידות') + '">' + side + '</aside></div>' +
+      '<div class="gm-body' + (cmpOn ? ' gm-body-cmp' : '') + '"><section class="gm-main" aria-label="הטקסט">' + this.hMain(units) + '</section>' +
+      (cmpOn ? '' : '<aside class="gm-side" aria-label="' + (chart ? 'תרשים הסוגיה' : 'היחידות') + '">' + side + '</aside>') + '</div>' +
       this.hFoot() + (this.hasCredit() ? '<div class="gm-credit">' + esc(GM.CREDIT) + '</div>' : '') + '</div>';
     var nw = this.root.querySelector('.gm-side .gm-chart-wrap');
     if (nw && nw.querySelector('svg.gm-chart')) {

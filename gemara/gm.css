@@ -464,3 +464,7 @@ body.dark .gm-section-title{color:var(--primary-light)}
 .gm-cmp-total{font-size:1.05rem;margin:4px 0 8px}
 .gm-res-note{margin:6px 0;font-weight:600;color:#b25300}
 .gm-cmp-tablewrap{overflow:auto}
+
+/* מסך השוואה: בלי פאנל צדדי, רוחב מלא */
+.gm-body.gm-body-cmp{grid-template-columns:minmax(0,1fr)}
+.gm-body-cmp .gm-sheet:has(.gm-cmp-table){max-width:min(100%,60em)}
