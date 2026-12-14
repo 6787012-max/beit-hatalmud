@@ -297,6 +297,9 @@
   function filterByPermissions() {
     const u = A.currentUser; if (!u) return;
     const isAdmin = u.role === 'מנהל';
+    // כפתור "מפת הסוגיה" בכותרת: למנהל בלבד (בקשת יוסף 14/12/2026)
+    const gmLink = document.getElementById('gemaraLink');
+    if (gmLink) gmLink.hidden = !isAdmin;
     (window.MODULES || []).forEach(m => {
       let allowed;
       if (isAdmin) allowed = true;

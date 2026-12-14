@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>מפת הסוגיה — מסך הרב</title>
+  <meta name="theme-color" content="#003048">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link href="../vendor/heebo.css" rel="stylesheet">
+  <link rel="stylesheet" href="../vendor/bootstrap-icons.css">
+  <link rel="stylesheet" href="gm.css">
+</head>
+<body class="gm-page">
+  <div id="modeBanner" class="gm-banner" hidden>מצב מקומי (הדגמה) — הכול נשמר רק בדפדפן הזה</div>
+  <header class="gm-bar">
+    <h1><i class="bi bi-diagram-3"></i> מפת הסוגיה — מסך הרב</h1>
+    <a class="gm-iconbtn" href="../index.html" aria-label="חזרה לאתר הראשי"><i class="bi bi-box-arrow-in-left"></i> האתר הראשי</a>
+    <button type="button" class="gm-iconbtn" id="darkBtn" aria-label="מצב לילה או יום"><i class="bi bi-moon-stars"></i></button>
+  </header>
+  <noscript><div class="gm-wrap"><div class="gm-panel gm-err">צריך להפעיל JavaScript.</div></div></noscript>
+  <main class="gm-wrap" id="app" aria-live="polite"></main>
+
+  <script src="../js/config.js"></script>
+  <script src="../js/session-store.js"></script>
+  <script src="../vendor/supabase.js"></script>
+  <script src="../js/supabase.js"></script>
+  <script src="categories.js"></script>
+  <script src="gm-core.js"></script>
+  <script src="demo-local.js"></script>
+  <script src="gm-store.js"></script>
+  <script src="gm-editor.js"></script>
+  <script src="texts/index.js"></script>
+  <script src="teacher.js"></script>
+</body>
+</html>
