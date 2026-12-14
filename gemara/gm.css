@@ -489,3 +489,22 @@ body.dark .gm-section-title{color:var(--primary-light)}
 @media (max-height:740px) and (min-width:900px){
   .gm-body{height:calc(100vh - 286px)}
 }
+
+/* ---- רשימה מדורגת (במקום העץ כשהוא קטן מדי לקריאה) ---- */
+.gm-chart-wrap-list{direction:rtl;touch-action:auto;user-select:auto;-webkit-user-select:auto;cursor:default;overflow-x:hidden}
+.gm-is-list .gm-tool-sm[data-act=zc],.gm-is-list .gm-tool-sm[data-act=zfit]{display:none}
+.gm-lt-list{display:flex;flex-direction:column;gap:0;padding:2px 4px 6px;direction:rtl}
+.gm-lt-row{display:flex;align-items:stretch;min-width:0}
+.gm-lt-guides{display:flex;flex:none}
+.gm-lt-g{width:22px;flex:none;border-inline-start:2px solid var(--g);margin-inline-start:2px}
+/* קו מההורה בשורה: └ (אנכי עד האמצע ואופקי אל הצומת). בלי border, כדי שהרקע יצייר את הפינה */
+.gm-lt-elbow{border:0;margin-inline-start:2px;background:linear-gradient(var(--g),var(--g)) right top/2px 50% no-repeat,linear-gradient(var(--g),var(--g)) right 50%/100% 2px no-repeat}
+.gm-lt{flex:1;min-width:0;display:flex;align-items:center;gap:8px;margin:2px 0 2px 6px;padding:4px 10px;min-height:40px;border-radius:12px;border:2px dashed var(--muted);background:var(--card);color:var(--ink);font:inherit;text-align:right;cursor:pointer}
+.gm-lt.typed{border-style:solid;border-color:var(--c);background:color-mix(in srgb,var(--c) 16%,var(--card))}
+.gm-lt:hover{border-color:var(--primary-light)}
+.gm-lt.gm-sel{outline:3px solid var(--accent);outline-offset:1px}
+.gm-lt:focus-visible{outline:4px solid var(--focus);outline-offset:2px}
+.gm-lt-n{flex:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--c,var(--muted));display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-weight:800;font-size:13px;background:var(--card)}
+.gm-lt-type{flex:none;font-size:13px;font-weight:800;color:color-mix(in srgb,var(--c,var(--muted)) 70%,var(--ink));white-space:nowrap}
+.gm-lt-txt{flex:1;min-width:0;font-size:15px;font-weight:700;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word}
+.gm-lt-empty .gm-lt-type{color:var(--muted)}
