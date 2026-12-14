@@ -19,6 +19,96 @@
   const stOptions = cur => STATUSES.map(x => '<option value="' + esc(x) + '"' + (x === cur ? ' selected' : '') + ' title="' + esc(x) + '">' + esc(stLabel(x)) + '</option>').join('');
   const normName = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
 
+  // ───────── קטלוג תרופות ורשימות בחירה (migration_meds_catalog_friday_review) ─────────
+  const ADD_VAL = '__add__';                          // האפשרות "➕ הוספה..." בכל select
+  const DEFAULT_OPTS = {
+    take_time: ['בוקר בבית', 'לפני שחרית', 'אחרי שחרית'],
+    take_how: ['אצל הרב סורוצקין', 'עצמאי במכינה', 'עצמאי בבית', 'בבית בנוכחות אחד ההורים'],
+  };
+  let CAT = [];                                       // [{name_he, name_en, hours}] מהמסד
+  let OPTS = { take_time: [], take_how: [] };         // ערכי הרשימות מהמסד
+  const catByName = n => CAT.find(c => c.name_he === n);
+  const catHours = n => { const c = catByName(n); return c && c.hours ? c.hours : null; };
+  // "שם בעברית (English)" כשיש שם לועזי; השם השמור ב-medications.name נשאר עברי בלבד
+  const nameLabel = n => { const c = catByName(n); return c && c.name_en ? n + ' (' + c.name_en + ')' : n; };
+
+  async function loadCatalogOpts() {
+    if (!live()) {
+      CAT = []; OPTS = { take_time: DEFAULT_OPTS.take_time.slice(), take_how: DEFAULT_OPTS.take_how.slice() };
+      return;
+    }
+    const [c, o] = await Promise.all([
+      window.sb.from('med_catalog').select('name_he,name_en,hours').order('name_he'),
+      window.sb.from('med_options').select('kind,value,sort').order('sort'),
+    ]);
+    if (c.error) throw new Error('טעינת קטלוג התרופות נכשלה: ' + c.error.message);
+    if (o.error) throw new Error('טעינת רשימות הבחירה נכשלה: ' + o.error.message);
+    CAT = c.data || [];
+    OPTS = { take_time: [], take_how: [] };
+    (o.data || []).forEach(x => { if (OPTS[x.kind]) OPTS[x.kind].push(x.value); });
+  }
+
+  // select עם "➕ הוספה..." בסוף. ערך שמור שאינו ברשימה נשאר נבחר (לא נעלם)
+  function optSelect(kind, cur, attrs, values, labelOf) {
+    const v = cur == null ? '' : String(cur);
+    const vals = values.slice();
+    if (v && !vals.includes(v)) vals.unshift(v);
+    const opts = [''].concat(vals).map(x => '<option value="' + esc(x) + '"' + (x === v ? ' selected' : '') + '>' +
+      esc(x ? (labelOf ? labelOf(x) : x) : '') + '</option>');
+    opts.push('<option value="' + ADD_VAL + '">➕ הוספה...</option>');
+    return '<select class="inp mb0 mds-osel" data-optkind="' + kind + '" data-prev="' + esc(v) + '" ' + (attrs || '') + '>' + opts.join('') + '</select>';
+  }
+
+  async function addOption(kind, value) {
+    const dup = e => /duplicate|unique|23505/i.test(String(e.message || e.code || ''));
+    if (kind === 'name') {
+      if (live()) {
+        const r = await window.sb.from('med_catalog').insert({ name_he: value, aliases: [], source: 'ידני', is_custom: true });
+        if (r.error && !dup(r.error)) throw new Error(r.error.message);
+      }
+      if (!catByName(value)) CAT.push({ name_he: value, name_en: null, hours: null });
+      return;
+    }
+    if (live()) {
+      const r = await window.sb.from('med_options').insert({ kind: kind, value: value, sort: 900, is_custom: true });
+      if (r.error && !dup(r.error)) throw new Error(r.error.message);
+    }
+    if (!OPTS[kind].includes(value)) OPTS[kind].push(value);
+  }
+
+  // "➕ הוספה...": שדה קטן ליד ה-select. בשמירה הערך נשמר לרשימה ונבחר
+  function inlineAdd(sel) {
+    if (sel.parentElement.querySelector('.mds-addbox')) return;
+    const kind = sel.dataset.optkind;
+    sel.value = sel.dataset.prev || '';
+    const box = document.createElement('span');
+    box.className = 'mds-addbox';
+    box.innerHTML = '<input class="inp mb0" placeholder="ערך חדש"><button type="button" class="btn-primary sm">שמירה</button><button type="button" class="btn-ghost sm">ביטול</button>';
+    sel.insertAdjacentElement('afterend', box);
+    const inp = box.querySelector('input');
+    const close = () => box.remove();
+    box.querySelectorAll('button')[1].addEventListener('click', close);
+    const ok = async () => {
+      const v = inp.value.trim();
+      if (!v) { close(); return; }
+      try {
+        await addOption(kind, v);
+        const o = document.createElement('option');
+        o.value = v; o.textContent = kind === 'name' ? nameLabel(v) : v;
+        sel.insertBefore(o, sel.querySelector('option[value="' + ADD_VAL + '"]'));
+        sel.value = v;
+        close();
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (e) { window.UI.toast(e.message || 'השמירה נכשלה', 'err'); }
+    };
+    box.querySelector('button').addEventListener('click', ok);
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); ok(); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(); }
+    });
+    inp.focus();
+  }
+
   // שדות של רשומת תרופה (אותם שדות כמו בלשונית הרפואי)
   const medFields = () => (window.cv3Medical && window.cv3Medical.FIELDS && window.cv3Medical.FIELDS['תרופה']) || [];
   const LABEL = { name: 'שם התרופה', purpose: 'מטרת הנטילה', dose: 'מינון', hours: 'שעות השפעה', take_time: 'זמן נטילה',
@@ -124,6 +214,7 @@
     { k: 'dose', t: 'מינון', sort: 'dose', w: 8 },
     { k: 'take_time', t: 'זמן נטילה', sort: 'take', w: 9 },
     { k: 'take_how', t: 'אופן נטילה', w: 10 },   // ליד זמן הנטילה, מוצג כברירת מחדל (יוסף 26/11)
+    { k: 'friday', t: 'יום שישי', w: 6 },        // "אותו כדור" / "כדור אחר" (דצמבר 2026)
     { k: 'hours', t: 'שעות השפעה', sort: 'hours', w: 8 },
     { k: 'updated', t: 'עודכן', sort: 'updated', w: 8 },
     { k: 'notes', t: 'הערות', w: 16, fixed: true },
@@ -395,9 +486,30 @@
   .mds-form .wide{grid-column:1/-1}
   @media (max-width:560px){ .mds-card{width:100%} .mds-form{grid-template-columns:1fr} }`;
 
+  // תוספות סגנון: רשימות בחירה, שדה "הוספה", יום שישי, פגישות מעקב והדפסה
+  const CSS_EXTRA = `
+.mds-osel{max-width:100%}
+.mds-addbox{display:inline-flex;gap:4px;align-items:center;margin-inline-start:4px;vertical-align:middle}
+.mds-addbox input{width:150px}
+.mds-fri{text-align:center}
+.mds-fri input{width:16px;height:16px;cursor:pointer}
+.mds-rvbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.mds-rvtbl textarea.mds-rvta{width:100%;min-width:240px;resize:vertical;font-family:inherit;line-height:1.5}
+.mds-rvst{font-size:12px;color:#64748b;display:block}
+.mds-rvmeta{font-size:12px;color:#64748b;white-space:nowrap}
+.mds-rvmeds{font-size:13px;min-width:160px}
+@media print{
+  body.mds-print-rv *{visibility:hidden!important}
+  body.mds-print-rv #mdsRvPrint,body.mds-print-rv #mdsRvPrint *{visibility:visible!important}
+  body.mds-print-rv .mds-ov{position:static!important;background:none!important;box-shadow:none!important}
+  body.mds-print-rv .mds-card{box-shadow:none!important;border:0!important;max-width:none!important}
+  body.mds-print-rv #mdsRvPrint{position:absolute;left:0;top:0;width:100%}
+  body.mds-print-rv .mds-rvtbl textarea{border:0;overflow:visible}
+  @page{size:A4 landscape;margin:10mm}
+}`;
   function style() {
     if (document.getElementById('mdsStyle')) return;
-    const s = document.createElement('style'); s.id = 'mdsStyle'; s.textContent = CSS; document.head.appendChild(s);
+    const s = document.createElement('style'); s.id = 'mdsStyle'; s.textContent = CSS + CSS_EXTRA; document.head.appendChild(s);
   }
 
   // ───────── מיון וקיבוץ ─────────
@@ -524,7 +636,7 @@
   async function render(page) {
     style();
     page.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button>' +
-      '<h2>כדורים</h2><div class="head-actions"><button class="btn-ghost sm" id="mdsImport"><i class="bi bi-clipboard"></i> הדבקה מאקסל</button>' +
+      '<h2>כדורים</h2><div class="head-actions"><button class="btn-ghost sm" id="mdsRev"><i class="bi bi-journal-text"></i> פגישות מעקב</button><button class="btn-ghost sm" id="mdsImport"><i class="bi bi-clipboard"></i> הדבקה מאקסל</button>' +
       '<button class="btn-ghost sm" id="mdsXls"><i class="bi bi-download"></i> ייצוא לאקסל</button></div></div>' +
       '<div class="demo-note" style="margin:0 2px 10px"><i class="bi bi-shield-lock"></i> מידע רפואי — גישה למנהל ולמי שמורשה לנהל כדורים. כל שינוי נרשם ביומן.</div>' +
       '<div class="mds-filters" id="mdsChips"></div>' +
@@ -582,6 +694,8 @@
     async function reload() {
       try { D = await loadAll(); }
       catch (e) { window.UI.toast('טעינת הכדורים נכשלה: ' + e.message, 'err'); return; }
+      try { await loadCatalogOpts(); }
+      catch (e) { window.UI.toast(e.message || 'טעינת הקטלוג נכשלה', 'err'); }
       const sel = $('#mdsCls');
       if (!sel.dataset.ready) {
         sel.innerHTML = '<option value="">כל השיעורים</option>' + D.classes.map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
@@ -715,7 +829,8 @@
           switch (c.k) {
             case 'name': return nameCell;
             case 'status': return stCell;
-            case 'med': return '<td class="mds-ed" data-ed="name" data-id="' + m.id + '" title="' + esc(m.purpose || '') + '"><div class="mds-nwrap">' + thumbBtn(m) + '<div class="mds-1">' + esc(m.name) +
+            case 'med': return '<td class="mds-ed" data-ed="name" data-id="' + m.id + '" title="' + esc(m.purpose || '') + '"><div class="mds-nwrap">' + thumbBtn(m) + '<div class="mds-1">' + esc(nameLabel(m.name)) +
+              (m.friday_only ? ' <span class="mds-chip-s">שישי</span>' : '') +
               (m.active ? '' : ' <span class="mds-chip-s mds-off">הופסק</span>') +
               (mIss.length ? ' <span class="mds-warnm" title="' + esc(mIss.map(x => x.text).join('\n')) + '">⚠</span>' : '') +
               '</div><button class="mds-more" data-info="' + m.id + '" title="הסבר על התרופה">ⓘ</button></div></td>';
@@ -725,6 +840,8 @@
             case 'updated': return '<td><div class="mds-1">' + (m.updated_on ? esc(fmtDate(m.updated_on).slice(0, 6) + String(m.updated_on).slice(2, 4)) : '—') + '</div></td>';
             case 'notes': return notesCell;
             case 'take_how': return ed('take_how', m.take_how);
+            case 'friday': return '<td class="mds-fri"><input type="checkbox" data-fri="' + m.id + '"' + (m.friday ? ' checked' : '') +
+              (m.friday_only ? ' disabled title="כדור של יום שישי בלבד"' : ' title="נותנים גם בשישי"') + '></td>';
             case 'noon': return '<td><div class="mds-1">' + (m.second ? esc((m.dose2 || '—') + ' · ' + (m.hours2 || '—')) : '—') + '</div></td>';
             case 'side': return '<td><div class="mds-1">' + esc([m.side_during, m.side_after].filter(Boolean).join(' / ') || '—') + '</div></td>';
             case 'purpose': return '<td><div class="mds-1">' + esc(m.purpose || '—') + '</div></td>';
@@ -794,7 +911,7 @@
     // ───────── עריכה ישר בטבלה ─────────
     const fullRow = m => ({ name: m.name, purpose: m.purpose, dose: m.dose, hours: m.hours, take_time: m.take_time, take_how: m.take_how,
       side_during: m.side_during, side_after: m.side_after, second: !!m.second, dose2: m.dose2, hours2: m.hours2, notes: m.notes,
-      active: !!m.active, updated_on: m.updated_on, category: 'תרופה' });
+      active: !!m.active, updated_on: m.updated_on, category: 'תרופה', friday: m.friday || null, friday_only: !!m.friday_only });
 
     // היעד של Tab / חצים, מחושב לפני השמירה (לפי ה-DOM הנוכחי)
     function navTarget(td, dir) {
@@ -875,9 +992,9 @@
       // שם תרופה: שורת קלט עם השלמה. שאר השדות: תיבה שגדלה לפי הטקסט ומראה את כל התוכן מיד,
       // גם כשהוא ארוך מהתא (נפתחת מעל התא, רחבה יותר, בלי לשנות את גובה השורה).
       let inp;
-      if (k === 'name') {
-        td.innerHTML = '<input class="inp mb0 mds-in" list="mdsNames" value="' + esc(oldV) + '">';
-        inp = td.querySelector('input');
+      if (k === 'name' || k === 'take_time' || k === 'take_how') {
+        td.innerHTML = k === 'name' ? optSelect('name', oldV, '', CAT.map(c => c.name_he), nameLabel) : optSelect(k, oldV, '', OPTS[k], null);
+        inp = td.querySelector('select');
       } else {
         td.classList.add('mds-editing');
         td.innerHTML = '<textarea class="inp mb0 mds-ta" rows="1"></textarea>';
@@ -893,8 +1010,8 @@
         inp.addEventListener('input', grow); grow();
       }
       // בלי לסמן הכול: הסמן בסוף, ואפשר ללחוץ באמצע הטקסט ולשנות שם
-      inp.focus(); const L = inp.value.length; inp.setSelectionRange(L, L);
-      const oneLine = () => inp.tagName === 'INPUT' || (!inp.value.includes('\n') && inp.scrollHeight <= 40);
+      inp.focus(); if (inp.setSelectionRange) { const L = inp.value.length; inp.setSelectionRange(L, L); }
+      const oneLine = () => inp.tagName === 'INPUT' || inp.tagName === 'SELECT' || (!inp.value.includes('\n') && inp.scrollHeight <= 40);
       let done = false;
       const finish = async (ok, dir) => {
         if (done) return; done = true;
@@ -904,6 +1021,7 @@
         if (k === 'name' && !v) { window.UI.toast('חובה שם תרופה', 'err'); draw(); return; }
         const before = fullRow(m);
         const row = fullRow(m); row[k] = v || null; row.updated_on = today();
+        if (k === 'name' && catHours(v)) row.hours = catHours(v);     // שעות השפעה מהקטלוג
         try {
           await save('update', m.student_id, m.id, row, null);
           applyMed(m.id, row);
@@ -912,6 +1030,9 @@
           focusTarget(target);
         } catch (e) { window.UI.toast(e.message || 'השמירה נכשלה', 'err'); draw(); }
       };
+      if (inp.tagName === 'SELECT') {
+        inp.addEventListener('change', () => { if (inp.value === ADD_VAL) inlineAdd(inp); else finish(true); });
+      }
       inp.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); }   // Shift+Enter = שורה חדשה
         else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
@@ -919,7 +1040,44 @@
         else if (e.key === 'ArrowDown' && oneLine()) { e.preventDefault(); finish(true, 'down'); }
         else if (e.key === 'ArrowUp' && oneLine()) { e.preventDefault(); finish(true, 'up'); }
       });
-      inp.addEventListener('blur', () => finish(true));
+      inp.addEventListener('blur', () => { if (!td.querySelector('.mds-addbox')) finish(true); });
+    }
+
+    // יום שישי: סימון שואל "אותו כדור" או "כדור אחר". ביטול הסימון מבטל את היום שישי לכדור
+    async function onFriday(id, box) {
+      const m = D.meds.find(x => x.id == id); if (!m) return;
+      if (!box.checked) {
+        const before = fullRow(m); const row = fullRow(m); row.friday = null;
+        try {
+          await save('update', m.student_id, m.id, row, null);
+          applyMed(m.id, row);
+          pushUndo('בוטל יום שישי ל' + sName(m.student_id), async () => { await save('update', m.student_id, m.id, before, null); });
+          draw();
+        } catch (e) { window.UI.toast(e.message || 'השמירה נכשלה', 'err'); draw(); }
+        return;
+      }
+      const { body, close } = makeOverlay('יום שישי — ' + sName(m.student_id) + ' · ' + nameLabel(m.name));
+      body.innerHTML = '<p class="mds-hint">בשישי נותנים אותו כדור כמו בשאר השבוע, או כדור אחר?</p>' +
+        '<div class="mds-row" style="margin-top:12px"><button class="btn-primary sm" data-fa="same">אותו כדור</button>' +
+        '<button class="btn-primary sm" data-fa="other">כדור אחר</button>' +
+        '<button class="btn-ghost sm" data-fa="cancel">ביטול</button></div>';
+      body.addEventListener('click', async e => {
+        const b = e.target.closest('[data-fa]'); if (!b) return;
+        if (b.dataset.fa === 'cancel') { close(); draw(); return; }
+        const row = fullRow(m);
+        if (b.dataset.fa === 'same') {
+          row.friday = 'same';
+          try {
+            await save('update', m.student_id, m.id, row, null);
+            applyMed(m.id, row); close(); draw();
+          } catch (err) { window.UI.toast(err.message || 'השמירה נכשלה', 'err'); }
+          return;
+        }
+        // כדור אחר: נפתח טופס כדור חדש לאותו תלמיד, עם כל השדות, שמסומן ליום שישי בלבד.
+        // הכדור המקורי יסומן "כדור אחר" רק כשהכדור החדש נשמר.
+        close();
+        openStudent(m.student_id, true, Object.assign(fullRow(m), { friday_only: true, __otherOf: m.id }));
+      });
     }
 
     async function applyBulk(status) {
@@ -1014,7 +1172,7 @@
     }
 
     // ───────── חלונית תלמיד ─────────
-    async function openStudent(sid, addNew) {
+    async function openStudent(sid, addNew, pre) {
       const s = D.studs.find(x => x.id == sid);
       if (!s) return;
       const { body, close } = makeOverlay(nm(s) + ' — ' + ((D.classes.find(c => c.id == s.class_id) || {}).name || ''));
@@ -1066,20 +1224,40 @@
               : '<div style="color:#94a3b8">אין שינויים עדיין</div>') + '</div>';
       }
 
-      function formMode(rec) {
+      // rec = כדור קיים לעריכה. pre = ערכים מוכנים לכדור חדש (למשל "כדור אחר" ליום שישי)
+      function formMode(rec, pre) {
         const f = medFields();
+        const src = rec || pre || null;
         const one = x => {
-          const v = rec && rec[x.k] != null ? rec[x.k] : '';
+          const v = src && src[x.k] != null ? src[x.k] : '';
           let input;
-          if (x.type === 'bool') input = '<select class="inp mb0" data-m="' + x.k + '"><option value="">לא</option><option value="1"' + (v === true ? ' selected' : '') + '>כן</option></select>';
+          if (x.k === 'name') input = optSelect('name', v, 'data-m="name"', CAT.map(c => c.name_he), nameLabel);
+          else if (x.k === 'take_time' || x.k === 'take_how') input = optSelect(x.k, v, 'data-m="' + x.k + '"', OPTS[x.k], null);
+          else if (x.type === 'bool') input = '<select class="inp mb0" data-m="' + x.k + '"><option value="">לא</option><option value="1"' + (v === true ? ' selected' : '') + '>כן</option></select>';
           else if (x.opts) input = '<select class="inp mb0" data-m="' + x.k + '"><option value=""></option>' + x.opts.map(o => '<option' + (String(v) === o ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>';
-          else input = '<input class="inp mb0" data-m="' + x.k + '"' + (x.type === 'date' ? ' type="date"' : '') + (x.k === 'name' ? ' list="mdsNames"' : '') + ' value="' + esc(x.type === 'date' ? String(v).slice(0, 10) : v) + '">';
+          else input = '<input class="inp mb0" data-m="' + x.k + '"' + (x.type === 'date' ? ' type="date"' : '') + ' value="' + esc(x.type === 'date' ? String(v).slice(0, 10) : v) + '">';
           return '<label class="' + (x.wide ? 'wide' : '') + '"><span>' + esc(x.t) + (x.req ? ' *' : '') + '</span>' + input + '</label>';
         };
-        body.innerHTML = '<div class="mds-sec"><h4>' + (rec ? 'עריכת כדור' : 'כדור חדש') + '</h4><div class="mds-form">' + f.map(one).join('') + '</div></div>' +
+        const title = rec ? 'עריכת כדור' : (pre && pre.friday_only ? 'כדור ליום שישי בלבד' : 'כדור חדש');
+        body.innerHTML = '<div class="mds-sec"><h4>' + title + '</h4><div class="mds-form">' + f.map(one).join('') + '</div></div>' +
           '<div class="mds-row"><button class="btn-primary sm" data-act="savemed">שמירה</button>' +
           '<button class="btn-ghost sm" data-act="back">ביטול</button></div>';
         body.querySelector('[data-act="savemed"]').dataset.id = rec ? rec.id : '';
+        body.dataset.friOnly = (!rec && pre && pre.friday_only) ? '1' : '';
+        body.dataset.otherOf = (!rec && pre && pre.__otherOf) ? String(pre.__otherOf) : '';
+        if (!body.dataset.optHook) {
+          body.dataset.optHook = '1';
+          body.addEventListener('change', e => {
+            const s = e.target;
+            if (!s.matches || !s.matches('select[data-optkind]')) return;
+            if (s.value === ADD_VAL) { inlineAdd(s); return; }
+            s.dataset.prev = s.value;
+            if (s.dataset.optkind === 'name') {
+              const h = catHours(s.value); const hi = body.querySelector('[data-m="hours"]');
+              if (h && hi) hi.value = h;                               // שעות השפעה מהקטלוג (ניתן לעריכה)
+            }
+          });
+        }
       }
 
       function readForm() {
@@ -1270,8 +1448,12 @@
           // עודכן בתאריך: אם שינו משהו ולא נקבע תאריך ידנית — היום
           if (!row.updated_on || (old && String(old.updated_on || '').slice(0, 10) === row.updated_on)) row.updated_on = today();
           row.category = 'תרופה';
+          if (!id && body.dataset.friOnly === '1') { row.friday_only = true; row.friday = 'other'; }
           try {
             await save(id ? 'update' : 'insert', sid, id, row, noteVal());
+            // "כדור אחר": הכדור המקורי מסומן "כדור אחר" רק אחרי ששמרנו את הכדור של יום שישי
+            const otherOf = (!id && body.dataset.otherOf) ? D.meds.find(x => x.id == body.dataset.otherOf) : null;
+            if (otherOf) await save('update', sid, otherOf.id, Object.assign(fullRow(otherOf), { friday: 'other' }), null);
             window.UI.toast(id ? 'עודכן' : 'נוסף');
             await refresh();
           } catch (err) { window.UI.toast(err.message || 'השמירה נכשלה', 'err'); }
@@ -1280,8 +1462,135 @@
         act(kind, b.dataset.id);
       });
 
-      if (addNew) formMode(null); else viewMode();
+      if (addNew) formMode(null, pre); else viewMode();
     }
+
+    // ───────── פגישות מעקב (הרב וינברג והרב קליין, פעם בחודש) ─────────
+    // מקום אחד לכתוב הערה לכל תלמיד + הערה כללית. שמירה אוטומטית אחרי הפסקת הקלדה.
+    async function openReview() {
+      if (!live()) { window.UI.toast('פגישות המעקב זמינות רק במחובר לשרת', 'err'); return; }
+      let notes = [], gen = null;
+      try {
+        const [a, b] = await Promise.all([
+          window.sb.from('med_review_notes').select('*'),
+          window.sb.from('med_review_general').select('*').eq('id', 1).maybeSingle(),
+        ]);
+        if (a.error) throw new Error(a.error.message);
+        if (b.error) throw new Error(b.error.message);
+        notes = a.data || []; gen = b.data || null;
+      } catch (e) { window.UI.toast('טעינת פגישות המעקב נכשלה: ' + e.message, 'err'); return; }
+
+      const { ov, body, close } = makeOverlay('פגישות מעקב');
+      ov.querySelector('.mds-card').style.maxWidth = 'min(1200px, 96vw)';
+      body.innerHTML =
+        '<div class="mds-rvbar"><button class="btn-ghost sm" data-rv="print"><i class="bi bi-printer"></i> הדפסה</button>' +
+        '<label><input type="checkbox" data-rv="only"> רק עם הערות</label></div>' +
+        '<div class="mds-sec"><h4>הערות כלליות</h4>' +
+        '<textarea class="inp mb0" id="mdsRvGen" rows="3" style="width:100%;font-family:inherit"></textarea>' +
+        '<div class="mds-row"><button class="btn-primary sm" data-rv="gensave">שמירה</button>' +
+        '<button class="btn-ghost sm" data-rv="genhist">היסטוריה</button><span class="mds-rvmeta" id="mdsRvGenMeta"></span></div></div>' +
+        '<div id="mdsRvPrint"><table class="mds-tbl mds-rvtbl"><thead><tr><th>שיעור</th><th>תלמיד</th><th>מצב הכדורים הנוכחי</th>' +
+        '<th>הערות</th><th>עודכן</th><th></th><th></th></tr></thead><tbody id="mdsRvBody"></tbody></table></div>';
+
+      const byId = {}; D.classes.forEach(c => byId[c.id] = c.name);
+      const CLS_ORDER = ['א', 'ב', 'ג 1', 'ג 2'];
+      const rank = s => { const i = CLS_ORDER.indexOf(String(byId[s.class_id] || '').trim()); return i < 0 ? 99 : i; };
+      const notesBy = {}; notes.forEach(n => { notesBy[n.student_id] = n; });
+      const studs = D.studs.filter(s => s.status === 'פעיל').slice().sort((a, b) =>
+        rank(a) - rank(b) || String(byId[a.class_id] || '').localeCompare(String(byId[b.class_id] || ''), 'he') ||
+        String(a.family || '').localeCompare(String(b.family || ''), 'he') || String(a.name || '').localeCompare(String(b.name || ''), 'he'));
+
+      const medSum = sid => {
+        const st = statusOf(sid, D.statuses, D.meds);
+        const ms = D.meds.filter(m => m.student_id == sid && m.active).map(m => nameLabel(m.name)).join(', ');
+        return esc(st.status) + (ms ? ' · ' + esc(ms) : ' · אין כדור פעיל');
+      };
+      const rowHtml = s => {
+        const n = notesBy[s.id] || {};
+        return '<tr data-rvrow="' + s.id + '"><td>' + esc(byId[s.class_id] || '') + '</td><td>' + esc(nm(s)) + '</td>' +
+          '<td class="mds-rvmeds">' + medSum(s.id) + '</td>' +
+          '<td><textarea class="inp mb0 mds-rvta" data-rvnote="' + s.id + '" rows="1">' + esc(n.note || '') + '</textarea>' +
+          '<span class="mds-rvst" data-rvsaved="' + s.id + '"></span></td>' +
+          '<td class="mds-rvmeta">' + (n.updated_at ? esc((n.updated_by_name || '') + ' · ' + fmtTs(n.updated_at)) : '—') + '</td>' +
+          '<td><button class="btn-ghost sm" data-rvhist="' + s.id + '">היסטוריה</button></td>' +
+          '<td><button class="btn-ghost sm" data-rvmail="' + s.id + '">מייל להורים</button></td></tr>';
+      };
+      const paint = () => {
+        const only = body.querySelector('[data-rv="only"]').checked;
+        const list = studs.filter(s => !only || (notesBy[s.id] && notesBy[s.id].note));
+        body.querySelector('#mdsRvBody').innerHTML = list.length ? list.map(rowHtml).join('') :
+          '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:16px">אין תלמידים מתאימים</td></tr>';
+        body.querySelectorAll('textarea[data-rvnote]').forEach(t => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 160) + 'px'; });
+      };
+      paint();
+      const gen0 = body.querySelector('#mdsRvGen');
+      gen0.value = gen && gen.note ? gen.note : '';
+      if (gen && gen.updated_at) body.querySelector('#mdsRvGenMeta').textContent = (gen.updated_by_name || '') + ' · ' + fmtTs(gen.updated_at);
+
+      const setSt = (sid, t) => { const el = body.querySelector('[data-rvsaved="' + sid + '"]'); if (el) el.textContent = t; };
+      const timers = {};
+      async function saveNote(sid, text) {
+        setSt(sid, 'שומר…');
+        const v = text.trim() || null;
+        const r = await window.sb.from('med_review_notes').upsert({ student_id: sid, note: v }, { onConflict: 'student_id' }).select().maybeSingle();
+        if (r.error) { setSt(sid, 'השמירה נכשלה'); window.UI.toast(r.error.message, 'err'); return; }
+        notesBy[sid] = r.data || { student_id: sid, note: v };
+        const meta = body.querySelector('tr[data-rvrow="' + sid + '"] .mds-rvmeta');
+        if (meta && r.data && r.data.updated_at) meta.textContent = (r.data.updated_by_name || '') + ' · ' + fmtTs(r.data.updated_at);
+        setSt(sid, 'נשמר ✓');
+      }
+      body.addEventListener('input', e => {
+        const ta = e.target.closest && e.target.closest('textarea[data-rvnote]');
+        if (ta) {
+          const sid = Number(ta.dataset.rvnote);
+          clearTimeout(timers[sid]);
+          timers[sid] = setTimeout(() => saveNote(sid, ta.value), 800);
+          setSt(sid, 'ממתין לשמירה…');
+          ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 160) + 'px';
+        }
+      });
+      body.addEventListener('change', e => { if (e.target.matches('[data-rv="only"]')) paint(); });
+
+      async function showHist(title, q) {
+        const r = await q;
+        if (r.error) { window.UI.toast(r.error.message, 'err'); return; }
+        const rows = r.data || [];
+        const h = makeOverlay(title);
+        h.body.innerHTML = rows.length ? '<table class="mds-tbl"><thead><tr><th>מתי</th><th>מי</th><th>ההערה לפני השינוי</th></tr></thead><tbody>' +
+          rows.map(x => '<tr><td>' + esc(fmtTs(x.changed_at)) + '</td><td>' + esc(x.changed_by_name || '') + '</td><td>' + esc(x.note || '—') + '</td></tr>').join('') +
+          '</tbody></table>' : '<p class="mds-hint">אין היסטוריה</p>';
+      }
+
+      body.addEventListener('click', async e => {
+        const b = e.target.closest('[data-rv],[data-rvhist],[data-rvmail]'); if (!b) return;
+        if (b.dataset.rvhist) return showHist('היסטוריית הערה — ' + sName(Number(b.dataset.rvhist)),
+          window.sb.from('med_review_notes_history').select('*').eq('student_id', Number(b.dataset.rvhist)).order('changed_at', { ascending: false }));
+        if (b.dataset.rvmail) {
+          openStudent(Number(b.dataset.rvmail));
+          setTimeout(() => {
+            const ovs = document.querySelectorAll('.mds-ov');
+            const pm = ovs.length ? ovs[ovs.length - 1].querySelector('[data-act="parentmail"]') : null;
+            if (pm) pm.click();
+          }, 60);
+          return;
+        }
+        const k = b.dataset.rv;
+        if (k === 'print') {
+          document.body.classList.add('mds-print-rv');
+          window.print();
+          setTimeout(() => document.body.classList.remove('mds-print-rv'), 500);
+        } else if (k === 'gensave') {
+          const v = gen0.value.trim() || null;
+          const r = await window.sb.from('med_review_general').update({ note: v }).eq('id', 1).select().maybeSingle();
+          if (r.error) { window.UI.toast(r.error.message, 'err'); return; }
+          if (r.data && r.data.updated_at) body.querySelector('#mdsRvGenMeta').textContent = (r.data.updated_by_name || '') + ' · ' + fmtTs(r.data.updated_at);
+          window.UI.toast('ההערה הכללית נשמרה');
+        } else if (k === 'genhist') {
+          showHist('היסטוריית הערות כלליות', window.sb.from('med_review_general_history').select('*').order('changed_at', { ascending: false }));
+        }
+      });
+    }
+    $('#mdsRev').addEventListener('click', openReview);
 
     // ───────── אירועים ─────────
     page.addEventListener('change', async e => {
@@ -1292,6 +1601,7 @@
       if (t.matches('input[data-col]')) { prefs[t.dataset.col] = t.checked; savePrefs(); draw(); return; }
       if (t.matches('input[data-sel]')) { const sid = Number(t.dataset.sel); if (t.checked) selected.add(sid); else selected.delete(sid); updateBulk(); return; }
       if (t.matches('select[data-bulk]')) { if (t.value) await applyBulk(t.value); return; }
+      if (t.matches('input[data-fri]')) { await onFriday(Number(t.dataset.fri), t); return; }
       const sel = t.closest('[data-st]'); if (!sel) return;
       const sid = Number(sel.dataset.st);
       const old = statusOf(sid, D.statuses, D.meds);
