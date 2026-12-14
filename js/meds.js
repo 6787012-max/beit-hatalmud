@@ -1201,7 +1201,8 @@
             method: 'POST',
             // text/plain כדי להימנע מ-CORS preflight (Apps Script חוסם OPTIONS)
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'sendMedsMail', token: jwt, sid: Number(sid), subject: subject, body: text, test: test })
+            body: JSON.stringify({ action: 'sendMedsMail', token: jwt, sid: Number(sid), subject: subject, body: text, test: test,
+              med_ids: Array.from(body.querySelectorAll('[data-pm-med]:checked')).map(el => Number(el.dataset.pmMed)) })
           });
           const j = await r.json();
           if (j.error) throw new Error(j.error);
