@@ -1327,8 +1327,12 @@
       async function pmLoadTestAddr() {
         const inp = body.querySelector('#pmTestEmail'); if (!inp || !live()) return;
         try {
-          const r = await window.sb.from('med_mail_settings').select('test_email').eq('id', 1).maybeSingle();
-          if (r.data) inp.value = r.data.test_email || '';
+          const r = await window.sb.from('med_mail_settings').select('test_email,signature_name,signature_phone').eq('id', 1).maybeSingle();
+          if (r.data) {
+            inp.value = r.data.test_email || '';
+            body.querySelector('#pmSigName').value = r.data.signature_name || '';
+            body.querySelector('#pmSigPhone').value = r.data.signature_phone || '';
+          }
         } catch (e) { /* נשאר ריק */ }
       }
       function parentMailMode() {
@@ -1361,10 +1365,14 @@
             '<label class="wide" style="display:block"><span>נושא</span><input class="inp mb0" id="pmSubj" style="width:100%"></label>' +
             '<label class="wide" style="display:block;margin-top:6px"><span>גוף</span><textarea class="inp mb0" id="pmBody" rows="8" style="width:100%"></textarea></label>' +
           '</div>' +
-          '<div class="mds-sec"><h4>כתובת לשליחת בדיקה</h4>' +
-            '<div class="mds-row"><input class="inp mb0" id="pmTestEmail" dir="ltr" style="max-width:280px" placeholder="name@example.com">' +
-            '<button class="btn-ghost sm" data-act="pm-savetest">שמירת כתובת הבדיקה</button></div>' +
-            '<div style="font-size:12px;color:#64748b;margin-top:4px">מייל הבדיקה יוצא רק לכתובת הזאת. נשמרת היסטוריית שינויים.</div>' +
+          '<div class="mds-sec"><h4>כתובת לשליחת בדיקה וחתימה</h4>' +
+            '<div class="mds-form">' +
+              '<label><span>כתובת לשליחת בדיקה</span><input class="inp mb0" id="pmTestEmail" dir="ltr" placeholder="name@example.com"></label>' +
+              '<label><span>שם בחתימה</span><input class="inp mb0" id="pmSigName"></label>' +
+              '<label><span>טלפון בחתימה</span><input class="inp mb0" id="pmSigPhone" dir="ltr"></label>' +
+            '</div>' +
+            '<div class="mds-row" style="margin-top:6px"><button class="btn-ghost sm" data-act="pm-savetest">שמירת כתובת הבדיקה והחתימה</button></div>' +
+            '<div style="font-size:12px;color:#64748b;margin-top:4px">מייל הבדיקה יוצא רק לכתובת הזאת. החתימה מופיעה במיילים. נשמרת היסטוריית שינויים בכתובת הבדיקה.</div>' +
           '</div>' +
           '<div class="mds-row"><button class="btn-ghost sm" data-act="pm-test">שליחת בדיקה אליי</button>' +
             '<button class="btn-primary sm" data-act="pm-send"' + ((a.father || a.mother) ? '' : ' disabled') + '>שליחה להורים</button>' +
@@ -1405,10 +1413,13 @@
       }
       async function pmSaveTest() {
         const inp = body.querySelector('#pmTestEmail'); const v = (inp.value || '').trim();
+        const sigName = body.querySelector('#pmSigName').value.trim();
+        const sigPhone = body.querySelector('#pmSigPhone').value.trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { window.UI.toast('כתובת לא תקינה', 'err'); return; }
+        if (sigName.length > 80 || sigPhone.length > 30) { window.UI.toast('השם או הטלפון ארוכים מדי', 'err'); return; }
         if (!live()) { window.UI.toast('במצב הדגמה אין שמירה'); return; }
         try {
-          const r = await window.sb.from('med_mail_settings').update({ test_email: v }).eq('id', 1).select();
+          const r = await window.sb.from('med_mail_settings').update({ test_email: v, signature_name: sigName, signature_phone: sigPhone }).eq('id', 1).select();
           if (r.error) throw new Error(r.error.message);
           if (!r.data || !r.data.length) throw new Error('לא נשמר (אין הרשאה)');
           window.UI.toast('כתובת הבדיקה נשמרה');
