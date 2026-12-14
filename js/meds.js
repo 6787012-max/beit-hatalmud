@@ -1274,13 +1274,21 @@
       // הכתובות כאן להצגה בלבד: השרת קובע את הנמענים בעצמו מרשומת התלמיד.
       const PM_TPL = {
         run:     { t: 'הכדורים עומדים להיגמר', subj: n => 'עדכון לגבי הכדורים של ' + n,
-                   body: f => 'שלום וברכה,\n\nרצינו לעדכן שנשארו ' + (f.left || '—') + ' יחידות של ' + f.meds + ', שזה מספיק לכ-' + (f.days || '—') + ' ימים.\nנבקש לדאוג לחידוש בזמן.\n\nבברכה,\nמכינת בית התלמוד' },
+                   body: f => {
+                     const nmz = f.chosen ? 'הכדורים של ' + f.meds : 'הכדורים';
+                     let mid;
+                     if (f.left && f.days) mid = 'רצינו לעדכן שנשארו ' + f.left + ' כדורים' + (f.chosen ? ' של ' + f.meds : '') + ', שזה מספיק לעוד ' + f.days + ' ימים.';
+                     else if (f.left) mid = 'רצינו לעדכן שנשארו ' + f.left + ' כדורים' + (f.chosen ? ' של ' + f.meds : '') + '.';
+                     else if (f.days) mid = 'רצינו לעדכן ש' + nmz + ' מספיקים לעוד ' + f.days + ' ימים.';
+                     else mid = 'רצינו לעדכן ש' + nmz + ' עומדים להיגמר.';
+                     return 'שלום וברכה,\n\n' + mid + '\nנבקש לדאוג לחידוש בזמן.';
+                   } },
         missing: { t: 'חסרים כדורים', subj: n => 'עדכון לגבי הכדורים של ' + n,
-                   body: f => 'שלום וברכה,\n\nאנו מעדכנים שחסר לתלמיד ' + f.name + ' ' + f.meds + '.\nנבקש לדאוג להשלמה בהקדם.\n\nבברכה,\nמכינת בית התלמוד' },
+                   body: f => 'שלום וברכה,\n\nאנו מעדכנים שחסר לתלמיד ' + f.name + ' ' + f.meds + '.\nנבקש לדאוג להשלמה בהקדם.' },
         change:  { t: 'שינוי בנטילה', subj: n => 'עדכון לגבי הכדורים של ' + n,
-                   body: f => 'שלום וברכה,\n\nרצינו לעדכן על שינוי בנטילת ' + f.meds + ': ' + (f.change || '—') + '.\n\nבברכה,\nמכינת בית התלמוד' },
+                   body: f => 'שלום וברכה,\n\nרצינו לעדכן על שינוי בנטילת ' + f.meds + (f.change ? ': ' + f.change : '') + '.' },
         other:   { t: 'אחר', subj: n => 'עדכון מהמכינה לגבי ' + n,
-                   body: () => 'שלום וברכה,\n\n\n\nבברכה,\nמכינת בית התלמוד' },
+                   body: () => 'שלום וברכה,\n\n' },
       };
       let pmTouched = false;   // המשתמש ערך את גוף המייל ידנית: לא דורסים אותו
       function studNow() { return D.studs.find(x => x.id == sid) || s; }
@@ -1297,7 +1305,7 @@
         const tplEl = body.querySelector('#pmTpl'); if (!tplEl) return;
         const T = PM_TPL[tplEl.value]; const name = nm(studNow());
         const chosen = pmSelectedMeds();
-        const f = { name, meds: chosen.length ? chosen.join(', ') : 'הכדורים',
+        const f = { name, chosen: chosen.length > 0, meds: chosen.length ? chosen.join(', ') : 'הכדורים',
           left: body.querySelector('#pmLeft').value.trim(), days: body.querySelector('#pmDays').value.trim(),
           change: body.querySelector('#pmChange').value.trim() };
         if (force || !pmTouched) {
@@ -1363,6 +1371,7 @@
           '</div></div></div>' +
           '<div class="mds-sec"><h4>נוסח המייל</h4>' +
             '<label class="wide" style="display:block"><span>נושא</span><input class="inp mb0" id="pmSubj" style="width:100%"></label>' +
+            '<div style="margin-top:6px"><button class="btn-ghost sm" data-act="pm-refill">עדכון הנוסח לפי השדות</button></div>' +
             '<label class="wide" style="display:block;margin-top:6px"><span>גוף</span><textarea class="inp mb0" id="pmBody" rows="8" style="width:100%"></textarea></label>' +
           '</div>' +
           '<div class="mds-sec"><h4>כתובת לשליחת בדיקה וחתימה</h4>' +
@@ -1513,6 +1522,7 @@
         if (kind === 'edit') return formMode(D.meds.find(x => x.id == b.dataset.id));
         if (kind === 'back') return viewMode();
         if (kind === 'parentmail') return parentMailMode();
+        if (kind === 'pm-refill') { pmTouched = false; pmFill(true); return; }
         if (kind === 'pm-savepref') return pmSavePref();
         if (kind === 'pm-savetest') return pmSaveTest();
         if (kind.indexOf('pm-') === 0) return pmAction(kind);
