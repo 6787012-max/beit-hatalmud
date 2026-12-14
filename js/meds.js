@@ -1035,6 +1035,7 @@
         const st = statusOf(sid, D.statuses, D.meds);
         const meds = D.meds.filter(m => m.student_id == sid).sort((a, b) => (b.active - a.active) || (a.id - b.id));
         body.innerHTML =
+          '<div class="mds-row" style="justify-content:flex-start;margin-bottom:8px"><button class="btn-ghost sm" data-act="parentmail"><i class="bi bi-envelope"></i> עדכון להורים במייל</button></div>' +
           '<div class="mds-sec"><h4>סטטוס</h4><div class="mds-row">' +
             '<select class="inp mb0" id="mdsStatus">' + stOptions(st.status) + '</select>' +
             '<input class="inp mb0" id="mdsStNote" placeholder="הערת סטטוס" value="' + esc(st.note || '') + '" style="flex:1;min-width:180px">' +
@@ -1091,6 +1092,142 @@
         return row;
       }
 
+      // ───── מייל להורים (12/2026) ─────
+      // הכתובות כאן להצגה בלבד: השרת קובע את הנמענים בעצמו מרשומת התלמיד.
+      const PM_TPL = {
+        run:     { t: 'הכדורים עומדים להיגמר', subj: n => 'עדכון לגבי הכדורים של ' + n,
+                   body: f => 'שלום וברכה,\n\nרצינו לעדכן שנשארו ' + (f.left || '—') + ' יחידות של ' + f.meds + ', שזה מספיק לכ-' + (f.days || '—') + ' ימים.\nנבקש לדאוג לחידוש בזמן.\n\nבברכה,\nמכינת בית התלמוד' },
+        missing: { t: 'חסרים כדורים', subj: n => 'עדכון לגבי הכדורים של ' + n,
+                   body: f => 'שלום וברכה,\n\nאנו מעדכנים שחסר לתלמיד ' + f.name + ' ' + f.meds + '.\nנבקש לדאוג להשלמה בהקדם.\n\nבברכה,\nמכינת בית התלמוד' },
+        change:  { t: 'שינוי בנטילה', subj: n => 'עדכון לגבי הכדורים של ' + n,
+                   body: f => 'שלום וברכה,\n\nרצינו לעדכן על שינוי בנטילת ' + f.meds + ': ' + (f.change || '—') + '.\n\nבברכה,\nמכינת בית התלמוד' },
+        other:   { t: 'אחר', subj: n => 'עדכון מהמכינה לגבי ' + n,
+                   body: () => 'שלום וברכה,\n\n\n\nבברכה,\nמכינת בית התלמוד' },
+      };
+      let pmTouched = false;   // המשתמש ערך את גוף המייל ידנית: לא דורסים אותו
+      function studNow() { return D.studs.find(x => x.id == sid) || s; }
+      function parentAddrs() {
+        const st = studNow(), reg = st.reg || {};
+        return [reg['אימייל אב'], st.mother_email || reg['אימייל אם']]
+          .map(x => String(x || '').trim())
+          .filter((x, i, a) => x && a.indexOf(x) === i);
+      }
+      function pmSelectedMeds() {
+        return Array.from(body.querySelectorAll('[data-pm-med]:checked'))
+          .map(el => D.meds.find(m => m.id == el.dataset.pmMed)).filter(Boolean).map(m => m.name);
+      }
+      function pmFill(force) {
+        const tplEl = body.querySelector('#pmTpl'); if (!tplEl) return;
+        const T = PM_TPL[tplEl.value]; const name = nm(studNow());
+        const chosen = pmSelectedMeds();
+        const f = { name, meds: chosen.length ? chosen.join(', ') : 'הכדורים',
+          left: body.querySelector('#pmLeft').value.trim(), days: body.querySelector('#pmDays').value.trim(),
+          change: body.querySelector('#pmChange').value.trim() };
+        if (force || !pmTouched) {
+          body.querySelector('#pmSubj').value = T.subj(name);
+          body.querySelector('#pmBody').value = T.body(f);
+        }
+      }
+      function parentMailMode() {
+        const addrs = parentAddrs();
+        const active = D.meds.filter(m => m.student_id == sid && m.active);
+        pmTouched = false;
+        body.innerHTML =
+          '<div class="mds-sec"><h4>עדכון להורים במייל</h4>' +
+          '<p style="font-size:12px;color:#64748b;margin:0 0 8px">המייל יוצא מחשבון המכינה, ונשמר עותק בתיבת המכינה. הנמענים נקבעים מרשומת התלמיד.</p>' +
+          '<div style="margin-bottom:8px">' + (addrs.length
+            ? 'יישלח אל: ' + addrs.map(a => '<b dir="ltr">' + esc(a) + '</b>').join(', ')
+            : '<span style="color:#b45309">לתלמיד זה אין כתובת מייל של הורה. אפשר לשלוח רק בדיקה.</span>') + '</div>' +
+          '<div class="mds-form">' +
+            '<label class="wide"><span>תבנית</span><select class="inp mb0" id="pmTpl">' +
+              Object.keys(PM_TPL).map(k => '<option value="' + k + '">' + esc(PM_TPL[k].t) + '</option>').join('') + '</select></label>' +
+            '<label><span>כמה נשארו</span><input class="inp mb0" id="pmLeft" type="number" min="0"></label>' +
+            '<label><span>לכמה ימים</span><input class="inp mb0" id="pmDays" type="number" min="0"></label>' +
+            '<label class="wide"><span>מה השתנה (לתבנית "שינוי בנטילה")</span><input class="inp mb0" id="pmChange"></label>' +
+          '</div>' +
+          '<div style="margin-top:8px"><span style="font-size:12px;color:#64748b">על איזה כדור מדובר:</span><div class="mds-row">' +
+            (active.length ? active.map(m => '<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-pm-med="' + m.id + '"> ' +
+              esc(m.name) + (m.dose ? ' (' + esc(m.dose) + ')' : '') + '</label>').join('')
+              : '<span style="color:#94a3b8">אין כדורים פעילים</span>') +
+          '</div></div></div>' +
+          '<div class="mds-sec"><h4>נוסח המייל</h4>' +
+            '<label class="wide" style="display:block"><span>נושא</span><input class="inp mb0" id="pmSubj" style="width:100%"></label>' +
+            '<label class="wide" style="display:block;margin-top:6px"><span>גוף</span><textarea class="inp mb0" id="pmBody" rows="8" style="width:100%"></textarea></label>' +
+          '</div>' +
+          '<div class="mds-row"><button class="btn-ghost sm" data-act="pm-test">שליחת בדיקה אליי</button>' +
+            '<button class="btn-primary sm" data-act="pm-send"' + (addrs.length ? '' : ' disabled') + '>שליחה להורים</button>' +
+            '<button class="btn-ghost sm" data-act="back">חזרה לתלמיד</button></div>' +
+          '<div id="pmStatus" style="margin-top:8px;font-size:13px"></div>' +
+          '<div class="mds-sec"><h4>מיילים שנשלחו לתלמיד</h4><div id="pmHist" style="color:#94a3b8">טוען…</div></div>';
+        pmFill(true);
+        pmLoadHist();
+      }
+      async function pmLoadHist() {
+        const el = body.querySelector('#pmHist'); if (!el) return;
+        if (!live()) { el.textContent = 'במצב הדגמה אין יומן מיילים.'; return; }
+        try {
+          const r = await window.sb.from('med_parent_mail_log').select('*').eq('student_id', sid)
+            .order('created_at', { ascending: false }).limit(50);
+          if (r.error) throw new Error(r.error.message);
+          const rows = r.data || [];
+          el.innerHTML = rows.length ? rows.map(x => '<div style="padding:6px 0;border-bottom:1px solid #eee"><time>' + esc(fmtTs(x.created_at)) + '</time> · ' +
+            (x.is_test ? '<b>בדיקה</b>' : '<b>להורים</b>') + ' · ' + esc(x.subject) +
+            '<br><small>נשלח: ' + x.sent_count + ' · נכשל: ' + x.failed_count +
+            (x.is_test ? '' : ' · אל: ' + esc((x.recipients || []).join(', '))) + '</small></div>').join('')
+            : '<span style="color:#94a3b8">עדיין לא נשלח מייל לתלמיד זה</span>';
+        } catch (e) { el.textContent = 'היומן לא נטען: ' + e.message; }
+      }
+      async function pmAction(kind) {
+        const status = body.querySelector('#pmStatus');
+        const subject = body.querySelector('#pmSubj').value.trim();
+        const text = body.querySelector('#pmBody').value.trim();
+        const test = kind === 'pm-test';
+        if (!subject || !text) { window.UI.toast('צריך נושא וגוף למייל', 'err'); return; }
+        const addrs = parentAddrs();
+        if (!test) {
+          if (!addrs.length) { window.UI.toast('אין כתובת מייל של הורה', 'err'); return; }
+          const ok = await window.UI.confirm('לשלוח את המייל להורים?\nיישלח אל: ' + addrs.join(', ') + '\nנושא: ' + subject);
+          if (!ok) return;
+        }
+        const gasUrl = window.CV3 && window.CV3.GAS_URL;
+        if (!gasUrl) { window.UI.toast('כתובת השרת לא הוגדרה', 'err'); return; }
+        const btns = Array.from(body.querySelectorAll('[data-act^="pm-"]'));
+        btns.forEach(b => { b.disabled = true; });
+        try {
+          const sess = await window.sb.auth.getSession();
+          const jwt = sess && sess.data && sess.data.session && sess.data.session.access_token;
+          if (!jwt) throw new Error('החיבור פג. התחבר מחדש.');
+          const r = await fetch(gasUrl, {
+            method: 'POST',
+            // text/plain כדי להימנע מ-CORS preflight (Apps Script חוסם OPTIONS)
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'sendMedsMail', token: jwt, sid: Number(sid), subject: subject, body: text, test: test })
+          });
+          const j = await r.json();
+          if (j.error) throw new Error(j.error);
+          const msg = (test ? 'הבדיקה נשלחה. ' : '') + 'נשלחו: ' + j.sent + ', נכשלו: ' + j.failed +
+            (j.logged ? '' : ' (היומן לא נשמר)') + ((j.errors && j.errors.length) ? ' · ' + j.errors.join(' · ') : '');
+          if (status) status.textContent = msg;
+          window.UI.toast(msg, j.failed || !j.logged ? 'err' : undefined);
+          await pmLoadHist();
+        } catch (e) {
+          window.UI.toast(e.message || 'השליחה נכשלה', 'err');
+        } finally {
+          btns.forEach(b => { b.disabled = false; });
+          const sendBtn = body.querySelector('[data-act="pm-send"]');
+          if (sendBtn && !addrs.length) sendBtn.disabled = true;
+        }
+      }
+      body.addEventListener('input', e => {
+        if (e.target.id === 'pmBody') { pmTouched = true; return; }
+        if (body.querySelector('#pmTpl') && e.target.closest('.mds-form')) pmFill(false);
+      });
+      body.addEventListener('change', e => {
+        if (!body.querySelector('#pmTpl')) return;
+        if (e.target.id === 'pmTpl') { pmTouched = false; pmFill(true); }
+        else if (e.target.matches('[data-pm-med]')) pmFill(false);
+      });
+
       async function act(kind, id) {
         try {
           if (kind === 'status') {
@@ -1122,6 +1259,8 @@
         if (kind === 'add') return formMode(null);
         if (kind === 'edit') return formMode(D.meds.find(x => x.id == b.dataset.id));
         if (kind === 'back') return viewMode();
+        if (kind === 'parentmail') return parentMailMode();
+        if (kind.indexOf('pm-') === 0) return pmAction(kind);
         if (kind === 'savemed') {
           const row = readForm();
           if (!row.name) { window.UI.toast('חובה שם תרופה', 'err'); return; }

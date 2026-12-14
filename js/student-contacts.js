@@ -63,7 +63,7 @@
   async function render(page) {
     ensureStyle();
     page.innerHTML =
-      '<div class="page-head"><h2><i class="bi bi-person-lines-fill"></i> פרטי תלמידים</h2></div>' +
+      '<div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button><h2><i class="bi bi-person-lines-fill"></i> פרטי תלמידים</h2></div>' +
       '<p class="sc-muted">קריאה בלבד · לשימוש צוות המכינה בלבד · אין להעביר פרטים אלה לגורמים חיצוניים.</p>' +
       '<div class="sc-tools">' +
       '<input type="search" id="scSearch" placeholder="חיפוש לפי שם תלמיד, שם הורה או מספר טלפון" autocomplete="off">' +
