@@ -52,7 +52,8 @@
     if (w.opts && typeof w.opts === 'object') {
       out.opts = { explain: w.opts.explain !== false, explainEarly: !!w.opts.explainEarly };
       if (w.opts.credit === 'wd') out.opts.credit = 'wd';   // נוסח מהספרייה המובנית: מציג שורת קרדיט
-      if (w.opts.practice === true || w.opts.practice === 'true') out.opts.practice = true;   // תרגול חופשי: בלי בדיקה ובלי ציון
+      if (w.opts.practice === true || w.opts.practice === 'true') out.opts.practice = true;
+      if (w.opts.reveal === false) out.opts.reveal = false;   // הרב כיבה את "הצג את התשובות"   // תרגול חופשי: בלי בדיקה ובלי ציון
     }
     return out;
   };
@@ -237,11 +238,30 @@
 
   // בונה מחרוזת SVG של עץ אנכי. units = תוצאת GM.units. o.sel = התחלת היחידה הנבחרת.
   // מחברים אורתוגונליים (קו אנכי, אופקי, אנכי) עם פינות מעוגלות; כל צומת מסומן data-u ומגיב ללחיצה (data-act="node").
+  // מפרק טקסט לשורות של עד max תווים, בלי לחתוך מילה. מעבר ל-maxLines: שורה אחרונה נגמרת ב-"…" במילה שלמה.
+  GM.wrapLines = function (text, max, maxLines) {
+    var lines = [], cur = '';
+    String(text).split(' ').forEach(function (w) {
+      if (!w) return;
+      var cand = cur ? cur + ' ' + w : w;
+      if (cand.length <= max || !cur) cur = cand; else { lines.push(cur); cur = w; }
+    });
+    if (cur) lines.push(cur);
+    if (lines.length <= maxLines) return { lines: lines, cut: false };
+    var kept = lines.slice(0, maxLines), tail = kept[maxLines - 1];
+    while (tail.length + 1 > max && tail.indexOf(' ') >= 0) tail = tail.slice(0, tail.lastIndexOf(' '));
+    kept[maxLines - 1] = tail + '…';
+    return { lines: kept, cut: true };
+  };
+
+  // בונה מחרוזת SVG של עץ אנכי. units = תוצאת GM.units. o.sel = התחלת היחידה הנבחרת.
+  // כל צומת מוזז בעזרת style transform (כדי לאנימציה בשלב 3). הטקסט עטוף עד 3 שורות; המלא ב-<title>.
+  // קשת שבשרשרת ההורים של הנבחר מקבלת class gm-edge-on.
   GM.buildChart = function (units, o) {
     o = o || {};
     var n = units.length;
     if (!n) return '<div class="gm-chart-empty">התרשים יופיע כאן אחרי שתחלקו את הטקסט.</div>';
-    var NW = 176, NH = 64, GX = 24, GY = 44, PAD = 14;
+    var NW = 176, NH = 92, GX = 16, GY = 40, PAD = 12, MAXC = 20, MAXL = 3;
     var parent = [], kids = [], last = {};
     units.forEach(function (u, i) {
       var L = u.level;
@@ -255,13 +275,17 @@
       if (!kids[i].length) { xs[i] = leaf * (NW + GX) + NW / 2; leaf++; }
       else {
         kids[i].forEach(function (k) { place(k, d + 1); });
-        xs[i] = (xs[kids[i][0]] + xs[kids[i][kids[i].length - 1]]) / 2;
+        xs[i] = (xs[kids[i][0]] + xs[kids[i][kids[i].length - 1]]) / 2;   // הורה ממורכז מעל ילדיו
       }
     }
     units.forEach(function (u, i) { if (parent[i] < 0) place(i, 0); });
     var W = leaf * (NW + GX) - GX + PAD * 2, H = (maxD + 1) * (NH + GY) - GY + PAD * 2;
     var X = function (i) { return W - PAD - xs[i]; };    // תצוגת RTL: הראשון מימין
     var Y = function (i) { return PAD + units[i].level * (NH + GY); };
+    var si = -1;
+    if (o.sel != null) units.forEach(function (u, i) { if (o.sel >= u.start && o.sel < u.end) si = i; });
+    var onPath = {};
+    for (var j = si; j >= 0; j = parent[j]) onPath[j] = 1;
     function r1(v) { return Math.round(v * 10) / 10; }
     var edges = '', nodes = '';
     units.forEach(function (u, i) {
@@ -273,24 +297,45 @@
         d = 'M' + r1(x1) + ' ' + r1(y1) + 'V' + r1(m - r) + 'Q' + r1(x1) + ' ' + r1(m) + ' ' + r1(x1 + sg * r) + ' ' + r1(m) +
           'H' + r1(x2 - sg * r) + 'Q' + r1(x2) + ' ' + r1(m) + ' ' + r1(x2) + ' ' + r1(m + r) + 'V' + r1(y2);
       }
-      edges += '<path class="gm-edge" d="' + d + '"/>';
+      edges += '<path class="gm-edge' + (onPath[i] ? ' gm-edge-on' : '') + '" d="' + d + '"/>';
     });
     units.forEach(function (u, i) {
-      var t = u.type ? GM.TYPES[u.type] : null, x = X(i) - NW / 2, y = Y(i);
+      var t = u.type ? GM.TYPES[u.type] : null, x0 = X(i) - NW / 2, y0 = Y(i);
       var shape = t ? t.shape : 'round';
-      var label = u.words.slice(0, 4).map(GM.stripNikud).join(' ');   // התרשים בלי ניקוד: גופן הממשק לא מציג אותו יפה
-      if (label.length > 22) label = label.slice(0, 21) + '…';
-      var style = t ? ' style="--c:' + t.color + ';--tc:' + t.ink + '"' : '';
+      var full = u.words.map(GM.stripNikud).join(' ');   // התרשים בלי ניקוד: גופן הממשק לא מציג אותו יפה
+      var wl = GM.wrapLines(full, MAXC, MAXL);
+      var small = wl.lines.some(function (l) { return l.length > MAXC; });
+      var txt = wl.lines.map(function (l, k) { return '<tspan x="' + (NW / 2) + '" y="' + (46 + k * 19) + '">' + GM.esc(l) + '</tspan>'; }).join('');
+      var style = ' style="' + (t ? '--c:' + t.color + ';--tc:' + t.ink + ';' : '') + 'transform:translate(' + r1(x0) + 'px,' + r1(y0) + 'px)"';
       var isSel = o.sel != null && o.sel >= u.start && o.sel < u.end;
-      var cx = x + NW - 4, cy = y + 4;
+      var cx = NW - 4, cy = 4;
       nodes += '<g class="gm-node' + (t ? '' : ' gm-node-empty') + (isSel ? ' gm-sel' : '') + '"' + style + ' data-u="' + i + '" data-act="node" data-s="' + u.start + '" role="button" tabindex="0" aria-label="יחידה ' + (i + 1) + (t ? ', ' + GM.esc(t.name) : '') + ': לחיצה מציגה אותה בטקסט">' +
-        '<path class="gm-node-shape" d="' + GM.shapePath(shape, x, y, NW, NH) + '"/>' +
-        (t && t.shape === 'dbl' ? '<path class="gm-node-in" d="' + GM.shapePath('round', x + 5, y + 5, NW - 10, NH - 10) + '"/>' : '') +
-        '<text class="gm-node-type" x="' + (x + NW / 2) + '" y="' + (y + 23) + '" text-anchor="middle" direction="rtl">' + GM.esc(t ? t.name : 'לא סומן') + '</text>' +
-        '<text class="gm-node-txt" x="' + (x + NW / 2) + '" y="' + (y + 46) + '" text-anchor="middle" direction="rtl">' + GM.esc(label) + '</text>' +
-        '<circle class="gm-node-bg" cx="' + cx + '" cy="' + cy + '" r="10"/><text class="gm-node-num" x="' + cx + '" y="' + (cy + 3.5) + '" text-anchor="middle">' + (i + 1) + '</text></g>';
+        '<title>' + GM.esc((t ? t.name + ': ' : '') + full) + '</title>' +
+        '<path class="gm-node-shape" d="' + GM.shapePath(shape, 0, 0, NW, NH) + '"/>' +
+        (t && t.shape === 'dbl' ? '<path class="gm-node-in" d="' + GM.shapePath('round', 5, 5, NW - 10, NH - 10) + '"/>' : '') +
+        '<text class="gm-node-type" x="' + (NW / 2) + '" y="24" text-anchor="middle" direction="rtl">' + GM.esc(t ? t.name : 'לא סומן') + '</text>' +
+        '<text class="gm-node-txt' + (small ? ' gm-small' : '') + '" text-anchor="middle" direction="rtl">' + txt + '</text>' +
+        '<circle class="gm-node-bg" cx="' + cx + '" cy="' + cy + '" r="11"/><text class="gm-node-num" x="' + cx + '" y="' + (cy + 3.5) + '" text-anchor="middle">' + (i + 1) + '</text></g>';
     });
-    return '<svg class="gm-chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="group" aria-label="תרשים זרימה של הסוגיה">' + edges + nodes + '</svg>';
+    return '<svg class="gm-chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" data-w="' + W + '" data-h="' + H + '" role="group" aria-label="תרשים זרימה של הסוגיה">' + edges + nodes + '</svg>';
+  };
+
+  // כרטיסים (שלבים 1-2): רשת עוטפת של היחידות, כל כרטיס עם מספר וטקסט מקוצר. בשלב 2 כפתור לבחירה.
+  GM.cardsHtml = function (units, o) {
+    o = o || {};
+    return '<div class="gm-cards" role="list" aria-label="היחידות">' + units.map(function (u, i) {
+      var t = u.type ? GM.TYPES[u.type] : null;
+      var full = u.words.map(GM.stripNikud).join(' ');
+      var short = GM.wrapLines(full, 34, 2).lines.join(' ');
+      var sel = o.sel != null && o.sel >= u.start && o.sel < u.end;
+      var cls = 'gm-card' + (t ? ' typed' : '') + (sel ? ' gm-sel' : '');
+      var attrs = ' title="' + GM.esc((t ? t.name + ': ' : '') + full) + '"' + (t ? ' style="--c:' + t.color + '"' : '');
+      var inner = '<span class="gm-card-n">' + (i + 1) + '</span><span class="gm-card-t">' + GM.esc(short) + '</span>';
+      if (o.step === 2) {
+        return '<button type="button" class="' + cls + '" role="listitem" data-act="sel" data-s="' + u.start + '" aria-label="יחידה ' + (i + 1) + (t ? ', ' + GM.esc(t.name) : ', עוד לא סומנה') + '"' + attrs + '>' + inner + '</button>';
+      }
+      return '<div class="' + cls + '" role="listitem"' + attrs + '>' + inner + '</div>';
+    }).join('') + '</div>';
   };
 
   // חגיגה קלה: קונפטי צבעוני מ-CSS בלבד (בלי דמויות ובלי צלילים)

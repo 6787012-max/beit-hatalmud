@@ -5,6 +5,93 @@
   'use strict';
   var GM = window.GM, T = GM.TYPES, C = GM.CONFIG, esc = GM.esc;
 
+  // פס הקיצורים שמתחת לדף, לכל שלב (בשפה פשוטה, לתלמיד). נשאר במקום עד שמסתירים אותו.
+  var KEYS = {
+    1: 'רווח = חיתוך · ← → = בין מילים · Enter = בדוק או המשך',
+    2: '1-9 ו-0 = סוג · Tab = הקטע הבא · Enter = בדוק או המשך',
+    3: '0-5 = רמה · Tab = הקטע הבא · Enter = בדוק או המשך'
+  };
+
+  // בדיקה אם הפוקוס בשדה הקלדה (אז קיצורים לא נלכדים)
+  function isTyping(t) { return !!(t && t.matches && t.matches('textarea,input,select')); }
+
+  // ---------- תרשים: התאמה לרוחב, זום והזזה ----------
+  // מתאים לרוחב המכל, אבל לא פחות מ-60% מהגודל המקורי (מתחתיו גוללים). z = כפל נוסף מגודל התרשים שבחר התלמיד.
+  GM.fitChart = function (wrap, z) {
+    var svg = wrap.querySelector('svg.gm-chart'); if (!svg) return;
+    var W = +svg.getAttribute('data-w') || 1, cw = Math.max(0, wrap.clientWidth - 12);
+    var fit = Math.max(0.6, Math.min(1, cw / W));
+    var w = Math.round(W * fit * (z || 1));
+    svg.style.display = 'block';
+    svg.style.width = w + 'px';
+    svg.style.height = 'auto';
+    svg.style.marginLeft = w < cw ? Math.round((cw - w) / 2) + 'px' : '0';
+  };
+  // זום סביב נקודה (ax, ay במסך המכל), כדי שהתוכן שמתחת לאצבע או לעכבר יישאר במקומו. מחזיר את הזום המותר.
+  GM.setChartZoom = function (wrap, z, ax, ay) {
+    z = Math.max(0.5, Math.min(3, z));
+    var svg = wrap.querySelector('svg.gm-chart'); if (!svg) return z;
+    var oldW = svg.getBoundingClientRect().width || 1;
+    GM.fitChart(wrap, z);
+    var r = (svg.getBoundingClientRect().width || 1) / oldW;
+    if (ax == null) { ax = wrap.clientWidth / 2; ay = wrap.clientHeight / 2; }
+    wrap.scrollLeft = (wrap.scrollLeft + ax) * r - ax;
+    wrap.scrollTop = (wrap.scrollTop + ay) * r - ay;
+    return z;
+  };
+  // הזזה בגרירה (עכבר, עט או אצבע), צביטה בשתי אצבעות, ו-Ctrl+גלגלת לזום. לחיצה אחרי גרירה לא נחשבת.
+  GM.bindPan = function (wrap, getZ, setZ) {
+    var pts = {}, moved = false, pinch = null;
+    function count() { return Object.keys(pts).length; }
+    function dist() { var ks = Object.keys(pts); if (ks.length < 2) return 0; var a = pts[ks[0]], b = pts[ks[1]]; return Math.hypot(a.x - b.x, a.y - b.y); }
+    wrap.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pts[e.pointerId] = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY };
+      moved = false; wrap._moved = false;
+      if (count() === 2 && setZ) { pinch = { d: dist() || 1, z: getZ() }; moved = true; wrap._moved = true; }
+    });
+    wrap.addEventListener('pointermove', function (e) {
+      var p = pts[e.pointerId]; if (!p) return;
+      var dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+      if (!moved) {
+        if (Math.hypot(e.clientX - p.x0, e.clientY - p.y0) < 6) return;
+        moved = true; wrap._moved = true;
+        try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (count() >= 2 && pinch) {
+        var ks = Object.keys(pts), a = pts[ks[0]], b = pts[ks[1]], rect = wrap.getBoundingClientRect();
+        setZ(pinch.z * dist() / pinch.d, (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top);
+        return;
+      }
+      if (count() === 1) { wrap.scrollLeft -= dx; wrap.scrollTop -= dy; }
+    });
+    function up(e) { delete pts[e.pointerId]; if (count() < 2) pinch = null; }
+    wrap.addEventListener('pointerup', up);
+    wrap.addEventListener('pointercancel', up);
+    // אחרי גרירה לא מפעילים צומת בטעות
+    wrap.addEventListener('click', function (e) { if (wrap._moved) { wrap._moved = false; e.stopPropagation(); e.preventDefault(); } }, true);
+    if (setZ) wrap.addEventListener('wheel', function (e) {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      var rect = wrap.getBoundingClientRect();
+      setZ(getZ() * Math.exp(-e.deltaY * 0.0015), e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+  };
+  // שינוי רמה: הצמתים זזים ממיקומם הקודם למקום החדש ב-200ms (בלי קפיצה)
+  GM.animateNodes = function (wrap, old) {
+    wrap.querySelectorAll('.gm-node').forEach(function (g) {
+      var o = old[g.getAttribute('data-s')]; if (!o) return;
+      var m = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(g.style.transform || ''); if (!m) return;
+      var nx = +m[1], ny = +m[2];
+      if (Math.abs(nx - o[0]) < 0.5 && Math.abs(ny - o[1]) < 0.5) return;
+      g.style.transition = 'none';
+      g.style.transform = 'translate(' + o[0] + 'px,' + o[1] + 'px)';
+      void g.getBoundingClientRect();
+      g.style.transition = '';
+      g.style.transform = 'translate(' + nx + 'px,' + ny + 'px)';
+    });
+  };
+
   // ---------- חלון קטן (עזרה / אישור / ביאור) ----------
   GM.modal = function (o) {
     return new Promise(function (resolve) {
@@ -63,7 +150,7 @@
           '<span class="gm-grip" title="גרירה ימינה ושמאלה" aria-hidden="true"><i class="bi bi-arrow-left-right"></i></span></span>';
       }
       rows += '<div class="gm-row3' + (sel ? ' gm-sel' : '') + '" data-u="' + u.i + '" data-start="' + u.start + '"><span class="gm-guides" aria-hidden="true">' + g + '</span>' +
-        '<div class="gm-r3main"><div class="gm-r3txt"><span class="' + cls + '"' + at + (t ? ' style="--c:' + t.color + '"' : '') + ' data-u="' + u.i + '">' + (t ? GM.tagHtml(t) : '') + esc(u.text) + '</span></div>' + ctl + '</div></div>';
+        '<div class="gm-r3main"><div class="gm-r3txt"><span class="' + cls + '"' + at + (t ? ' style="--c:' + t.color + '"' : '') + ' data-u="' + u.i + '"><i class="gm-un" aria-hidden="true">' + (u.i + 1) + '</i>' + (t ? GM.tagHtml(t) : '') + esc(u.text) + '</span></div>' + ctl + '</div></div>';
     });
     return '<div class="gm-stairs" style="--ind:' + C.levelIndentPx + '">' + rows + '</div>';
   };
@@ -82,7 +169,8 @@
     this.st = { work: GM.normWork(this.o.work || GM.emptyWork(), this.n), step: 1, maxStep: 1, tries: 0, secs: 0, res: {}, passed: {}, revealed: {},
       checked: false, sel: 0, hist: [], tab: 'text', msg: null, flags: {}, celebrated: false };
     var zs = GM.LS.get('gm_zoom', null) || {};
-    this.zoom = { t: GM.ZOOM.indexOf(zs.t) >= 0 ? zs.t : 1, c: GM.ZOOM.indexOf(zs.c) >= 0 ? zs.c : 1 };
+    // t = גודל כתב (מדרגות הזום), c = גודל התרשים (כפל, בין 0.5 ל-3; ברירת מחדל 1 = התאמה למסך)
+    this.zoom = { t: GM.ZOOM.indexOf(zs.t) >= 0 ? zs.t : 1, c: (typeof zs.c === 'number' && zs.c >= 0.5 && zs.c <= 3) ? zs.c : 1 };
     this.hideTxt = !!GM.LS.get('gm_hide_chart_txt', false);
     this.hasNik = GM.hasNikud(this.words);
     this.nikud = GM.LS.get('gm_nikud', true) !== false;   // ברירת מחדל: עם ניקוד
@@ -94,11 +182,15 @@
     this._h = { click: function (e) { self.onClick(e); }, key: function (e) { self.onKey(e); }, input: function (e) { self.onInput(e); }, down: function (e) { self.onDown(e); },
       over: function (e) { self.onOver(e, true); }, out: function (e) { self.onOver(e, false); } };
     root.addEventListener('click', this._h.click);
-    root.addEventListener('keydown', this._h.key);
+    // מקלדת: מאזינים למסמך כולו, כי אחרי רינדור הפוקוס עלול לחזור לגוף הדף (onKey בודק שהאירוע שייך לעורך)
+    document.addEventListener('keydown', this._h.key);
     root.addEventListener('input', this._h.input);
     root.addEventListener('pointerdown', this._h.down);
     root.addEventListener('mouseover', this._h.over);
     root.addEventListener('mouseout', this._h.out);
+    // שינוי גודל החלון: מתאימים מחדש את התרשים לרוחב העמודה
+    this._h.resize = function () { var w = self.root.querySelector('.gm-side .gm-chart-wrap'); if (w && w.querySelector('svg.gm-chart')) GM.fitChart(w, self.zoom.c); };
+    window.addEventListener('resize', this._h.resize);
     // ספירת זמן עבודה (רק כשהלשונית גלויה ועדיין לא הסתיימה הבדיקה)
     this._timer = setInterval(function () {
       var st = self.st;
@@ -115,11 +207,12 @@
   P.destroy = function () {
     clearInterval(this._timer);
     this.root.removeEventListener('click', this._h.click);
-    this.root.removeEventListener('keydown', this._h.key);
+    document.removeEventListener('keydown', this._h.key);
     this.root.removeEventListener('input', this._h.input);
     this.root.removeEventListener('pointerdown', this._h.down);
     this.root.removeEventListener('mouseover', this._h.over);
     this.root.removeEventListener('mouseout', this._h.out);
+    window.removeEventListener('resize', this._h.resize);
     this.root.innerHTML = '';
   };
 
@@ -165,9 +258,9 @@
   // ---------- בדיקה ----------
   P.partOf = function (r, step) { return step === 1 ? r.split : step === 2 ? r.type : r.link; };
   P.buildResult = function () {
-    var r = GM.check(this.answer, this.st.work, this.n), rv = this.st.revealed;
-    function cap(sc, k) { return rv[k] ? Math.min(sc, C.revealCap) : sc; }
-    var scores = { split: cap(r.split.score, 1), type: cap(r.type.score, 2), link: cap(r.link.score, 3) };
+    var r = GM.check(this.answer, this.st.work, this.n);
+    // צפייה בתשובות לא מורידה ציון: היא נרשמת ב-work.revealed ומופיעה כהערה בציון
+    var scores = { split: r.split.score, type: r.type.score, link: r.link.score };
     return { raw: r, scores: scores,
       stars: { split: GM.starsFor(scores.split), type: GM.starsFor(scores.type), link: GM.starsFor(scores.link) },
       total: Math.round((scores.split + scores.type + scores.link) / 3) };
@@ -195,28 +288,17 @@
   P.doFinalCheck = function () {
     var s = this.st; s.tries++; s.checked = true; s.celebrated = false; this.save(); this.render();
   };
-  P.doReveal = async function () {
-    var ok = await GM.modal({ title: 'להראות את הפתרון?', html: '<p>הפתרון של השלב הזה יוצג, והציון בשלב הזה יהיה מוגבל (פחות כוכבים). אפשר להמשיך אחר כך.</p>',
-      buttons: [{ t: 'כן, הראה לי', v: true, primary: true }, { t: 'לא עכשיו', v: false }] });
-    if (!ok) return;
-    var s = this.st, step = s.step, A = this.answer, n = this.n;
-    s.hist.push(JSON.stringify(s.work));
-    var w = GM.normWork(s.work, n);
-    if (step === 1) {
-      w = GM.normWork({ cuts: A.cuts.slice(), types: w.types, levels: w.levels }, n);
-    } else {
-      var au = GM.units(this.words, A), wu = GM.units(this.words, w);
-      au.forEach(function (a) {
-        var best = null, bo = -1;
-        wu.forEach(function (u) { var o = Math.max(0, Math.min(a.end, u.end) - Math.max(a.start, u.start)); if (o > bo) { bo = o; best = u; } });
-        if (!best) return;
-        if (step === 2) w.types[best.start] = a.type; else w.levels[best.start] = a.level;
-      });
-      w = GM.normWork(w, n);
-    }
-    s.work = w; s.revealed[step] = true; s.passed[step] = true; s.flags = {};
-    s.res[step] = { score: this.partOf(GM.check(A, w, n), step).score };
-    s.msg = { k: 'info', t: 'הצגתי לך את הפתרון של השלב. אפשר להמשיך לשלב הבא.' };
+  // צפייה בתשובות: מוצגת השוואה (שלי / נכון). נרשמת ב-revealed, ולא חוסמת את ההמשך
+  P.canShowAns = function () {
+    var a = this.answer;
+    return this.role === 'student' && !!a && !this.practice && this.st.tries > 0 && !(a.opts && a.opts.reveal === false);
+  };
+  P.openCmp = function (step) {
+    var s = this.st;
+    s.revealed[step] = true;
+    if (step < 4) s.passed[step] = true;
+    s.cmp = { step: step, view: 'mine' };
+    s.msg = null;
     this.save(); this.render(); this.emit();
   };
 
@@ -233,7 +315,7 @@
   P.go = function (target) {
     var s = this.st;
     if (!this.canGo(target)) return;
-    s.step = target; s.flags = {}; s.msg = null; s.tab = 'text';
+    s.step = target; s.flags = {}; s.msg = null; s.tab = 'text'; s.cmp = null;
     this.save(); this.render();
   };
   // תרגול חופשי: אין בדיקה מול פתרון, אבל מבקשים עבודה מינימלית כדי שהרב יקבל מפה
@@ -251,6 +333,9 @@
     s.step++; if (s.step > s.maxStep) s.maxStep = s.step;
     s.flags = {}; s.msg = null; s.tab = 'text'; s.celebrated = false;
     if (s.step === 2) s.sel = this.firstUntyped();
+    if (s.step === 3) s.sel = this.units()[0].start;   // שלב 3 מתחיל ביחידה הראשונה
+    // הפוקוס עובר לשלב החדש, כדי שאפשר יהיה להמשיך במקלדת
+    this.focusSel = s.step === 1 ? '.gm-w[data-w="' + (this.kbWord || 0) + '"]' : '[data-act="sel"][data-s="' + s.sel + '"]';
     this.save(); this.render();
   };
   P.firstUntyped = function () {
@@ -309,6 +394,72 @@
     s.sel = us[j].start; if (keepFocus) this.focusSel = '.gm-u[data-start="' + s.sel + '"]';
     this.save(); this.render();
   };
+  // לחיצה על צומת (או על יחידה בתרשים הגדול): בוחרים את היחידה, וגוללים אליה בטקסט
+  P.gotoNode = function (start) {
+    var s = this.st;
+    s.sel = start;
+    if (window.matchMedia && window.matchMedia('(max-width: 899px)').matches) s.tab = 'text';
+    this.save(); this.render();
+    var tu = this.root.querySelector('.gm-u[data-start="' + start + '"]');
+    if (tu) { try { tu.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {} tu.classList.add('gm-flash'); setTimeout(function () { tu.classList.remove('gm-flash'); }, 1500); }
+  };
+  // מיקומי הצמתים לפני רינדור (לאנימציה של שינוי רמה בשלב 3)
+  P.nodePositions = function () {
+    var out = {};
+    this.root.querySelectorAll('.gm-node').forEach(function (g) {
+      var m = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(g.style.transform || '');
+      if (m) out[g.getAttribute('data-s')] = [+m[1], +m[2]];
+    });
+    return out;
+  };
+  // גוללים בתוך התרשים כדי שהצומת הנבחר יופיע (בלי לגלול את הדף)
+  P.revealSel = function (wrap) {
+    var g = wrap.querySelector('.gm-node.gm-sel'); if (!g) return;
+    var wr = wrap.getBoundingClientRect(), gr = g.getBoundingClientRect();
+    if (gr.left < wr.left || gr.right > wr.right) wrap.scrollLeft += (gr.left + gr.width / 2) - (wr.left + wr.width / 2);
+    if (gr.top < wr.top || gr.bottom > wr.bottom) wrap.scrollTop += (gr.top + gr.height / 2) - (wr.top + wr.height / 2);
+  };
+  // חלון תרשים בגודל מסך: זום, הזזה, סגירה (גם Esc). לחיצה על צומת סוגרת וגוללת לקטע בטקסט
+  P.openBig = function () {
+    var self = this, s = this.st, units = this.units(), z = this.zoom.c;
+    var ov = document.createElement('div');
+    ov.className = 'gm-big-ov';
+    ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'תרשים הסוגיה בגודל מסך');
+    ov.innerHTML = '<div class="gm-big-bar"><b><i class="bi bi-diagram-3"></i> תרשים הסוגיה</b><span class="gm-side-tools">' +
+      '<button type="button" class="gm-tool-sm" data-b="-1" aria-label="הקטן" title="הקטן">−</button>' +
+      '<button type="button" class="gm-tool-sm" data-b="fit" aria-label="התאם למסך" title="התאם למסך"><i class="bi bi-arrows-angle-contract"></i></button>' +
+      '<button type="button" class="gm-tool-sm" data-b="1" aria-label="הגדל" title="הגדל">+</button>' +
+      '<button type="button" class="gm-btn gm-big-close" data-b="close"><i class="bi bi-x-lg"></i> סגור</button></span></div>' +
+      '<div class="gm-chart-wrap gm-big-wrap">' + GM.buildChart(units, { sel: s.sel }) + '</div>' +
+      '<p class="gm-big-hint">לחצו על יחידה כדי לראות אותה בטקסט. גררו כדי להזיז. Ctrl וגלגלת, או צביטה, לזום.</p>';
+    document.body.appendChild(ov);
+    var wrap = ov.querySelector('.gm-big-wrap');
+    function close() { document.removeEventListener('keydown', onKey, true); if (ov.parentNode) ov.parentNode.removeChild(ov); }
+    function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+    document.addEventListener('keydown', onKey, true);
+    ov.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-b]');
+      if (b) {
+        var v = b.getAttribute('data-b');
+        if (v === 'close') return close();
+        if (v === 'fit') z = GM.setChartZoom(wrap, 1);
+        else z = GM.setChartZoom(wrap, z * (+v > 0 ? 1.25 : 0.8));
+        return;
+      }
+      var g = e.target.closest('.gm-node');
+      if (g) { close(); self.gotoNode(+g.getAttribute('data-s')); }
+    });
+    GM.bindPan(wrap, function () { return z; }, function (nz, ax, ay) { z = GM.setChartZoom(wrap, nz, ax, ay); });
+    GM.fitChart(wrap, z);
+    this.revealSel(wrap);
+    var first = ov.querySelector('[data-b="close"]'); if (first) first.focus();
+  };
+  // Enter = "המשך" (אם מותר), אחרת "בדוק". לא "שלח לרב" - זה רק בלחיצה מכוונת
+  P.primaryAction = function () {
+    var q = ['[data-act="next"]:not([aria-disabled="true"])', '[data-act="final"]', '[data-act="check"]'];
+    for (var i = 0; i < q.length; i++) { var b = this.root.querySelector(q[i]); if (b) { b.click(); return true; } }
+    return false;
+  };
   P.onClick = function (e) {
     if (this.menuOpen && !e.target.closest('.gm-menuwrap')) this.setMenu(false);
     var el = e.target.closest('[data-act]'); if (!el || !this.root.contains(el)) return;
@@ -318,7 +469,7 @@
     switch (a) {
       case 'menu': this.setMenu(!this.menuOpen); break;
       case 'cut': this.kbWord = +k; this.mutate(function (w) { return GM.toggleCut(w, +k, self.n); }, '.gm-w[data-w="' + k + '"]'); break;
-      case 'sel': s.sel = +st0; this.save(); this.focusSel = '.gm-u[data-start="' + st0 + '"]'; this.render(); break;
+      case 'sel': s.sel = +st0; this.save(); this.focusSel = '[data-act="sel"][data-s="' + st0 + '"]'; this.render(); break;
       case 'type': this.chooseType(el.getAttribute('data-t')); break;
       case 'typehelp': this.typeHelp(); break;
       case 'lvl': {
@@ -326,30 +477,39 @@
         if (u) { s.sel = u.start; this.mutate(function (w) { return GM.setLevel(w, u.start, u.level + d, self.n); }, '.gm-lvl[data-s="' + st0 + '"][data-d="' + d + '"]'); }
         break;
       }
-      case 'node': {
-        s.sel = +st0;
-        if (window.matchMedia && window.matchMedia('(max-width: 899px)').matches) s.tab = 'text';
-        this.save(); this.render();
-        var tu = this.root.querySelector('.gm-u[data-start="' + st0 + '"]');
-        if (tu) { try { tu.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {} tu.classList.add('gm-flash'); setTimeout(function () { tu.classList.remove('gm-flash'); }, 1500); }
-        break;
-      }
+      case 'node': this.gotoNode(+st0); break;
+      case 'big': this.openBig(); break;
+      case 'zfit': this.zoom.c = 1; GM.LS.set('gm_zoom', this.zoom); this.focusSel = '[data-act="zfit"]'; this.render(); break;
+      case 'keyshide': GM.LS.set('gm_keys_hide', !GM.LS.get('gm_keys_hide', false)); this.focusSel = '[data-act="keyshide"]'; this.render(); break;
       case 'prev': this.go(s.step - 1); break;
       case 'next': this.next(); break;
       case 'goto': this.go(+el.getAttribute('data-n')); break;
       case 'check': this.doCheck(); break;
       case 'final': this.doFinalCheck(); break;
-      case 'reveal': this.doReveal(); break;
+      case 'cmp': this.openCmp(s.step); break;
+      case 'cmpview': if (s.cmp) { s.cmp.view = el.getAttribute('data-v'); this.focusSel = '[data-act="cmpview"][data-v="' + s.cmp.view + '"]'; this.render(); } break;
+      case 'cmpclose': s.cmp = null; this.render(); break;
       case 'undo': this.undo(); break;
       case 'restart': this.setMenu(false); this.restart(); break;
-      case 'help': GM.modal({ title: 'עזרה לשלב ' + s.step, html: '<p>' + esc(this.stepHelpText(s.step)) + '</p>' }); break;
+      case 'help': {
+        var ex = (this.role !== 'author' && GM.STEP_EX[s.step]) ? '<p class="gm-ex-hint"><b>לדוגמה:</b> ' + esc(GM.STEP_EX[s.step]) + '</p>' : '';
+        GM.modal({ title: 'עזרה לשלב ' + s.step, html: '<p>' + esc(this.stepHelpText(s.step)) + '</p>' + ex + '<p class="gm-keyhelp">' + esc(KEYS[s.step] || '') + '</p>' });
+        break;
+      }
       case 'explain': this.showExplain(this.role === 'author' ? s.work : null); break;
       case 'tab': s.tab = el.getAttribute('data-t'); this.render(); break;
       case 'retry': s.step = 1; s.checked = false; s.flags = {}; s.msg = null; s.celebrated = false; this.save(); this.render(); break;
       case 'submit': this.submit(); break;
-      case 'zt': case 'zc': {
-        var key = a === 'zt' ? 't' : 'c', i = GM.ZOOM.indexOf(this.zoom[key]) + (+el.getAttribute('data-d'));
-        if (i >= 0 && i < GM.ZOOM.length) { this.zoom[key] = GM.ZOOM[i]; GM.LS.set('gm_zoom', this.zoom); this.focusSel = '[data-act="' + a + '"][data-d="' + el.getAttribute('data-d') + '"]'; this.render(); }
+      case 'zt': {
+        var i = GM.ZOOM.indexOf(this.zoom.t) + (+el.getAttribute('data-d'));
+        if (i >= 0 && i < GM.ZOOM.length) { this.zoom.t = GM.ZOOM[i]; GM.LS.set('gm_zoom', this.zoom); this.focusSel = '[data-act="zt"][data-d="' + el.getAttribute('data-d') + '"]'; this.render(); }
+        break;
+      }
+      case 'zc': {
+        // גודל התרשים: כל לחיצה כ-25%, בין 50% ל-300%
+        var dz = +el.getAttribute('data-d');
+        this.zoom.c = Math.max(0.5, Math.min(3, this.zoom.c * (dz > 0 ? 1.25 : 0.8)));
+        GM.LS.set('gm_zoom', this.zoom); this.focusSel = '[data-act="zc"][data-d="' + dz + '"]'; this.render();
         break;
       }
       case 'hidetxt': this.hideTxt = !this.hideTxt; GM.LS.set('gm_hide_chart_txt', this.hideTxt); this.focusSel = '[data-act="hidetxt"]'; this.render(); break;
@@ -382,17 +542,34 @@
     var all = this.root.querySelectorAll('[data-u="' + el.getAttribute('data-u') + '"]');
     for (var j = 0; j < all.length; j++) if (all[j].classList.contains('gm-u') || all[j].classList.contains('gm-node')) all[j].classList.add('gm-hl');
   };
+  // מקלדת מלאה בלי עכבר. שלב 1: חצים בין מילים, רווח/Enter = חיתוך. שלב 2: ספרות = סוג, Tab = יחידה הבאה.
+  // שלב 3: ספרות 0-5 או ← → = רמה. בכל השלבים: Enter = המשך/בדוק, Backspace או Ctrl+Z = ביטול.
   P.onKey = function (e) {
     var t = e.target, s = this.st, k = e.key;
+    // רק כשהפוקוס בתוך העורך, או על גוף הדף (אחרי רינדור). חלונות וכפתורים מחוץ לעורך לא נלכדים
+    if (t !== document.body && !(t && this.root.contains(t))) return;
+    if (isTyping(t)) return;
+    // ביטול
+    if ((k === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(k).toLowerCase() === 'z')) {
+      e.preventDefault(); this.undo(); return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (t.matches && t.matches('textarea,input,select')) return;
     if (k === 'Escape' && this.menuOpen) { this.setMenu(false); var mb = this.root.querySelector('[data-act="menu"]'); if (mb) mb.focus(); return; }
-    // הפעלה במקלדת של אלמנטים שאינם button
-    if ((k === 'Enter' || k === ' ') && t.matches && t.matches('[role="button"]:not(button)')) { e.preventDefault(); t.click(); return; }
+    // רווח על אלמנט לחיץ (מילה, יחידה, צומת) = לחיצה: חיתוך או בחירה
+    if (k === ' ' && t.matches && t.matches('[role="button"]:not(button)')) { e.preventDefault(); t.click(); return; }
     if (t.closest && t.closest('.gm-menuwrap')) return;
+    // Enter בכל השלבים = בדוק או המשך (אחיד לילד). על כפתור אמיתי Enter לוחץ את הכפתור עצמו
+    if (k === 'Enter' && !(t.matches && t.matches('button,a,input,select,textarea,[role="tab"]'))) {
+      if (this.primaryAction()) e.preventDefault();
+      return;
+    }
+    // Tab בשלבים 2-3: עוברים בין היחידות (Shift+Tab = הקודמת)
+    if (k === 'Tab' && (s.step === 2 || s.step === 3) && this.units().length) {
+      e.preventDefault(); this.moveSel(e.shiftKey ? -1 : 1, true); return;
+    }
     if (s.step === 1 && t.matches && t.matches('.gm-w')) {
       var all = Array.prototype.slice.call(this.root.querySelectorAll('.gm-w')), i = all.indexOf(t), j = -1;
-      if (k === 'ArrowLeft') j = i + 1; else if (k === 'ArrowRight') j = i - 1;
+      if (k === 'ArrowLeft' || k === 'ArrowDown') j = i + 1; else if (k === 'ArrowRight' || k === 'ArrowUp') j = i - 1;
       if (j >= 0 && j < all.length) { e.preventDefault(); all[i].tabIndex = -1; all[j].tabIndex = 0; this.kbWord = j; all[j].focus(); }
       return;
     }
@@ -406,7 +583,12 @@
     }
     if (s.step === 3) {
       var self = this;
-      if (k === 'ArrowDown') { e.preventDefault(); this.moveSel(1, true); }
+      if (/^[0-5]$/.test(k)) {
+        // רמה ישירה: הספרה היא הרמה. הנבחר נשאר נבחר (מנרמל לפי היחידה שלפניו)
+        e.preventDefault();
+        var lv = +k, uu = this.units().filter(function (x) { return s.sel >= x.start && s.sel < x.end; })[0];
+        if (uu) this.mutate(function (w) { return GM.setLevel(w, uu.start, lv, self.n); }, '.gm-u[data-start="' + uu.start + '"]');
+      } else if (k === 'ArrowDown') { e.preventDefault(); this.moveSel(1, true); }
       else if (k === 'ArrowUp') { e.preventDefault(); this.moveSel(-1, true); }
       else if (k === 'ArrowLeft' || k === 'ArrowRight') {
         e.preventDefault();
@@ -458,10 +640,10 @@
       return '<tr><td>' + (u.i + 1) + '</td><td class="txt">' + esc(u.text) + '</td><td>' + (t ? esc(t.name) : '—') + '</td><td>' + u.level + '</td>' + (hasNotes ? '<td>' + esc(notes[u.start] || '') + '</td>' : '') + '</tr>';
     }).join('');
     var css = 'body{font-family:Heebo,Arial,sans-serif;direction:rtl;margin:18px;color:#111}h1{font-size:1.2rem;margin:0 0 4px}h2{font-size:.95rem;color:#555;margin:0 0 12px;font-weight:400}' +
-      '.chart{text-align:center;margin-bottom:16px}.chart svg{max-width:100%;height:auto}.gm-edge{fill:none;stroke:#777;stroke-width:2}' +
-      '.gm-node{--c:#888;--tc:#fff}.gm-node-shape{fill:var(--c);stroke:#333;stroke-width:1.2}.gm-node-in{fill:none;stroke:var(--tc);stroke-width:1.5}' +
-      '.gm-node-empty .gm-node-shape{fill:#fff;stroke-dasharray:5 4}.gm-node text{font-family:inherit}.gm-node-type{font-size:12px;fill:var(--tc)}.gm-node-txt{font-size:16px;font-weight:700;fill:var(--tc)}' +
-      '.gm-node-bg{fill:#fff;stroke:#333}.gm-node-num{font-size:10px;font-weight:800;fill:#111}' +
+      '.chart{text-align:center;margin-bottom:16px}.chart svg{max-width:100%;height:auto}.gm-edge{fill:none;stroke:#7a8c99;stroke-width:2}.gm-edge-on{stroke:#333;stroke-width:3}' +
+      '.gm-node{--c:#888}.gm-node-shape{fill:#fff;stroke:var(--c);stroke-width:2.2}.gm-node-in{fill:none;stroke:var(--c);stroke-width:1.2}' +
+      '.gm-node-empty .gm-node-shape{stroke:#777;stroke-dasharray:5 4}.gm-node text{font-family:inherit}.gm-node-type{font-size:13px;font-weight:800;fill:var(--c)}.gm-node-txt{font-size:15px;font-weight:700;fill:#111}.gm-node-txt.gm-small{font-size:13px}' +
+      '.gm-node-bg{fill:#fff;stroke:var(--c)}.gm-node-num{font-size:10px;font-weight:800;fill:#111}' +
       '.gm-node-empty text{fill:#111}table{width:100%;border-collapse:collapse;font-size:.95rem}th,td{border:1px solid #888;padding:5px 8px;text-align:right;vertical-align:top}th{background:#eee}td.txt{font-family:"FrankRuehl","Frank Ruehl CLM","David",serif;font-size:1.25rem}tr{page-break-inside:avoid}';
     var chart = GM.buildChart(units);
     return '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>' + esc(this.sugya.title || 'מפת הסוגיה') + '</title><style>' + css + '</style></head><body>' +
@@ -523,7 +705,7 @@
           if (i + 1 < u.end) inner += '<span class="gm-gap" data-act="cut" data-k="' + (i + 1) + '" title="חתוך כאן" aria-hidden="true"></span> ';
         }
       } else {
-        inner = (t ? GM.tagHtml(t) : '') + self.plainWords(u);
+        inner = '<i class="gm-un" aria-hidden="true">' + (u.i + 1) + '</i>' + (t ? GM.tagHtml(t) : '') + self.plainWords(u);
       }
       out += '<span class="' + cls + '"' + at + '>' + inner + '</span>' + (step === 1 ? '' : ' ');
     });
@@ -537,20 +719,20 @@
       return '<li class="' + (n < s.step ? 'done' : s.step === n ? 'cur' : '') + '"><button type="button" class="' + cls + '" data-act="goto" data-n="' + n + '"' + (self.canGo(n) ? '' : ' disabled') + (s.step === n ? ' aria-current="step"' : '') + '><span class="gm-stepn">' + (cls.indexOf('done') >= 0 ? '<i class="bi bi-check-lg"></i>' : n) + '</span><span>' + nm + '</span></button></li>';
     }).join('');
     var Z = GM.ZOOM;
-    function zoomRow(lbl, act, val) {
-      return '<div class="gm-mrow"><span>' + lbl + '</span><span class="gm-zoom" role="group" aria-label="' + lbl + '"><button type="button" data-act="' + act + '" data-d="-1" aria-label="הקטן" title="הקטן"' + (val <= Z[0] ? ' disabled' : '') + '>−</button><span class="gm-zl">' + Math.round(val * 100) + '%</span><button type="button" data-act="' + act + '" data-d="1" aria-label="הגדל" title="הגדל"' + (val >= Z[Z.length - 1] ? ' disabled' : '') + '>+</button></span></div>';
+    function zoomRow(lbl, act, val, lo, hi) {
+      return '<div class="gm-mrow"><span>' + lbl + '</span><span class="gm-zoom" role="group" aria-label="' + lbl + '"><button type="button" data-act="' + act + '" data-d="-1" aria-label="הקטן" title="הקטן"' + (val <= lo ? ' disabled' : '') + '>−</button><span class="gm-zl">' + Math.round(val * 100) + '%</span><button type="button" data-act="' + act + '" data-d="1" aria-label="הגדל" title="הגדל"' + (val >= hi ? ' disabled' : '') + '>+</button></span></div>';
     }
     function toggle(lbl, act, on) {
       return '<button type="button" class="gm-mitem" role="menuitemcheckbox" aria-checked="' + on + '" data-act="' + act + '"><span class="gm-sw' + (on ? ' on' : '') + '"></span><span>' + lbl + '</span></button>';
     }
     var dark = document.body.classList.contains('dark');
     var menu = '<div class="gm-menu' + (this.menuOpen ? ' open' : '') + '" role="menu" aria-label="תצוגה">' +
-      zoomRow('גודל כתב', 'zt', this.zoom.t) +
+      zoomRow('גודל כתב', 'zt', this.zoom.t, Z[0], Z[Z.length - 1]) +
       (this.hasNik ? toggle('ניקוד', 'nikud', this.nikud) : '') +
       toggle('מצב לילה', 'dark', dark) +
       '<div class="gm-msep"></div>' +
       toggle('הסתר טקסט בתרשים', 'hidetxt', this.hideTxt) +
-      zoomRow('גודל התרשים', 'zc', this.zoom.c) +
+      zoomRow('גודל התרשים', 'zc', this.zoom.c, 0.5, 3) +
       '<div class="gm-msep"></div>' +
       '<button type="button" class="gm-mitem" role="menuitem" data-act="print"><i class="bi bi-printer"></i><span>הדפס כטבלה</span></button>' +
       '<button type="button" class="gm-mitem danger" role="menuitem" data-act="restart"><i class="bi bi-arrow-repeat"></i><span>התחל מחדש</span></button></div>';
@@ -568,10 +750,11 @@
   P.hMain = function (units) {
     var s = this.st, step = s.step;
     if (!units.length) return '<div class="gm-empty">אין טקסט בסוגיה.</div>';
+    if (s.cmp && this.role !== 'author') return this.hCmp();
     var info = {
-      1: 'לחצו על הרווח שבין שתי מילים (או על המילה שפותחת יחידה חדשה) כדי לחתוך. לחיצה על סימן החיתוך מסירה אותו.',
-      2: 'בחרו יחידה בטקסט, ואז לחצו על הסוג שלה בפס שבתחתית (או על מקש 1-9).',
-      3: 'הזיזו כל יחידה ימינה או שמאלה: יחידה שעונה או מתייחסת לזו שלפניה זזה פנימה.'
+      1: 'לחצו על מילה, או על הרווח שלפניה, כדי לחתוך את הטקסט ליחידות.',
+      2: 'בחרו יחידה, ואז לחצו על הסוג שלה למטה (או הקישו את המספר שלו).',
+      3: 'הזיזו יחידה ימינה או שמאלה: יחידה שעונה על מה שלפניה נכנסת פנימה (או הקישו 0-5).'
     }[step] || '';
     if (this.role === 'author' && step === 4) return this.hNotes(units);
     if (step === 4) return this.hStep4(units);
@@ -579,6 +762,64 @@
     var hint = '<p class="gm-hintline">' + info + (this.hintMask && step === 1 ? ' <span class="gm-hint">מילים עם קו</span> הן רמזים.' : '') + '</p>';
     var body = step === 3 ? GM.stairsHtml(units, { sel: s.sel, flags: s.flags, controls: true }) : this.flowHtml(units, step);
     return instr + hint + this.hSheet(body);
+  };
+
+  // השוואה: מה שהתלמיד עשה מול הפתרון של הרב. תואם = ירוק, שונה = כתום.
+  // מתג "שלי / נכון" מחליף את צד התצוגה. שלב 4 = כל השלבים יחד: טבלה ושני העצים
+  P.hCmp = function () {
+    var s = this.st, c = s.cmp, step = c.step, n = this.n, vw = this.vw;
+    var W = GM.normWork(s.work, n), A = GM.normWork(this.answer, n);
+    var mine = GM.units(vw, W), correct = GM.units(vw, A);
+    function best(u, list) {
+      var b = null, bo = 0;
+      list.forEach(function (x) { var o = Math.min(u.end, x.end) - Math.max(u.start, x.start); if (o > bo) { bo = o; b = x; } });
+      return b;
+    }
+    var legend = '<p class="gm-cmp-legend"><span class="gm-cmp-sw ok"></span> מתאים <span class="gm-cmp-sw bad"></span> שונה</p>';
+    var head = '<div class="gm-cmp-head"><button type="button" class="gm-btn" data-act="cmpclose"><i class="bi bi-chevron-right"></i> חזרה לעבודה</button>' +
+      (step < 4 ? '<div class="gm-cmp-switch" role="group" aria-label="איזו תשובה להציג">' +
+        '<button type="button" class="' + (c.view === 'mine' ? 'on' : '') + '" data-act="cmpview" data-v="mine" aria-pressed="' + (c.view === 'mine') + '">שלי</button>' +
+        '<button type="button" class="' + (c.view === 'correct' ? 'on' : '') + '" data-act="cmpview" data-v="correct" aria-pressed="' + (c.view === 'correct') + '">נכון</button></div>' : '') + '</div>';
+    var title = { 1: 'החלוקה', 2: 'הסימון', 3: 'החיבור', 4: 'כל התוצאות' }[step];
+    var body = '';
+    if (step === 1) {
+      var show = c.view === 'mine' ? W.cuts : A.cuts, other = c.view === 'mine' ? A.cuts : W.cuts;
+      body = '<p class="gm-flow gm-cmp-flow">' + vw.map(function (w, i) {
+        var mk = '';
+        if (i > 0 && show.indexOf(i) >= 0) mk = '<span class="gm-cmp-cut ' + (other.indexOf(i) >= 0 ? 'ok' : 'bad') + '" aria-hidden="true"></span>';
+        return mk + esc(w);
+      }).join(' ') + '</p>';
+    } else if (step === 2 || step === 3) {
+      var list = c.view === 'mine' ? mine : correct, oth = c.view === 'mine' ? correct : mine;
+      body = '<div class="gm-cmp-rows">' + list.map(function (u) {
+        var ob = best(u, oth);
+        if (step === 2) {
+          var ot = ob && ob.type, ok = !!u.type && u.type === ot;
+          var tg = u.type ? GM.tagHtml(T[u.type]) : '<span class="gm-cmp-none">לא סומן</span>';
+          var note = ok ? '' : '<span class="gm-cmp-diff">' + (c.view === 'mine' ? 'הנכון: ' : 'שלך: ') + (ot ? esc(T[ot].name) : 'לא סומן') + '</span>';
+          return '<div class="gm-cmp-row ' + (ok ? 'ok' : 'bad') + '">' + tg + '<span class="gm-cmp-txt">' + esc(u.text) + '</span>' + note + '</div>';
+        }
+        var olv = ob ? ob.level : -1, lok = !!ob && olv === u.level;
+        var lnote = lok ? '' : '<span class="gm-cmp-diff">' + (c.view === 'mine' ? 'הנכון: רמה ' : 'שלך: רמה ') + (olv >= 0 ? olv : '-') + '</span>';
+        return '<div class="gm-cmp-row ' + (lok ? 'ok' : 'bad') + '" style="margin-inline-start:' + (u.level * 18) + 'px"><span class="gm-cmp-lvl">רמה ' + u.level + '</span><span class="gm-cmp-txt">' + esc(u.text) + '</span>' + lnote + '</div>';
+      }).join('') + '</div>';
+      if (step === 3) body += '<div class="gm-cmp-tree">' + GM.buildChart(c.view === 'mine' ? mine : correct, {}) + '</div>';
+    } else {
+      var rows = correct.map(function (u) {
+        var m = best(u, mine), mt = m && m.type ? T[m.type].name : 'לא סומן', ct = T[u.type].name;
+        var tok = !!(m && m.type && m.type === u.type), lok = !!m && m.level === u.level;
+        return '<tr><td>' + (u.i + 1) + '</td><td class="gm-cmp-txt">' + esc(u.text) + '</td>' +
+          '<td class="' + (tok ? 'ok' : 'bad') + '">' + esc(mt) + '</td><td>' + esc(ct) + '</td>' +
+          '<td class="' + (lok ? 'ok' : 'bad') + '">' + (m ? m.level : '-') + '</td><td>' + u.level + '</td></tr>';
+      }).join('');
+      var R = this.buildResult();
+      body = '<p class="gm-cmp-total">הציון שלך: <b>' + R.total + '%</b>' + (Object.keys(s.revealed).some(function (k) { return s.revealed[k]; }) ? ' · צפית בתשובות (הציון לא הוגבל)' : '') + '</p>' +
+        '<div class="gm-cmp-tablewrap"><table class="gm-cmp-table"><thead><tr><th>#</th><th>הטקסט</th><th>סוג שלי</th><th>סוג נכון</th><th>רמה שלי</th><th>רמה נכונה</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+        '<div class="gm-cmp-trees"><figure><figcaption>העץ שלך</figcaption>' + GM.buildChart(mine, {}) + '</figure>' +
+        '<figure><figcaption>העץ הנכון</figcaption>' + GM.buildChart(correct, {}) + '</figure></div>';
+    }
+    return '<section class="gm-cmp" aria-label="השוואה לפתרון">' + head + '<h3 class="gm-cmp-title">' + title + ' — ' + (step === 4 ? 'כל השלבים' : (c.view === 'mine' ? 'מה שעשית' : 'הפתרון של הרב')) + '</h3>' +
+      (step < 4 ? legend : '') + this.hSheet(body) + '</section>';
   };
 
   // שלב 4 של הרב: ביאור מתחת לכל יחידה, בתצוגת הדף
@@ -616,16 +857,19 @@
       var stars = '';
       for (var i = 1; i <= 3; i++) stars += GM.starSvg(i <= R.stars[r[2]]);
       return '<div class="gm-res-row"><div class="gm-res-name">' + r[1] + '</div><div class="gm-res-stars" aria-label="' + R.stars[r[2]] + ' כוכבים מתוך 3">' + stars + '</div>' +
-        '<div class="gm-res-pct">' + R.scores[r[2]] + '%</div><div class="gm-res-msg">' + esc(s.revealed[r[0]] ? 'הפתרון הוצג בשלב הזה.' : m.t) + '</div></div>';
+        '<div class="gm-res-pct">' + R.scores[r[2]] + '%</div><div class="gm-res-msg">' + esc(s.revealed[r[0]] ? 'צפית בתשובות בשלב הזה.' : m.t) + '</div></div>';
     }).join('');
     var head = R.total === 100
       ? '<div class="gm-win"><h3>100%! כל הכבוד!</h3><p>הכול נכון. מפת הסוגיה שלך מושלמת.</p></div>'
       : '<div class="gm-total"><div class="gm-total-n">' + R.total + '%</div><div>' + (R.total >= 85 ? 'כמעט מושלם! תקנו את היחידות המסומנות בקו אדום.' : R.total >= 60 ? 'התקדמות יפה! עוד קצת ותגיעו.' : 'התחלה טובה. נסו שוב — אפשר לתקן ולבדוק.') + '</div></div>';
     var actions = '<div class="gm-res-actions"><button type="button" class="gm-btn" data-act="retry"><i class="bi bi-arrow-repeat"></i> נסה שוב</button>' +
       (!this.eachStep ? '<button type="button" class="gm-btn" data-act="final"><i class="bi bi-check-lg"></i> בדוק שוב</button>' : '') +
+      (this.canShowAns() ? '<button type="button" class="gm-btn gm-btn-show" data-act="cmp"><i class="bi bi-eye"></i> ראה את כל התוצאות</button>' : '') +
       (this.o.onSubmit ? '<button type="button" class="gm-btn gm-btn-primary" data-act="submit"' + (this._sending ? ' disabled' : '') + '><i class="bi bi-send"></i> שלח לרב</button>' : '') + '</div>';
+    var rvd = [1, 2, 3].filter(function (k) { return s.revealed[k]; });
+    var rvNote = rvd.length ? '<p class="gm-res-note"><i class="bi bi-eye"></i> צפה בתשובות' + (rvd.length < 3 ? ' (שלב ' + rvd.map(function (k) { return ['חלק', 'סמן', 'חבר'][k - 1]; }).join(', ') + ')' : '') + '. הצפייה לא מורידה ציון.</p>' : '';
     if (R.total === 100 && !s.celebrated) { s.celebrated = true; setTimeout(function () { GM.confetti(document.body); }, 60); }
-    return head + '<div class="gm-res">' + rows + '</div>' + actions + this.hSheet(GM.stairsHtml(units, { flags: bad }));
+    return head + rvNote + '<div class="gm-res">' + rows + '</div>' + actions + this.hSheet(GM.stairsHtml(units, { flags: bad }));
   };
 
   // פס תחתון דביק אחד: הודעה (עדינה), פלטת סוגים בשלב 2, והכפתורים
@@ -644,25 +888,34 @@
     var mid = '';
     if (this.eachStep && step < 4) {
       mid += '<button type="button" class="gm-btn gm-btn-primary gm-btn-big" data-act="check"><i class="bi bi-check-lg"></i> בדוק את השלב</button>';
-      if (s.res[step] && !s.passed[step]) mid += '<button type="button" class="gm-btn gm-btn-warn" data-act="reveal"><i class="bi bi-eye"></i> הראה לי את הפתרון</button>';
     }
+    if (step < 4 && this.canShowAns()) mid += '<button type="button" class="gm-btn gm-btn-show" data-act="cmp"><i class="bi bi-eye"></i> הצג את התשובות</button>';
     if (this.practice && step === 4 && this.o.onSubmit) mid += '<button type="button" class="gm-btn gm-btn-primary gm-btn-big" data-act="submit"' + (this._sending ? ' disabled' : '') + '><i class="bi bi-send"></i> שלח לרב</button>';
     var next = '<span class="gm-fnext"></span>';
     if (step < this.last) {
       var dis = this.eachStep && !s.passed[step];
       next = '<button type="button" class="gm-btn gm-fnext' + (dis ? '' : (mid ? '' : ' gm-btn-primary gm-btn-big')) + '" data-act="next"' + (dis ? ' aria-disabled="true" title="צריך לעבור את הבדיקה כדי להמשיך"' : '') + '>' + (this.practice ? 'המשך' : 'הבא') + ' <i class="bi bi-chevron-left"></i></button>';
     }
-    return '<div class="gm-foot">' + msg + pal + '<div class="gm-foot-btns">' + prev + '<span class="gm-foot-mid">' + mid + '</span>' + next + '</div></div>';
+    return '<div class="gm-foot">' + msg + pal + '<div class="gm-foot-btns">' + prev + '<span class="gm-foot-mid">' + mid + '</span>' + next + '</div>' + this.hKeys() + '</div>';
   };
 
   // גודל התרשים: מתאים לרוחב העמודה (עד פי 1.25 מהמקור), אבל לא קטן מפי 0.7 (כדי שיישאר קריא; אחרת גוללים), ומתרחב עם הזום
-  P.scaled = function (svg) {
-    var f = this.zoom.c;
-    return svg.replace(/ width="([\d.]+)" height="([\d.]+)"/, function (_, w) {
-      return ' style="width:max(min(100%,' + Math.round(w * 1.25 * f) + 'px),' + Math.round(w * 0.7 * f) + 'px);height:auto"';
-    });
+  // כותרת הפאנל הצדדי. בשלב 3 ומעלה: כפתורי זום (−, התאם, +) ותרשים גדול
+  P.hSideHead = function (chart) {
+    var tools = chart ? '<span class="gm-side-tools">' +
+      '<button type="button" class="gm-tool-sm" data-act="zc" data-d="-1" aria-label="הקטן תרשים" title="הקטן">−</button>' +
+      '<button type="button" class="gm-tool-sm" data-act="zfit" aria-label="התאם לרוחב המסך" title="התאם למסך"><i class="bi bi-arrows-angle-contract"></i></button>' +
+      '<button type="button" class="gm-tool-sm" data-act="zc" data-d="1" aria-label="הגדל תרשים" title="הגדל">+</button>' +
+      '<button type="button" class="gm-tool-sm gm-big-btn" data-act="big" aria-label="תרשים גדול, במסך מלא" title="תרשים גדול"><i class="bi bi-arrows-fullscreen"></i> גדול</button></span>' : '';
+    return '<div class="gm-side-head"><h3><i class="bi bi-diagram-3"></i> ' + (chart ? 'תרשים הסוגיה' : 'היחידות') + '</h3>' + tools + '</div>';
   };
-  P.hSideHead = function () { return '<div class="gm-side-head"><h3><i class="bi bi-diagram-3"></i> תרשים הסוגיה</h3></div>'; };
+  // פס הקיצורים מתחת לדף (לא במכשירי מגע בלי מקלדת)
+  P.hKeys = function () {
+    var txt = KEYS[this.st.step];
+    if (!txt || (window.matchMedia && window.matchMedia('(hover: none)').matches)) return '';
+    if (GM.LS.get('gm_keys_hide', false)) return '<div class="gm-keys-min"><button type="button" class="gm-keys-btn" data-act="keyshide">הצג קיצורי מקלדת</button></div>';
+    return '<div class="gm-keys" role="note"><span>' + esc(txt) + '</span><button type="button" class="gm-keys-btn" data-act="keyshide">הסתר</button></div>';
+  };
 
   P.hasCredit = function () {
     var s = this.sugya, w = this.st.work;
@@ -674,15 +927,41 @@
     // יחידה נבחרת חייבת להתקיים
     if (!units.some(function (u) { return s.sel >= u.start && s.sel < u.end; })) s.sel = this.firstUntyped();
     var cw = this.root.querySelector('.gm-chart-wrap'), keep = cw ? { l: cw.scrollLeft, t: cw.scrollTop } : null;
+    var oldPos = this.nodePositions();
+    // אחרי רינדור הפוקוס נמחק. מחזירים אותו ליחידה או למילה שהיו בפוקוס (אם לא נקבע אחר)
+    var ae = document.activeElement, restore = null;
+    if (ae && this.root.contains(ae) && !this.focusSel) {
+      if (ae.hasAttribute('data-w')) restore = '.gm-w[data-w="' + ae.getAttribute('data-w') + '"]';
+      else if (ae.hasAttribute('data-start')) restore = '.gm-u[data-start="' + ae.getAttribute('data-start') + '"]';
+      else restore = s.step === 1 ? '.gm-w[data-w="' + this.kbWord + '"]' : '[data-act="sel"][data-s="' + s.sel + '"]';
+    }
+    if (restore) this.focusSel = restore;
     var tabs = '<div class="gm-tabs" role="tablist"><button type="button" role="tab" class="' + (s.tab === 'text' ? 'on' : '') + '" data-act="tab" data-t="text" aria-selected="' + (s.tab === 'text') + '">טקסט</button>' +
       '<button type="button" role="tab" class="' + (s.tab === 'chart' ? 'on' : '') + '" data-act="tab" data-t="chart" aria-selected="' + (s.tab === 'chart') + '">תרשים</button></div>';
     var prevScroll = window.pageYOffset;
+    // שלבים 1-2: כרטיסים (בלי תרשים, כי אין עוד חיבור). שלב 3 ומעלה: התרשים
+    var chart = s.step >= 3;
+    var side = chart
+      ? this.hSideHead(true) + '<div class="gm-chart-wrap' + (this.hideTxt ? ' gm-hide-txt' : '') + '">' + GM.buildChart(units, { sel: s.sel }) + '</div>'
+      : this.hSideHead(false) + '<div class="gm-cards-wrap">' + GM.cardsHtml(units, { step: s.step, sel: s.sel }) + '</div>';
     this.root.innerHTML = '<div class="gm-app" data-tab="' + s.tab + '" data-step="' + s.step + '" data-role="' + this.role + '" style="--gm-ts:' + this.zoom.t + '">' + this.hTop() +
       (this.practice ? '<div class="gm-practice-note" role="note">תרגול חופשי — הרב יראה את העבודה שלך</div>' : '') + tabs +
       '<div class="gm-body"><section class="gm-main" aria-label="הטקסט">' + this.hMain(units) + '</section>' +
-      '<aside class="gm-side" aria-label="תרשים הסוגיה">' + this.hSideHead() + '<div class="gm-chart-wrap' + (this.hideTxt ? ' gm-hide-txt' : '') + '">' + this.scaled(GM.buildChart(units, { sel: s.step >= 2 ? s.sel : null })) + '</div></aside></div>' +
+      '<aside class="gm-side" aria-label="' + (chart ? 'תרשים הסוגיה' : 'היחידות') + '">' + side + '</aside></div>' +
       this.hFoot() + (this.hasCredit() ? '<div class="gm-credit">' + esc(GM.CREDIT) + '</div>' : '') + '</div>';
+    var nw = this.root.querySelector('.gm-side .gm-chart-wrap');
+    if (nw && nw.querySelector('svg.gm-chart')) {
+      var self = this;
+      GM.fitChart(nw, this.zoom.c);
+      GM.bindPan(nw, function () { return self.zoom.c; }, function (nz, ax, ay) {
+        self.zoom.c = GM.setChartZoom(nw, nz, ax, ay); GM.LS.set('gm_zoom', self.zoom);
+      });
+    }
     if (keep) { var nc = this.root.querySelector('.gm-chart-wrap'); if (nc) { nc.scrollLeft = keep.l; nc.scrollTop = keep.t; } }
+    if (nw && nw.querySelector('svg.gm-chart')) {
+      this.revealSel(nw);
+      GM.animateNodes(nw, oldPos);
+    }
     if (this.focusSel) {
       var f = this.root.querySelector(this.focusSel);
       if (f) try { f.focus({ preventScroll: true }); } catch (_) {}

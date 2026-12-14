@@ -117,6 +117,7 @@
       '<div class="gm-field"><label class="gm-lbl" for="f_instr">הוראה קצרה לתלמיד</label><input type="text" id="f_instr" maxlength="1000" value="' + esc(cur.instructions || '') + '"></div></div>' +
       '<div class="gm-opts"><label><input type="checkbox" id="f_hints"' + (cur.show_hints ? ' checked' : '') + '> הצג רמזים (מילות מפתח מסומנות בקו)</label>' +
       '<label><input type="checkbox" id="f_each"' + (cur.check_each_step ? ' checked' : '') + '> בדיקה אחרי כל שלב (אחרת רק בסוף)</label>' +
+      '<label><input type="checkbox" id="f_reveal"' + (cur.answer && cur.answer.opts && cur.answer.opts.reveal === false ? '' : ' checked') + '> אפשר לתלמידים לצפות בתשובות (הכפתור "הצג את התשובות" מופיע אחרי הבדיקה הראשונה, והצפייה לא מורידה ציון)</label>' +
       '<label><input type="checkbox" id="f_practice"' + (GM.isPractice(cur.answer) ? ' checked' : '') + '> תרגול חופשי (בלי פתרון ובלי ציון — התלמיד עושה והרב רואה את העבודה)</label>' +
       '<label><input type="checkbox" id="f_active"' + (cur.active ? ' checked' : '') + '> הסוגיה פעילה (התלמידים יכולים לפתוח אותה בקוד)</label><small id="activeHint" class="gm-lbl"></small></div>' +
       '<h3 class="gm-section-title">בניית הפתרון</h3><p class="gm-hintline">עובדים כמו התלמיד: חילוק, אפיון וקישור. בשלב 4 אפשר לכתוב ביאורים. הפתרון הזה הוא מה שהתלמידים נבדקים מולו.</p>' +
@@ -146,7 +147,7 @@
 
   function formVals() {
     return { title: $('#f_title').value.trim(), source: $('#f_source').value.trim(), body: GM.cleanBody($('#f_body').value), mode: $('#f_mode').value,
-      instructions: $('#f_instr').value.trim(), show_hints: $('#f_hints').checked, check_each_step: $('#f_each').checked, active: $('#f_active').checked, practice: $('#f_practice').checked };
+      instructions: $('#f_instr').value.trim(), show_hints: $('#f_hints').checked, check_each_step: $('#f_each').checked, active: $('#f_active').checked, practice: $('#f_practice').checked, reveal: $('#f_reveal') ? $('#f_reveal').checked : true };
   }
 
   // ---------- ספרייה מובנית (מקומית, בלי רשת) ----------
@@ -283,6 +284,7 @@
     var practice = v.practice;
     if (practice) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { practice: true });
     else if (answer.opts) delete answer.opts.practice;
+    if (hasSolution(answer) && !practice) answer.opts = Object.assign({}, answer.opts || {}, { reveal: v.reveal !== false });
     var complete = practice || GM.isComplete(answer, v.body);
     if (v.active && !complete) { say(msg, 'אי אפשר להפעיל בלי פתרון שלם (לכל יחידה סוג). בטלו את ההפעלה כדי לשמור כטיוטה.', 'err'); return; }
     say(msg, 'שומר…'); $('#save').disabled = true;

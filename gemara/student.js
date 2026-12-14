@@ -82,8 +82,8 @@
   // ---------- מסך העבודה ----------
   function run(sugya, who) {
     var key = 'gm_work_' + who.code + '_' + who.name.toLowerCase().replace(/\s+/g, '_');
-    app.innerHTML = '<div class="gm-panel" style="margin-bottom:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">' +
-      '<div style="flex:1;min-width:200px"><h2 style="margin:0">' + esc(sugya.title) + '</h2><div class="gm-meta">' + (sugya.source ? '<span>' + esc(sugya.source) + '</span>' : '') + '<span>' + esc(who.name) + (who.cl ? ' · ' + esc(who.cl) : '') + '</span></div></div>' +
+    app.innerHTML = '<div class="gm-panel gm-headcard" style="margin-bottom:12px">' +
+      '<div class="gm-headtxt" style="flex:1;min-width:200px"><h2 style="margin:0">' + esc(sugya.title) + '</h2><div class="gm-meta">' + (sugya.source ? '<span>' + esc(sugya.source) + '</span>' : '') + '<span>' + esc(who.name) + (who.cl ? ' · ' + esc(who.cl) : '') + '</span></div></div>' +
       '<button type="button" class="gm-btn gm-btn-sm" id="back"><i class="bi bi-box-arrow-in-left"></i> משימה אחרת</button></div>' +
       '<div id="edRoot"></div>' + '<div id="pendHolder">' + pendingBox() + '</div>';
     wirePending();
