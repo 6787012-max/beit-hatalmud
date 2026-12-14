@@ -66,11 +66,11 @@
     if (filter === 'mine') list = list.filter(function (s) { return s.created_by === me.id; });
     if (!list.length) { $('#lst').innerHTML = '<div class="gm-empty">אין עדיין סוגיות. לחצו "סוגיה חדשה".</div>'; return; }
     $('#lst').innerHTML = list.map(function (s) {
-      var canDel = s.created_by === me.id || me.isAdmin, complete = GM.isComplete(s.answer, s.body);
+      var canDel = s.created_by === me.id || me.isAdmin, practice = GM.isPractice(s.answer), complete = practice || GM.isComplete(s.answer, s.body);
       return '<div class="gm-item" data-id="' + esc(s.id) + '"><div><h3>' + esc(s.title) + '</h3><div class="gm-meta">' +
         (s.source ? '<span>' + esc(s.source) + '</span>' : '') + '<span>מצב: ' + (s.mode === 'full' ? 'מלא' : 'פשוט') + '</span>' +
         '<span class="gm-code" title="קוד משימה">' + esc(s.task_code || '—') + '</span>' +
-        (complete ? '<span class="gm-pill ' + (s.active ? 'on' : 'off') + '">' + (s.active ? 'פעילה' : 'כבויה') + '</span>' : '<span class="gm-pill">טיוטה</span>') + '<span>הגשות: ' + (s.attempts || 0) + '</span></div></div>' +
+        (practice ? '<span class="gm-pill">תרגול חופשי</span>' : '') + (complete ? '<span class="gm-pill ' + (s.active ? 'on' : 'off') + '">' + (s.active ? 'פעילה' : 'כבויה') + '</span>' : '<span class="gm-pill">טיוטה</span>') + '<span>הגשות: ' + (s.attempts || 0) + '</span></div></div>' +
         '<div class="gm-item-btns"><button class="gm-btn gm-btn-sm" data-a="edit"><i class="bi bi-pencil"></i> עריכה</button>' +
         '<button class="gm-btn gm-btn-sm" data-a="res"><i class="bi bi-clipboard-check"></i> תוצאות</button>' +
         (s.task_code ? '<button class="gm-btn gm-btn-sm" data-a="copy"><i class="bi bi-clipboard"></i> העתק קוד</button><button class="gm-btn gm-btn-sm" data-a="link"><i class="bi bi-send"></i> העתק קישור</button>' : '') +
@@ -117,6 +117,7 @@
       '<div class="gm-field"><label class="gm-lbl" for="f_instr">הוראה קצרה לתלמיד</label><input type="text" id="f_instr" maxlength="1000" value="' + esc(cur.instructions || '') + '"></div></div>' +
       '<div class="gm-opts"><label><input type="checkbox" id="f_hints"' + (cur.show_hints ? ' checked' : '') + '> הצג רמזים (מילות מפתח מסומנות בקו)</label>' +
       '<label><input type="checkbox" id="f_each"' + (cur.check_each_step ? ' checked' : '') + '> בדיקה אחרי כל שלב (אחרת רק בסוף)</label>' +
+      '<label><input type="checkbox" id="f_practice"' + (GM.isPractice(cur.answer) ? ' checked' : '') + '> תרגול חופשי (בלי פתרון ובלי ציון — התלמיד עושה והרב רואה את העבודה)</label>' +
       '<label><input type="checkbox" id="f_active"' + (cur.active ? ' checked' : '') + '> הסוגיה פעילה (התלמידים יכולים לפתוח אותה בקוד)</label><small id="activeHint" class="gm-lbl"></small></div>' +
       '<h3 class="gm-section-title">בניית הפתרון</h3><p class="gm-hintline">עובדים כמו התלמיד: חילוק, אפיון וקישור. בשלב 4 אפשר לכתוב ביאורים. הפתרון הזה הוא מה שהתלמידים נבדקים מולו.</p>' +
       '<div style="margin-bottom:10px"><button class="gm-btn" id="build"><i class="bi bi-play-fill"></i> <span id="buildT">התחל לבנות פתרון</span></button></div><div id="edRoot"></div>' +
@@ -129,6 +130,7 @@
     $('#save').addEventListener('click', save);
     $('#prev').addEventListener('click', preview);
     $('#f_body').addEventListener('input', refreshActive);
+    $('#f_practice').addEventListener('change', refreshActive);
     initLibrary();
     renderCode();
     if (cur.id && hasSolution(cur.answer)) build(true);
@@ -144,7 +146,7 @@
 
   function formVals() {
     return { title: $('#f_title').value.trim(), source: $('#f_source').value.trim(), body: GM.cleanBody($('#f_body').value), mode: $('#f_mode').value,
-      instructions: $('#f_instr').value.trim(), show_hints: $('#f_hints').checked, check_each_step: $('#f_each').checked, active: $('#f_active').checked };
+      instructions: $('#f_instr').value.trim(), show_hints: $('#f_hints').checked, check_each_step: $('#f_each').checked, active: $('#f_active').checked, practice: $('#f_practice').checked };
   }
 
   // ---------- ספרייה מובנית (מקומית, בלי רשת) ----------
@@ -218,16 +220,17 @@
   function refreshActive() {
     var cb = $('#f_active'); if (!cb) return;
     var body = GM.cleanBody($('#f_body').value);
-    var ok = GM.isComplete(currentAnswer(), body) && (editor ? builtFor.body === body : cur.body === body);
+    var practice = $('#f_practice') && $('#f_practice').checked;
+    var ok = practice ? GM.tokenize(body).length >= 2 : (GM.isComplete(currentAnswer(), body) && (editor ? builtFor.body === body : cur.body === body));
     cb.disabled = !ok; if (!ok) cb.checked = false;
-    var h = $('#activeHint'); if (h) h.textContent = ok ? '' : 'אפשר להפעיל רק כשיש פתרון שלם (לפחות שתי יחידות ולכל יחידה סוג). עד אז הסוגיה נשמרת כטיוטה, לא פעילה.';
+    var h = $('#activeHint'); if (h) h.textContent = ok ? '' : (practice ? 'לתרגול חופשי צריך טקסט של שתי מילים לפחות.' : 'אפשר להפעיל רק כשיש פתרון שלם (לפחות שתי יחידות ולכל יחידה סוג). עד אז הסוגיה נשמרת כטיוטה, לא פעילה.');
   }
   function hasSolution(a) { return !!(a && ((a.types && Object.keys(a.types).length) || (a.cuts && a.cuts.length) || (a.notes && Object.keys(a.notes).length))); }
 
   // ---------- עורך הפתרון ----------
   function sugyaFromForm() {
     var v = formVals();
-    return { title: v.title || 'ללא כותרת', body: v.body, mode: v.mode, show_hints: v.show_hints, check_each_step: v.check_each_step, instructions: v.instructions, credit: libCredit };
+    return { title: v.title || 'ללא כותרת', body: v.body, mode: v.mode, show_hints: v.show_hints, check_each_step: v.check_each_step, instructions: v.instructions, source: v.source, credit: libCredit };
   }
   async function build(silent) {
     var v = formVals();
@@ -277,23 +280,28 @@
     } else answer = {};
     if (!hasSolution(answer)) answer = {};
     if (libCredit) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { credit: 'wd' });
-    var complete = GM.isComplete(answer, v.body);
+    var practice = v.practice;
+    if (practice) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { practice: true });
+    else if (answer.opts) delete answer.opts.practice;
+    var complete = practice || GM.isComplete(answer, v.body);
     if (v.active && !complete) { say(msg, 'אי אפשר להפעיל בלי פתרון שלם (לכל יחידה סוג). בטלו את ההפעלה כדי לשמור כטיוטה.', 'err'); return; }
     say(msg, 'שומר…'); $('#save').disabled = true;
     try {
       var saved = await GM.tapi.save(Object.assign({}, v, { id: cur.id, answer: answer, task_code: cur.task_code, active: v.active && complete }), me.id);
       cur = Object.assign({}, saved); cur.answer = saved.answer || answer;
       renderCode(); refreshActive();
-      say(msg, complete ? (cur.active ? 'נשמר והסוגיה פעילה. קוד המשימה: ' + cur.task_code : 'נשמר. הסוגיה כבויה.') : 'נשמרה כטיוטה: עוד אין פתרון שלם, ולכן היא לא פעילה.', 'ok');
+      say(msg, complete ? (practice && cur.active ? 'נשמר כתרגול חופשי והסוגיה פעילה. קוד המשימה: ' + cur.task_code : cur.active ? 'נשמר והסוגיה פעילה. קוד המשימה: ' + cur.task_code : 'נשמר. הסוגיה כבויה.') : 'נשמרה כטיוטה: עוד אין פתרון שלם, ולכן היא לא פעילה.', 'ok');
     } catch (e) { say(msg, errText(e) + ' (אם הבעיה נמשכת, העתק את הטקסט למקום בטוח.)', 'err'); }
     $('#save').disabled = false;
   }
 
   async function preview() {
     var v = formVals(), msg = $('#saveMsg');
-    if (!editor) { say(msg, 'בנו קודם את הפתרון.', 'err'); return; }
-    if (builtFor.body !== v.body || builtFor.mode !== v.mode) { say(msg, 'הטקסט או המצב שונו. בנו מחדש את הפתרון לפני התצוגה.', 'err'); return; }
-    var sug = Object.assign(sugyaFromForm(), { answer: editor.getWork() });
+    if (!editor && !v.practice) { say(msg, 'בנו קודם את הפתרון.', 'err'); return; }
+    if (editor && (builtFor.body !== v.body || builtFor.mode !== v.mode)) { say(msg, 'הטקסט או המצב שונו. בנו מחדש את הפתרון לפני התצוגה.', 'err'); return; }
+    var pans = editor ? editor.getWork() : {};
+    if (v.practice) pans = Object.assign({}, pans, { opts: Object.assign({ explain: true, explainEarly: false }, pans.opts || {}, { practice: true }) });
+    var sug = Object.assign(sugyaFromForm(), { answer: pans });
     var ov = document.createElement('div');
     ov.className = 'gm-overlay-full';
     ov.innerHTML = '<div class="gm-overlay-bar"><span>תצוגה מקדימה — כך התלמיד רואה (שום דבר לא נשמר)</span><button class="gm-btn" id="pvx"><i class="bi bi-x-lg"></i> סגור</button></div><div class="gm-wrap" id="pvRoot"></div>';
@@ -306,14 +314,9 @@
   function staticView(sugya, work, answer) {
     var words = GM.tokenize(sugya.body), n = words.length, us = GM.units(words, work), bad = {};
     if (answer) { var r = GM.check(answer, work, n); ['split', 'type', 'link'].forEach(function (k) { r[k].bad.forEach(function (i) { bad[i] = 1; }); }); }
-    var cards = us.map(function (u) {
-      var t = u.type ? T[u.type] : null;
-      return '<div class="gm-card' + (t ? ' typed' : '') + (bad[u.i] ? ' gm-bad' : '') + '" style="' + (t ? '--c:' + t.color + ';--tc:' + t.ink + ';' : '') + 'margin-inline-start:' + (u.level * GM.CONFIG.levelIndentPx) + 'px">' +
-        '<div class="gm-card-head"><span class="gm-num">' + (u.i + 1) + '</span>' + (t ? '<span class="gm-badge">' + GM.typeIcon(t.id) + '<b>' + esc(t.name) + '</b></span>' : '<span class="gm-untyped">לא סומן</span>') +
-        '<span class="gm-lvlbadge">רמה ' + u.level + '</span></div><div class="gm-words" style="font-size:1.2rem;line-height:1.8">' + esc(u.text) + '</div></div>';
-    }).join('');
-    return '<div class="gm-cards">' + cards + '</div><div class="gm-chart-wrap" style="margin-top:10px">' + GM.buildChart(us) + '</div>';
+    return '<div class="gm-sheet gm-sheet-ro" style="--gm-ts:.85">' + GM.stairsHtml(us, { flags: bad }) + '</div><div class="gm-chart-wrap" style="margin-top:10px">' + GM.buildChart(us).replace(/ width="[\d.]+" height="[\d.]+"/, ' style="width:100%;max-width:560px;height:auto"') + '</div>';
   }
+  function scoreTxt(a) { return a.score == null ? 'תרגול' : a.score + '%'; }
 
   function csvCell(v) {
     var s = String(v == null ? '' : v);
@@ -325,7 +328,7 @@
     var lines = [head.map(csvCell).join(',')];
     rows.forEach(function (a) {
       var st = a.stars || {};
-      lines.push([a.student_name, a.class_name, a.score, st.split, st.type, st.link, a.tries, a.seconds, fmtDate(a.created_at)].map(csvCell).join(','));
+      lines.push([a.student_name, a.class_name, a.score == null ? 'תרגול' : a.score, st.split, st.type, st.link, a.tries, a.seconds, fmtDate(a.created_at)].map(csvCell).join(','));
     });
     var blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
@@ -353,19 +356,21 @@
     });
     var trs = order.map(function (k, gi) {
       var g = groups[k], last = g.reduce(function (x, y) { return new Date(y.created_at) > new Date(x.created_at) ? y : x; });
-      var best = g.reduce(function (x, y) { return y.score > x.score ? y : x; });
+      var best = g.reduce(function (x, y) { return (y.score == null ? -1 : y.score) > (x.score == null ? -1 : x.score) ? y : x; });
       var st = best.stars || {};
-      return '<tr data-g="' + gi + '" tabindex="0"><td>' + esc(best.student_name) + '</td><td>' + esc(best.class_name || '') + '</td><td><b>' + best.score + '%</b></td><td>' + last.score + '%</td>' +
-        '<td>חילוק ' + (st.split || 0) + ' · אפיון ' + (st.type || 0) + ' · קישור ' + (st.link || 0) + '</td><td>' + (best.tries || 0) + ' (' + g.length + ' הגשות)</td><td>' + fmtDate(last.created_at) + '</td></tr>';
+      return '<tr data-g="' + gi + '" tabindex="0"><td>' + esc(best.student_name) + '</td><td>' + esc(best.class_name || '') + '</td><td><b>' + scoreTxt(best) + '</b></td><td>' + scoreTxt(last) + '</td>' +
+        '<td>' + (best.score == null ? '—' : 'חילוק ' + (st.split || 0) + ' · אפיון ' + (st.type || 0) + ' · קישור ' + (st.link || 0)) + '</td><td>' + (best.tries || 0) + ' (' + g.length + ' הגשות)</td><td>' + fmtDate(last.created_at) + '</td></tr>';
     }).join('');
     $('#tbl').innerHTML = '<table class="gm-table"><thead><tr><th>שם</th><th>כיתה</th><th>ציון הטוב</th><th>ציון אחרון</th><th>כוכבים (בטוב)</th><th>ניסיונות</th><th>תאריך אחרון</th></tr></thead><tbody>' + trs + '</tbody></table>';
     function openGroup(gi) {
       var g = groups[order[gi]].slice().sort(function (a, b) { return new Date(b.created_at) - new Date(a.created_at); });
-      var best = g.reduce(function (x, y) { return y.score > x.score ? y : x; });
+      var best = g.reduce(function (x, y) { return (y.score == null ? -1 : y.score) > (x.score == null ? -1 : x.score) ? y : x; });
       $('#detail').innerHTML = '<h3 class="gm-section-title">' + esc(best.student_name) + '</h3><div class="gm-field"><label class="gm-lbl" for="attSel">הגשה</label><select id="attSel">' +
-        g.map(function (a, i) { return '<option value="' + i + '"' + (a === best ? ' selected' : '') + '>' + fmtDate(a.created_at) + ' — ' + a.score + '%' + (a === best ? ' (הטוב ביותר)' : '') + (i === 0 ? ' (האחרון)' : '') + '</option>'; }).join('') + '</select></div><div id="cmp"></div>';
+        g.map(function (a, i) { return '<option value="' + i + '"' + (a === best ? ' selected' : '') + '>' + fmtDate(a.created_at) + ' — ' + scoreTxt(a) + (a === best ? ' (הטוב ביותר)' : '') + (i === 0 ? ' (האחרון)' : '') + '</option>'; }).join('') + '</select></div><div id="cmp"></div>';
       function draw() {
         var a = g[+$('#attSel').value], w = a.work || {};
+        var hasSol = s.answer && s.answer.types && Object.keys(s.answer.types).length && !GM.isPractice(s.answer);
+        if (!hasSol) { $('#cmp').innerHTML = '<div class="gm-cmp-col"><h3>העבודה של התלמיד (קריאה בלבד)</h3>' + staticView(s, w, null) + '</div>'; return; }
         $('#cmp').innerHTML = '<div class="gm-cols"><div class="gm-cmp-col"><h3>העבודה של התלמיד (קריאה בלבד)</h3>' + staticView(s, w, s.answer) + '</div><div class="gm-cmp-col"><h3>הפתרון של הרב</h3>' + staticView(s, s.answer, null) + '</div></div>';
       }
       $('#attSel').addEventListener('change', draw); draw();

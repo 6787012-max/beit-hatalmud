@@ -52,6 +52,7 @@
     if (w.opts && typeof w.opts === 'object') {
       out.opts = { explain: w.opts.explain !== false, explainEarly: !!w.opts.explainEarly };
       if (w.opts.credit === 'wd') out.opts.credit = 'wd';   // נוסח מהספרייה המובנית: מציג שורת קרדיט
+      if (w.opts.practice === true || w.opts.practice === 'true') out.opts.practice = true;   // תרגול חופשי: בלי בדיקה ובלי ציון
     }
     return out;
   };
@@ -118,6 +119,9 @@
     return h + tens[Math.floor(n / 10) % 10] + ones[n % 10];
   };
   GM.pageLabel = function (daf, amud) { return GM.hebNum(daf) + ' ע"' + (amud === 'a' ? 'א' : 'ב'); };
+
+  // תרגול חופשי: הרב סימן שאין פתרון לבדיקה, התלמיד עושה ושולח לרב
+  GM.isPractice = function (answer) { return !!(answer && answer.opts && (answer.opts.practice === true || answer.opts.practice === 'true')); };
 
   // פתרון שלם: לפחות שתי יחידות ולכל יחידה סוג. רק פתרון שלם מאפשר להפעיל את הסוגיה.
   GM.isComplete = function (answer, body) {
@@ -231,11 +235,13 @@
     return '<svg class="gm-star' + (on ? ' on' : '') + '" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 2l3.1 6.9 7.5.8-5.6 5.1 1.6 7.4L12 18.3 5.4 22.2l1.6-7.4L1.4 9.7l7.5-.8z"/></svg>';
   };
 
-  // בונה מחרוזת SVG של עץ אנכי. units = תוצאת GM.units.
-  GM.buildChart = function (units) {
+  // בונה מחרוזת SVG של עץ אנכי. units = תוצאת GM.units. o.sel = התחלת היחידה הנבחרת.
+  // מחברים אורתוגונליים (קו אנכי, אופקי, אנכי) עם פינות מעוגלות; כל צומת מסומן data-u ומגיב ללחיצה (data-act="node").
+  GM.buildChart = function (units, o) {
+    o = o || {};
     var n = units.length;
     if (!n) return '<div class="gm-chart-empty">התרשים יופיע כאן אחרי שתחלקו את הטקסט.</div>';
-    var NW = 150, NH = 56, GX = 18, GY = 34, PAD = 10;
+    var NW = 176, NH = 64, GX = 24, GY = 44, PAD = 14;
     var parent = [], kids = [], last = {};
     units.forEach(function (u, i) {
       var L = u.level;
@@ -256,26 +262,35 @@
     var W = leaf * (NW + GX) - GX + PAD * 2, H = (maxD + 1) * (NH + GY) - GY + PAD * 2;
     var X = function (i) { return W - PAD - xs[i]; };    // תצוגת RTL: הראשון מימין
     var Y = function (i) { return PAD + units[i].level * (NH + GY); };
+    function r1(v) { return Math.round(v * 10) / 10; }
     var edges = '', nodes = '';
     units.forEach(function (u, i) {
-      if (parent[i] >= 0) {
-        var p = parent[i], x1 = X(p), y1 = Y(p) + NH, x2 = X(i), y2 = Y(i), m = (y1 + y2) / 2;
-        edges += '<path class="gm-edge" d="M' + x1 + ' ' + y1 + 'C' + x1 + ' ' + m + ' ' + x2 + ' ' + m + ' ' + x2 + ' ' + y2 + '"/>';
+      if (parent[i] < 0) return;
+      var p = parent[i], x1 = X(p), y1 = Y(p) + NH, x2 = X(i), y2 = Y(i), m = y2 - GY / 2, d;
+      if (Math.abs(x1 - x2) < 1) d = 'M' + r1(x1) + ' ' + r1(y1) + 'V' + r1(y2);
+      else {
+        var sg = x2 > x1 ? 1 : -1, r = Math.min(10, Math.abs(x2 - x1) / 2, GY / 4);
+        d = 'M' + r1(x1) + ' ' + r1(y1) + 'V' + r1(m - r) + 'Q' + r1(x1) + ' ' + r1(m) + ' ' + r1(x1 + sg * r) + ' ' + r1(m) +
+          'H' + r1(x2 - sg * r) + 'Q' + r1(x2) + ' ' + r1(m) + ' ' + r1(x2) + ' ' + r1(m + r) + 'V' + r1(y2);
       }
+      edges += '<path class="gm-edge" d="' + d + '"/>';
     });
     units.forEach(function (u, i) {
       var t = u.type ? GM.TYPES[u.type] : null, x = X(i) - NW / 2, y = Y(i);
       var shape = t ? t.shape : 'round';
-      var label = u.words.slice(0, 3).join(' ');
-      if (label.length > 20) label = label.slice(0, 19) + '…';
+      var label = u.words.slice(0, 4).map(GM.stripNikud).join(' ');   // התרשים בלי ניקוד: גופן הממשק לא מציג אותו יפה
+      if (label.length > 22) label = label.slice(0, 21) + '…';
       var style = t ? ' style="--c:' + t.color + ';--tc:' + t.ink + '"' : '';
-      nodes += '<g class="gm-node' + (t ? '' : ' gm-node-empty') + '"' + style + ' data-u="' + i + '">' +
+      var isSel = o.sel != null && o.sel >= u.start && o.sel < u.end;
+      var cx = x + NW - 4, cy = y + 4;
+      nodes += '<g class="gm-node' + (t ? '' : ' gm-node-empty') + (isSel ? ' gm-sel' : '') + '"' + style + ' data-u="' + i + '" data-act="node" data-s="' + u.start + '" role="button" tabindex="0" aria-label="יחידה ' + (i + 1) + (t ? ', ' + GM.esc(t.name) : '') + ': לחיצה מציגה אותה בטקסט">' +
         '<path class="gm-node-shape" d="' + GM.shapePath(shape, x, y, NW, NH) + '"/>' +
         (t && t.shape === 'dbl' ? '<path class="gm-node-in" d="' + GM.shapePath('round', x + 5, y + 5, NW - 10, NH - 10) + '"/>' : '') +
-        '<text class="gm-node-type" x="' + (x + NW / 2) + '" y="' + (y + 19) + '" text-anchor="middle" direction="rtl">' + GM.esc(t ? t.name : 'לא סומן') + '</text>' +
-        '<text class="gm-node-txt" x="' + (x + NW / 2) + '" y="' + (y + 39) + '" text-anchor="middle" direction="rtl">' + GM.esc(label) + '</text></g>';
+        '<text class="gm-node-type" x="' + (x + NW / 2) + '" y="' + (y + 23) + '" text-anchor="middle" direction="rtl">' + GM.esc(t ? t.name : 'לא סומן') + '</text>' +
+        '<text class="gm-node-txt" x="' + (x + NW / 2) + '" y="' + (y + 46) + '" text-anchor="middle" direction="rtl">' + GM.esc(label) + '</text>' +
+        '<circle class="gm-node-bg" cx="' + cx + '" cy="' + cy + '" r="10"/><text class="gm-node-num" x="' + cx + '" y="' + (cy + 3.5) + '" text-anchor="middle">' + (i + 1) + '</text></g>';
     });
-    return '<svg class="gm-chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="תרשים זרימה של הסוגיה">' + edges + nodes + '</svg>';
+    return '<svg class="gm-chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="group" aria-label="תרשים זרימה של הסוגיה">' + edges + nodes + '</svg>';
   };
 
   // חגיגה קלה: קונפטי צבעוני מ-CSS בלבד (בלי דמויות ובלי צלילים)

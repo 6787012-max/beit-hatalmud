@@ -6,6 +6,7 @@
 -- הביאורים של הרב נשמרים בתוך answer (answer.notes / answer.opts), בלי עמודות נוספות.
 -- טיוטות: סוגיה יכולה להישמר בלי פתרון (answer = '{}' או רק {"opts":{...}}), active=false וללא task_code.
 -- הפעלה (active=true) אפשרית רק עם פתרון שלם וקוד משימה (check gm_sugyot_active_complete למטה).
+-- תרגול חופשי: answer.opts.practice=true מאפשר הפעלה בלי פתרון (עם task_code), וההגשות בלי ציון (score = null).
 -- answer.opts.credit='wd' = טקסט מהספרייה המובנית (מציג שורת קרדיט לתלמיד).
 
 -- ===== טבלאות =====
@@ -32,7 +33,7 @@ create table if not exists public.gm_attempts (
   sugya_id     uuid not null references public.gm_sugyot(id) on delete cascade,
   student_name text not null check (char_length(student_name) between 1 and 80),
   class_name   text check (class_name is null or char_length(class_name) <= 40),
-  score        int  not null check (score between 0 and 100),
+  score        int  check (score between 0 and 100),   -- null = תרגול חופשי (בלי ציון)
   stars        jsonb check (stars is null or octet_length(stars::text) <= 200),
   tries        int  check (tries is null or tries between 0 and 10000),
   seconds      int  check (seconds is null or seconds between 0 and 86400),
@@ -45,12 +46,19 @@ create index if not exists gm_attempts_name_idx  on public.gm_attempts (sugya_id
 -- טיוטה אפשרית (answer ריק), אבל סוגיה פעילה חייבת קוד משימה ופתרון עם cuts/types/levels ו-types לא ריק.
 -- (שלמות מלאה, כלומר סוג לכל יחידה, נבדקת בצד הלקוח; כאן מגן מינימלי נגד הפעלה של טיוטה ריקה.)
 alter table public.gm_sugyot alter column active set default false;
+-- תרגול חופשי: ציון יכול להיות null (לטבלאות שנוצרו לפני השינוי)
+alter table public.gm_attempts alter column score drop not null;
 alter table public.gm_sugyot drop constraint if exists gm_sugyot_active_complete;
 alter table public.gm_sugyot add constraint gm_sugyot_active_complete check (
   not active or (
     task_code is not null
-    and answer ? 'cuts' and answer ? 'types' and answer ? 'levels'
-    and jsonb_typeof(answer->'types') = 'object' and answer->'types' <> '{}'::jsonb
+    and (
+      coalesce((answer->'opts'->>'practice') = 'true', false)      -- תרגול חופשי: אין צורך בפתרון
+      or (
+        answer ? 'cuts' and answer ? 'types' and answer ? 'levels'
+        and jsonb_typeof(answer->'types') = 'object' and answer->'types' <> '{}'::jsonb
+      )
+    )
   )
 );
 
@@ -122,6 +130,7 @@ create or replace function public.gm_submit_attempt(
 $$
 declare
   v_id   uuid;
+  v_prac boolean;
   v_name text := btrim(coalesce(p_name, ''));
   v_cls  text := nullif(btrim(coalesce(p_class, '')), '');
   v_new  uuid;
@@ -129,14 +138,18 @@ begin
   if p_code is null or p_code !~ '^[0-9]{6}$' then raise exception 'gm_bad_input'; end if;
   if char_length(v_name) < 1 or char_length(v_name) > 80 then raise exception 'gm_bad_input'; end if;
   if v_cls is not null and char_length(v_cls) > 40 then raise exception 'gm_bad_input'; end if;
-  if p_score is null or p_score < 0 or p_score > 100 then raise exception 'gm_bad_input'; end if;
   if p_tries is null or p_tries < 0 or p_tries > 10000 then raise exception 'gm_bad_input'; end if;
   if p_seconds is null or p_seconds < 0 or p_seconds > 86400 then raise exception 'gm_bad_input'; end if;
   if p_stars is not null and (jsonb_typeof(p_stars) <> 'object' or octet_length(p_stars::text) > 200) then raise exception 'gm_bad_input'; end if;
   if p_work  is not null and (jsonb_typeof(p_work)  <> 'object' or octet_length(p_work::text)  > 51200) then raise exception 'gm_bad_input'; end if;
 
-  select s.id into v_id from public.gm_sugyot s where s.task_code = p_code and s.active;
+  select s.id, coalesce((s.answer->'opts'->>'practice') = 'true', false) into v_id, v_prac
+    from public.gm_sugyot s where s.task_code = p_code and s.active;
   if v_id is null then raise exception 'gm_not_found'; end if;
+  -- ציון: בטווח 0-100; null מותר רק בסוגיית תרגול חופשי
+  if p_score is null then
+    if not v_prac then raise exception 'gm_bad_input'; end if;
+  elsif p_score < 0 or p_score > 100 then raise exception 'gm_bad_input'; end if;
 
   -- לא יותר מ-30 הגשות לאותו שם+סוגיה ביום
   if (select count(*) from public.gm_attempts a
