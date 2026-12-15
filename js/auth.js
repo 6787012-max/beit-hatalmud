@@ -178,6 +178,8 @@
       if (h && (window.MODULES || []).some(m => m.id === h)) want = h;
       window.__wantPage = '';           // חד-פעמי: לא לחזור לשם בכל רענון פרופיל
     } catch (_) {}
+    // מי שההרשאה היחידה שלו היא דפי הגמרא: נכנס ישר אליהם, בלי מסך הבית
+    if (want === 'home' && A.currentUser && A.currentUser.role !== 'מנהל' && A.perms && A.perms.length === 1 && A.perms[0] === 'wkv') want = 'wkv';
     if (window.showPage) window.showPage(want);
     // אחרי שהמסך נטען — בודקים אם הוא עדיין בסיסמת ברירת המחדל
     setTimeout(checkPasswordPolicy, 900);
@@ -302,11 +304,12 @@
     if (gmLink) gmLink.hidden = !isAdmin;
     // כפתור "דפי עבודה לגמרא" (וקשרתם וכתבתם) באותו מקום ובאותו כלל: למנהל בלבד
     const wkLink = document.getElementById('wkvLink');
-    if (wkLink) wkLink.hidden = !isAdmin;
+    if (wkLink) wkLink.hidden = !(isAdmin || (A.perms && A.perms.includes('wkv')));
     (window.MODULES || []).forEach(m => {
       let allowed;
       if (isAdmin) allowed = true;
       else if (m.adminOnly) allowed = false;
+      else if (m.permOnly) allowed = !!(A.perms && A.perms.includes(m.id));   // רק הרשאה פרטנית פותחת
       else if (A.perms) allowed = A.perms.includes(m.id);   // הרשאות גרנולריות שהמנהל הגדיר
       else allowed = true;                                   // ברירת מחדל — כל המסכים הלא-ניהוליים
       const tile = document.querySelector('.tile[data-id="' + m.id + '"]');
@@ -390,7 +393,7 @@
       if (u.role !== 'מלמד') return true;
       return !row || row.created_by == null || String(row.created_by) === String(u.id);
     },
-    hasPermission: function (m) { const u = A.currentUser; if (!u) return false; return u.role === 'מנהל' || !m.adminOnly; },
+    hasPermission: function (m) { const u = A.currentUser; if (!u) return false; return u.role === 'מנהל' || (m.permOnly ? !!(A.perms && A.perms.includes(m.id)) : !m.adminOnly); },
     canAccess: function (id) {
       const u = A.currentUser; if (!u) return false;
       if (u.role === 'מנהל') return true;
@@ -398,6 +401,7 @@
       if (id === 'meds') return Array.isArray(u.perms) && u.perms.includes('meds');
       const m = (window.MODULES || []).find(x => x.id === id);
       if (m && m.adminOnly) return false;
+      if (m && m.permOnly) return !!(A.perms && A.perms.includes(id));
       if (A.perms) return A.perms.includes(id);
       return true;
     },
