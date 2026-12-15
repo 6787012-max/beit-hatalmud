@@ -61,6 +61,8 @@
     { id: 'taitzer',       label: 'כרטיסי טייצר',      icon: 'bi-credit-card-fill', group: G3, color: '#0891b2', adminOnly: true },
     { id: 'exporter',      label: 'יצוא והדפסה',      icon: 'bi-printer',         group: G3, color: '#475569' },
     { id: 'lobby',         label: 'מסך הלובי',        icon: 'bi-tv',              group: G3, color: '#b45309', adminOnly: true },
+    // דפי עבודה לסוגיות גמרא ("וקשרתם וכתבתם"): פתוח לתלמיד וסגור עם תשובות. מנהל בלבד בשלב הזה. (wkv/wkv.js)
+    { id: 'wkv',           label: 'דפי עבודה לגמרא',  icon: 'bi-journal-text',    group: G3, color: '#6b4f2a', adminOnly: true },
     { id: 'settings',      label: 'הגדרות והרשאות',   icon: 'bi-gear',            group: G3, color: '#7f8c8d', adminOnly: true },
   ];
   window.MODULES = MODULES;

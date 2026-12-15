@@ -300,6 +300,9 @@
     // כפתור "מפת הסוגיה" בכותרת: למנהל בלבד (בקשת יוסף 14/12/2026)
     const gmLink = document.getElementById('gemaraLink');
     if (gmLink) gmLink.hidden = !isAdmin;
+    // כפתור "דפי עבודה לגמרא" (וקשרתם וכתבתם) באותו מקום ובאותו כלל: למנהל בלבד
+    const wkLink = document.getElementById('wkvLink');
+    if (wkLink) wkLink.hidden = !isAdmin;
     (window.MODULES || []).forEach(m => {
       let allowed;
       if (isAdmin) allowed = true;
