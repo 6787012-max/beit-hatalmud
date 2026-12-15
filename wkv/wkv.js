@@ -333,7 +333,7 @@
     return text.split(/(?<=[?.:]["'״׳)»]*)\s+/).map(clean).filter(Boolean);
   }
   function openInsertDialog() {
-    const bg = document.createElement('div'); bg.className = 'wk-modal-bg';
+    const bg = document.createElement('div'); bg.className = 'wk-modal-bg wkv-root';
     const stagesOpts = S.stages.map((st, i) => `<option value="${i}"${i === S.stages.length - 1 ? ' selected' : ''}>${heNum(i + 1)}] ${esc(st.title)}</option>`).join('');
     bg.innerHTML = `<div class="wk-modal">
       <h3>הכנס גמרא</h3>
@@ -699,7 +699,7 @@
   }
   function pickDialog(B) {
     return new Promise(res => {
-      const d = document.createElement('div'); d.className = 'wk-modal-bg';
+      const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
       const titles = B.h1.map(i => clean(pText(B.els[i])));
       d.innerHTML = `<div class="wk-modal"><h3>איזו סוגיה לטעון?</h3><p style="margin:0 0 12px;color:#5f6f7e;font-size:.9rem">נמצאו ${titles.length} סוגיות בקובץ</p>
         ${titles.map((t, i) => `<button data-i="${i}" style="display:block;width:100%;text-align:right;margin:4px 0;padding:9px 12px;border:1px solid #e4e9ef;background:#f8fafc;border-radius:10px;font:600 .95rem var(--ui);cursor:pointer">${esc(t)}</button>`).join('')}
