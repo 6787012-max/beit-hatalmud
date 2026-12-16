@@ -48,7 +48,7 @@
   function newSugyaData() {
     return {
       book: 'וקשרתם וכתבתם', chapter: "פרק א'", number: '', title: 'כותרת הסוגיה', range: '',
-      mishna: ['כאן כותבים את המשנה.'],
+      mishna: [],
       stages: [{ title: 'כותרת השלב', lines: [{ t: '', k: '' }], sums: [] }]
     };
   }
@@ -71,10 +71,16 @@
   function localPut(arr) { localStorage.setItem(LOCAL_KEY, JSON.stringify(arr)); }
   const isLocal = () => !window.db || window.db.DEMO;
 
+  // המשתמש המחובר (הבעלים של הדפים). מנהל רואה בענן גם דפים של אחרים, אבל הרשימה מציגה רק את שלו.
+  async function ownerId() {
+    try { const s = await window.sb.auth.getSession(); return s && s.data && s.data.session ? s.data.session.user.id : null; } catch (e) { return null; }
+  }
   const Store = {
     async list() {
       if (isLocal()) return { ok: true, data: localAll().map(r => ({ id: r.id, title: r.title, updated_at: r.updated_at })).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || '')) };
-      const r = await window.db.list('wkv_sheets', { select: 'id,title,updated_at', order: 'updated_at', asc: false });
+      const uid = await ownerId();
+      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+      const r = await window.db.list('wkv_sheets', { select: 'id,title,updated_at', eq: { owner: uid }, order: 'updated_at', asc: false });
       return r;
     },
     async get(id) {
@@ -93,7 +99,10 @@
     async update(id, title, data) {
       const now = new Date().toISOString();
       if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = now; localPut(arr); } return { ok: true }; }
-      return window.db.update('wkv_sheets', id, { title, data, updated_at: now });
+      const r = await window.db.update('wkv_sheets', id, { title, data, updated_at: now });
+      // בלי שגיאה אבל בלי שורה שעודכנה = לא נשמר (למשל הרשאה שנלקחה, או דף של מישהו אחר)
+      if (r.ok && (!r.data || r.data.length === 0)) return { ok: false, error: 'לא עודכנה אף שורה' };
+      return r;
     },
     async remove(id) {
       if (isLocal()) { localPut(localAll().filter(x => x.id !== id)); return { ok: true }; }
@@ -110,32 +119,101 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(doSave, AUTOSAVE_MS);
   }
+  const NOSAVE_MSG = 'לא נשמר באתר, השינויים שמורים במחשב הזה. נסו שוב בעוד רגע';
+  const BACKUP_KEY = 'wkv-backup-v1';
+  // גיבוי במחשב של השינוי שלא נשמר לאתר. בלי זה ההודעה "השינויים שמורים במחשב הזה" לא הייתה נכונה.
+  function keepBackup(title, data) {
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify({ title, data, at: Date.now() })); } catch (e) { }
+  }
   async function doSave() {
     if (!S) return;
     if (saving) { pendingSave = true; return; }
     saving = true; setStatus('שומר...');
     const seq = changeSeq;
+    // לוכדים את הסוגיה, את המזהה ואת העותק של המידע לפני ה-await: שמירה שמתחילה לא כותבת לסוגיה אחרת שנפתחה בינתיים
+    const cur = CUR, snap = JSON.parse(JSON.stringify(S));
     try {
-      const title = recordTitle(S);
+      const title = recordTitle(snap);
       let r;
-      if (!CUR.id) {
-        r = await Store.create(title, S);
-        if (r.ok) CUR.id = r.id;
+      if (!cur.id) {
+        r = await Store.create(title, snap);
+        if (r.ok) cur.id = r.id;
       } else {
-        r = await Store.update(CUR.id, title, S);
+        r = await Store.update(cur.id, title, snap);
       }
-      const navChanged = !CUR.id || CUR.title !== title || !NAVLIST.some(x => x.id === CUR.id);
-      CUR.title = title;
+      const navChanged = !cur.id || cur.title !== title || !NAVLIST.some(x => x.id === cur.id);
+      cur.title = title;
       if (r.ok) {
+        try { const b = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); if (b && b.title === title) localStorage.removeItem(BACKUP_KEY); } catch (e) { }
         if (navChanged && view === 'editor') fillNav();
-        if (seq === changeSeq) dirty = false;
+        if (CUR === cur && seq === changeSeq) dirty = false;
         setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : 'נשמר ') + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
-      } else setStatus('השמירה נכשלה');
-      if (!r.ok) console.warn('[wkv] save', r.error);
-    } catch (e) { setStatus('השמירה נכשלה'); console.warn('[wkv] save', e); }
+      } else {
+        keepBackup(title, snap);
+        setStatus(NOSAVE_MSG);
+        console.warn('[wkv] save', r.error);
+      }
+    } catch (e) { keepBackup(recordTitle(snap), snap); setStatus(NOSAVE_MSG); console.warn('[wkv] save', e); }
     saving = false;
     if (pendingSave) { pendingSave = false; scheduleSave(); }
   }
+
+  /* ---------- ביטול וחזרה (עד 50 צעדים) ---------- */
+  // פעולת מבנה (הוספה, מחיקה, הזזה, אות, הכנסת גמרא) נשמרת לפני ביצועה. שינוי טקסט נשמר אחרי שנייה בלי הקלדה.
+  const UNDO_MAX = 50;
+  let UNDO = [], REDO = [];
+  let TXT_BASE = null, txtTimer = null;
+  let lastStructural = false;   // האם הפעולה האחרונה מבנית: אז הביטול שלנו, לא של הדפדפן (שהתאפס עם הרינדור)
+  function pushUndo(json) { UNDO.push(json); if (UNDO.length > UNDO_MAX) UNDO.shift(); }
+  function endTextBurst() {
+    clearTimeout(txtTimer); txtTimer = null;
+    if (TXT_BASE !== null && S && JSON.stringify(S) !== TXT_BASE) { pushUndo(TXT_BASE); REDO = []; }
+    TXT_BASE = null;
+  }
+  function beforeStructural() {
+    endTextBurst();
+    if (S) {
+      const j = JSON.stringify(S);
+      if (UNDO[UNDO.length - 1] !== j) pushUndo(j);   // לא רושמים צעד ריק (למשל הזזה של שלב שכבר למעלה)
+      REDO = [];
+    }
+    lastStructural = true;
+  }
+  // נקרא לפני ששינוי טקסט נכנס ל-S: לוכדים את המצב לפני ההקלדה
+  function noteTextChange() {
+    if (TXT_BASE === null && S) TXT_BASE = JSON.stringify(S);
+    lastStructural = false;
+    clearTimeout(txtTimer); txtTimer = setTimeout(endTextBurst, 1000);
+  }
+  function applySnapshot(json) {
+    S = normalize(JSON.parse(json));
+    render(); fillNavStages(); scheduleSave();
+    lastStructural = true;
+  }
+  function undo() {
+    if (MODE === 'open' || !S) { toast('עוברים ללשונית "סגור" כדי לבטל.'); return; }
+    endTextBurst();
+    if (!UNDO.length) { toast('אין עוד פעולות לבטל.', 2200); return; }
+    REDO.push(JSON.stringify(S));
+    applySnapshot(UNDO.pop());
+  }
+  function redo() {
+    if (MODE === 'open' || !S) { toast('עוברים ללשונית "סגור" כדי לחזור.'); return; }
+    endTextBurst();
+    if (!REDO.length) { toast('אין מה להחזיר.', 2200); return; }
+    pushUndo(JSON.stringify(S));
+    applySnapshot(REDO.pop());
+  }
+  document.addEventListener('keydown', e => {
+    if (view !== 'editor' || !ROOT || MODE === 'open' || !(e.ctrlKey || e.metaKey)) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('.wk-modal, input, textarea, select')) return;   // בחלונות ובשדות הטופס: הדפדפן
+    const k = (e.key || '').toLowerCase();
+    const inText = !!(t && t.closest && t.closest('#wkSheet [contenteditable="true"]'));
+    if (inText && !lastStructural) return;   // הקלדה רגילה: מבטלים את ההקלדה בדפדפן
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+  });
 
   /* ---------- ניקוי HTML של סיכום: רק <div> ו-<b> ---------- */
   function sanitizeSum(html) {
@@ -230,7 +308,9 @@
     const showCtl = editable && !open;
     let h = `<div class="sheet-mark">פתוח – לתלמיד</div>`;
     h += '<table class="ptable"><thead><tr><td>' + headHtml('phead') + '</td></tr></thead><tfoot><tr><td>' + footHtml('pfoot') + '</td></tr></tfoot><tbody><tr><td>';
-    h += `<div class="mishna"><div class="mh">מתני׳</div><div class="mt" data-f="mishna"${ce}>${S.mishna.map(l => '<div>' + esc(l) + '</div>').join('')}</div></div>`;
+    // בלי משנה: בעורך מקום מקווקו לכתיבה (בדפי ההדפסה והוורד התיבה לא מופיעה בכלל)
+    if (S.mishna.length) h += `<div class="mishna"><div class="mh">מתני׳</div><div class="mt" data-f="mishna"${ce}>${S.mishna.map(l => '<div>' + esc(l) + '</div>').join('')}</div></div>`;
+    else if (editable) h += `<div class="mishna mishna-empty"><div class="mh">מתני׳</div><div class="mt" data-f="mishna" contenteditable="true" data-ph="לחצו כאן להוספת משנה (לא חובה)"></div></div>`;
     h += `<h1 class="topic">נושא <span data-f="number"${ce}>${esc(S.number)}</span>' – <span data-f="title"${ce}>${esc(S.title)}</span></h1>`;
     h += `<div class="range" data-f="range"${ce}>${esc(S.range)}</div>`;
     h += '<div class="cols">';
@@ -276,6 +356,7 @@
   }
   function onInput(e) {
     const el = e.target.closest('[data-f]'); if (!el) return;
+    noteTextChange();
     const f = el.dataset.f, c = ctxOf(el);
     if (f === 'number') S.number = clean(el.textContent);
     else if (f === 'title') S.title = clean(el.textContent);
@@ -296,11 +377,11 @@
     if (el) {
       const c = ctxOf(el);
       if (e.key === 'Enter') {
-        e.preventDefault();
+        e.preventDefault(); beforeStructural();
         S.stages[c.si].lines.splice(c.li + 1, 0, { t: '', k: '' });
         render(); focusLine(c.si, c.li + 1); scheduleSave();
       } else if (e.key === 'Backspace' && el.textContent === '' && S.stages[c.si].lines.length > 1) {
-        e.preventDefault();
+        e.preventDefault(); beforeStructural();
         S.stages[c.si].lines.splice(c.li, 1);
         render(); focusLine(c.si, Math.max(0, c.li - 1)); scheduleSave();
       }
@@ -319,6 +400,7 @@
     const b = e.target.closest('[data-act]'); if (!b || MODE === 'open') return;
     const act = b.dataset.act; const c = ctxOf(b);
     const st = S.stages[c.si];
+    if (act !== 'delstage') beforeStructural();   // מחיקת שלב נרשמת רק אחרי אישור
     if (act === 'sq') {
       const ln = st.lines[c.li];
       if (ln.g) { delete ln.g; b.classList.remove('sug'); scheduleSave(); return; }   // לחיצה ראשונה מאשרת את ההצעה
@@ -330,7 +412,7 @@
     else if (act === 'addsum') st.sums.push(newSum(st));
     else if (act === 'delsum') st.sums.splice(c.xi, 1);
     else if (act === 'addstage') S.stages.splice(c.si + 1, 0, newStage());
-    else if (act === 'delstage') { if (S.stages.length > 1 && confirm('למחוק את כל השלב?')) S.stages.splice(c.si, 1); else return; }
+    else if (act === 'delstage') { if (S.stages.length > 1 && confirm('למחוק את כל השלב?')) { beforeStructural(); S.stages.splice(c.si, 1); } else return; }
     else if (act === 'up' && c.si > 0) { [S.stages[c.si - 1], S.stages[c.si]] = [S.stages[c.si], S.stages[c.si - 1]]; }
     else if (act === 'down' && c.si < S.stages.length - 1) { [S.stages[c.si + 1], S.stages[c.si]] = [S.stages[c.si], S.stages[c.si + 1]]; }
     render(); scheduleSave();
@@ -344,6 +426,7 @@
     return '';
   }
   function suggestLetters() {
+    beforeStructural();
     let n = 0;
     S.stages.forEach(st => st.lines.forEach(ln => {
       if (ln.k) return;
@@ -381,7 +464,7 @@
       <label>מאיפה (מילים מתחילת הקטע)</label><input id="wkFrom" placeholder="למשל: השור">
       <label>עד איפה (מילים מסוף הקטע)</label><input id="wkTo" placeholder="למשל: כהרי הבור">
       <label>שלב שאליו מוסיפים את השורות</label><select id="wkStage">${stagesOpts}</select>
-      <label>חיפוש בטקסט</label><input id="wkSearch" placeholder="מילה לחיפוש, תוצאות מוצגות בתצוגה המקדימה">
+      <label>סימון מילה בתוך הקטע שנבחר</label><input id="wkSearch" placeholder="מילה שתסומן בתצוגה המקדימה (לא מחפש בפרק)">
       <div class="wk-prev" id="wkPrev">בחרו פרק כדי לראות את הטקסט.</div>
       <div class="wk-actions"><button class="wk-ok" id="wkOk">הוסף לשלב</button><button id="wkCancel">ביטול</button></div>
     </div>`;
@@ -423,6 +506,8 @@
       if (a >= 0 && to) { b = findIdx(all, to, a); }
       else if (a >= 0) b = Math.min(all.length - 1, a + 9);
       if (a < 0) { segs = []; bg.querySelector('#wkPrev').innerHTML = '<p>לא נמצא "' + esc(from) + '" בפרק.</p>'; return; }
+      // "עד איפה" שלא נמצא: לא מכניסים קטע אחד בשקט, אלא מודיעים
+      if (to && b < 0) { segs = []; bg.querySelector('#wkPrev').innerHTML = '<p>לא נמצא "' + esc(to) + '" אחרי "' + esc(from) + '" בפרק.</p>'; return; }
       if (b < 0) b = a;
       segs = all.slice(a, b + 1);
       const prev = segs.map(s => '<p>' + (q && s.text.indexOf(q) !== -1 ? esc(s.text).split(esc(q)).join('<mark>' + esc(q) + '</mark>') : esc(s.text)) + '</p>');
@@ -432,6 +517,7 @@
 
     bg.querySelector('#wkOk').onclick = () => {
       if (!segs.length) { toast('אין טקסט לטווח שנבחר.'); return; }
+      beforeStructural();
       const st = S.stages[+bg.querySelector('#wkStage').value] || S.stages[S.stages.length - 1];
       // שלב ריק (שורה ריקה אחת) מתמלא; אחרת השורות מצטרפות לסוף השלב
       if (st.lines.length === 1 && !st.lines[0].t && !st.lines[0].k) st.lines.length = 0;
@@ -462,8 +548,8 @@
   }
   function fileBase() { return `${S.book} - נושא ${S.number || 'ללא מספר'}`; }
   function saveJson() {
-    download(fileBase() + ' - קובץ עבודה.json', new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }));
-    toast('נשמר קובץ עבודה. אפשר לפתוח אותו שוב בכפתור "פתח קובץ עבודה".');
+    download(fileBase() + ' - גיבוי.json', new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }));
+    toast('נשמר גיבוי למחשב. אפשר לפתוח אותו שוב בכפתור "פתיחת גיבוי".');
   }
   function loadJsonFile(file, cb) {
     const r = new FileReader();
@@ -594,14 +680,17 @@
   }
   function sqRun(k) { return R(k ? ' ' + k + ' ' : '    ', { b: true, sz: 24, bdr: true }); }
   const SECT_COMMON = (cols, type) =>
-    `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ''}<w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>` +
+    // סדר לפי הסכמה של OOXML: הפניות לכותרות קודם, אחר כך type, ואז pgSz (סדר שגוי גורם לוורד להתלונן על תוכן לא קריא)
+    `<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>${type ? `<w:type w:val="${type}"/>` : ''}` +
     `<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1250" w:right="700" w:bottom="1750" w:left="700" w:header="450" w:footer="350" w:gutter="0"/>` +
     `${cols}<w:bidi/><w:rtlGutter/></w:sectPr>`;
   function buildDocument(open) {
     const parts = [];
     const mb = { bdr: 'single', bdrSz: 8, bdrSp: 3, ind: [500, 500] };
-    parts.push(P(R('מתני׳', { u: true, sz: 24 }), Object.assign({ jc: 'center', keepNext: true }, mb)));
-    S.mishna.forEach(l => parts.push(P(R(l, { sz: 24 }), Object.assign({ keepLines: true }, mb))));
+    if (S.mishna.length) {   // בלי משנה: התיבה לא מופיעה בוורד
+      parts.push(P(R('מתני׳', { u: true, sz: 24 }), Object.assign({ jc: 'center', keepNext: true }, mb)));
+      S.mishna.forEach(l => parts.push(P(R(l, { sz: 24 }), Object.assign({ keepLines: true }, mb))));
+    }
     parts.push(P(R(`נושא ${S.number}' – ${S.title}`, { font: HEAD_FONT, sz: 32 }), { jc: 'center', before: 280, after: 40, keepNext: true, outline: 0 }));
     parts.push(P(R(S.range, { sz: 22 }), { jc: 'center', after: 120, sect: SECT_COMMON('<w:cols w:space="708"/>', null) }));
     S.stages.forEach((st, si) => {
@@ -623,10 +712,10 @@
   }
   function buildHeader() {
     const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
-    const none = '<w:top w:val="nil"/><w:left w:val="nil"/><w:right w:val="nil"/>';
-    const cell = (w, inner, bottom) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/><w:tcBorders>${none}<w:bottom w:val="${bottom ? 'single' : 'nil'}" w:sz="6" w:space="0" w:color="000000"/></w:tcBorders><w:vAlign w:val="bottom"/></w:tcPr>${inner}</w:tc>`;
+    // tcBorders לפי הסכמה: top, left, bottom, right
+    const cell = (w, inner, bottom) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/><w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="${bottom ? 'single' : 'nil'}" w:sz="6" w:space="0" w:color="000000"/><w:right w:val="nil"/></w:tcBorders><w:vAlign w:val="bottom"/></w:tcPr>${inner}</w:tc>`;
     const c = P(R(S.chapter, { b: true, sz: 18 }), { jc: 'center' }) + P(R(`נושא ${S.number}' – ${S.title}`, { sz: 16 }), { jc: 'center' });
-    const tbl = `<w:tbl><w:tblPr><w:tblW w:w="10500" w:type="dxa"/><w:bidiVisual/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="5700"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>` +
+    const tbl = `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="10500" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="5700"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>` +
       cell(2400, P(R('וקשרתם', { font: HEAD_FONT, sz: 40 }), { jc: 'start' }), true) + cell(5700, c, true) +
       cell(2400, P(R('וכתבתם', { font: HEAD_FONT, sz: 40 }), { jc: 'end' }), true) + '</w:tr></w:tbl>';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${ns}>${tbl}${P('', { line: 120 })}</w:hdr>`;
@@ -746,19 +835,29 @@
   function extractSugya(B, idx) {
     const { els, h1, h, isP, isT } = B;
     const start = h1[idx], end = idx + 1 < h1.length ? h1[idx + 1] : els.length;
+    // טבלת מתני׳: השורה הראשונה בה היא "מתני׳", ומתחתיה המשנה
+    const mishnaOf = e => { const ps = wel(e, 'p').map(p => clean(pText(p))); return ps.length && ps[0].startsWith('מתני') ? ps.slice(1).filter(Boolean) : null; };
     let mishna = [];
     for (let i = start - 1; i > Math.max(start - 8, 0); i--) {
-      if (isT(els[i])) {
-        const texts = wel(els[i], 'p').map(p => clean(pText(p)));
-        if (texts.length && texts[0].startsWith('מתני')) { mishna = texts.slice(1).filter(Boolean); break; }
-      }
+      if (isT(els[i])) { const m = mishnaOf(els[i]); if (m) { mishna = m; break; } }
     }
     const full = clean(pText(els[start]));
     const m = /^נושא\s+([^\s]+?)['׳]?\s*[–-]\s*(.*)$/.exec(full);
     const number = m ? m[1] : '', title = m ? m[2] : full;
-    let j = start + 1; while (j < end && !clean(pText(els[j]))) j++;
-    let range = '';
+    // מתני׳ יכולה להופיע גם אחרי הכותרת (בקובץ "עם תשובות" של הרב): לפני שורת הטווח או אחריה, ולפני השלבים.
+    // מדלגים על שורות ריקות ועל טבלת מתני׳, ועוצרים בשורת טווח או בתוכן.
+    let j = start + 1, range = '';
+    const skipBlank = () => {
+      while (j < end) {
+        const e = els[j];
+        if (isT(e)) { const m = mishnaOf(e); if (!m) break; if (!mishna.length) mishna = m; j++; continue; }
+        if (!clean(pText(e))) { j++; continue; }   // שורה ריקה, או סימון ריק בין הפסקאות (למשל bookmarkEnd)
+        break;
+      }
+    };
+    skipBlank();
     if (j < end && isP(els[j]) && !h[2].has(pStyleId(els[j]))) { range = clean(pText(els[j])); j++; }
+    skipBlank();
     const stages = []; let cur = null;
     // סוגיה שהכותרת שלה בלי סגנון: גם כותרות השלבים ("א] ...") והשורות שבה הן לפעמים פסקאות רגילות בלי מספור
     const loose = !h[1].has(pStyleId(els[start]) || '');
@@ -801,6 +900,10 @@
   function setMode(m) { MODE = m; render(); }
 
   function showEditor(data, rec) {
+    // הטיימר של הסוגיה הקודמת מתבטל: הוא לא ימשיך לכתוב את התוכן החדש לרשומה הלא נכונה
+    clearTimeout(saveTimer); saveTimer = null;
+    clearTimeout(txtTimer); txtTimer = null; TXT_BASE = null;
+    UNDO = []; REDO = []; lastStructural = false;
     S = normalize(data); CUR = rec; MODE = 'closed'; view = 'editor'; ACT = { si: -1, li: -1 };
     ROOT.innerHTML = editorShell();
     render();
@@ -870,7 +973,9 @@
     savej: '<path d="M5 3h12l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>',
     openj: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
     list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-    bold: '<path d="M7 4h6a3.5 3.5 0 010 7H7zM7 11h7a3.5 3.5 0 010 7H7z"/>'
+    bold: '<path d="M7 4h6a3.5 3.5 0 010 7H7zM7 11h7a3.5 3.5 0 010 7H7z"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
+    redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/>'
   };
   const ic = n => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
   const rb = (id, icon, label, title, extra) => `<button class="rb${extra && extra.cls ? ' ' + extra.cls : ''}" id="${id}" title="${esc(title)}"${extra && extra.attr ? ' ' + extra.attr : ''}><span class="ri">${icon}</span><span class="rl">${label}</span></button>`;
@@ -880,6 +985,7 @@
   const curSi = () => (ACT.si >= 0 && ACT.si < S.stages.length) ? ACT.si : S.stages.length - 1;
   function ribbonAdd(act) {
     if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return; }
+    beforeStructural();
     const si = curSi(), st = S.stages[si];
     if (act === 'addline') { st.lines.push({ t: '', k: '' }); render(); focusLine(si, st.lines.length - 1); scheduleSave(); return; }
     if (act === 'addsum') st.sums.push(newSum(st));
@@ -892,6 +998,7 @@
     if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return; }
     const st = S.stages[ACT.si], ln = st && st.lines[ACT.li];
     if (!ln) { toast('לחצו בתוך שורת גמרא, ואז בחרו אות.'); return; }
+    beforeStructural();
     ln.k = k; delete ln.g;
     const sq = ROOT.querySelector(`.stage[data-si="${ACT.si}"] .line[data-li="${ACT.li}"] .sq`);
     if (sq) { sq.textContent = k; sq.classList.remove('sug'); }
@@ -921,12 +1028,13 @@
       <div class="wk-top">
         <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-doc" id="wkDocName"></span><span class="wk-status" id="wkStatus"></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
         <div class="wk-ribbon" role="toolbar">
+          <div class="rg">${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}</div>
           <div class="rg">${rb('wkBold', ic('bold'), 'מודגש', 'מדגיש את הטקסט המסומן בתיבת סיכום. מודגש = קבוע, נשאר גם בדף הפתוח (קיצור: Ctrl+B)', { attr: 'data-edit' })}</div>
           <div class="rg">${letters}</div>
           <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה בסוף השלב שבו אתם עומדים (קיצור: Enter בסוף שורה)', { attr: 'data-edit' })}${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"' })}</div>
           <div class="rg">${rb('wkBoth', ic('word'), 'הורדת וורד', 'מפיק שני קבצי וורד: פתוח וסגור', { cls: 'rb-big' })}${rb('wkPrintClosed', ic('pdf'), 'PDF סגור', 'הדפסה או שמירה כ-PDF של הדף עם התשובות')}${rb('wkPrintOpen', ic('pdf'), 'PDF פתוח', 'הדפסה או שמירה כ-PDF של הדף לתלמיד')}</div>
-          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'שמירת קובץ', 'שומר את הסוגיה לקובץ עבודה במחשב')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת קובץ', 'פותח קובץ עבודה שנשמר בעבר', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
+          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
         </div>
       </div>
       <div class="wk-intro" id="wkIntro" style="${introOk ? 'display:none' : ''}">
@@ -955,7 +1063,7 @@
   function fontNote() {
     const n = $('#wkFontNote'); if (!n) return;
     const have = fontInstalled('David') || fontInstalled('Guttman Yad') || fontInstalled('Guttman Mantova');
-    if (!have) { n.style.display = ''; n.textContent = 'גופני הרב (David, Guttman) לא מותקנים במחשב הזה. הדף מוצג בגופן חלופי; בוורד הגופנים נשארים David / Guttman, כך שהקובץ יתקבל נכון במחשב שבו הם מותקנים.'; }
+    if (!have) { n.style.display = ''; n.textContent = 'הדף מוצג בגופן אחר. הקובץ לוורד יתקבל נכון במחשב שבו מותקנים הגופנים.'; }
   }
 
   function bindEditor() {
@@ -968,6 +1076,8 @@
     // לחיצה על כפתור בסרגל לא לוקחת את הסמן מהטקסט
     ROOT.querySelectorAll('.wk-ribbon button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
     $('#wkBold').onclick = doBold;
+    $('#wkUndo').onclick = undo;
+    $('#wkRedo').onclick = redo;
     $('#wkAddLine').onclick = () => ribbonAdd('addline');
     $('#wkAddStage').onclick = () => ribbonAdd('addstage');
     $('#wkAddSum').onclick = () => ribbonAdd('addsum');
@@ -981,20 +1091,72 @@
     $('#wkInsert').onclick = openInsertDialog;
     $('#wkSuggest').onclick = suggestLetters;
     $('#wkSaveJson').onclick = saveJson;
-    $('#wkLoadJson').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadJsonFile(f, d => { showEditor(d, { id: null, title: '' }); CUR = { id: null, title: '' }; scheduleSave(); toast('נפתח קובץ העבודה כסוגיה חדשה בחשבון שלך.'); }); };
-    $('#wkImport').onchange = async e => {
-      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-      try {
-        toast('קורא את קובץ הוורד...', 8000);
-        const B = await parseWordBook(await f.arrayBuffer());
-        const i = B.h1.length === 1 ? 0 : await pickDialog(B);
-        if (i < 0) return;
-        const d = extractSugya(B, i);
-        showEditor(d, { id: null, title: '' }); scheduleSave();
-        toast(`נטענה סוגיה ${d.number}: ${d.stages.length} שלבים. ההצעות לריבועים מסומנות במסגרת מקווקות.`, 5000);
-      } catch (err) { alert('לא הצלחתי לטעון את הקובץ: ' + err.message); }
-    };
-    $('#wkBack').onclick = () => { clearTimeout(saveTimer); if (S && dirty) doSave(); showList(); };
+    $('#wkLoadJson').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openJsonFile(f); };
+    $('#wkImport').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importWord(f); };
+    $('#wkBack').onclick = async () => { if (!(await flush())) return; showList(); };
+  }
+
+  /* ---------- פתיחה, ייבוא ומניעת כפילות ---------- */
+  function canonJson(v) {
+    if (Array.isArray(v)) return '[' + v.map(canonJson).join(',') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonJson(v[k])).join(',') + '}';
+    return JSON.stringify(v);
+  }
+  const copyOf = v => JSON.parse(JSON.stringify(v));
+  // דף שמור עם אותו שם ואותו תוכן. מחזיר את המזהה שלו, או null
+  async function findSame(d) {
+    const title = recordTitle(d);
+    const r = await Store.list();
+    if (!r.ok) return null;
+    const want = canonJson(copyOf(normalize(copyOf(d))));
+    for (const x of r.data.filter(y => y.title === title)) {
+      const g = await Store.get(x.id);
+      if (g.ok && canonJson(copyOf(normalize(copyOf(g.data)))) === want) return x.id;
+    }
+    return null;
+  }
+  function askTwo(msg, okTxt, altTxt) {
+    return new Promise(res => {
+      const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
+      d.innerHTML = `<div class="wk-modal"><h3>${esc(msg)}</h3><div class="wk-actions" style="margin-top:14px"><button class="wk-ok" data-v="1">${esc(okTxt)}</button><button data-v="0">${esc(altTxt)}</button></div></div>`;
+      d.onclick = e => { const b = e.target.closest('[data-v]'); if (b) { d.remove(); res(b.dataset.v === '1'); } };
+      document.body.appendChild(d);
+    });
+  }
+  // פתיחה או ייבוא: אם כבר יש דף זהה, שואלים אם לפתוח אותו או ליצור עותק (כדי לא ליצור כפילות בשקט)
+  async function resolveOpen(d) {
+    const id = await findSame(d);
+    if (!id) return { copy: true };
+    const useExisting = await askTwo('יש כבר סוגיה בשם הזה. לפתוח אותה או ליצור עותק?', 'לפתוח אותה', 'ליצור עותק');
+    return useExisting ? { id } : { copy: true };
+  }
+  async function openRecord(id) {
+    const g = await Store.get(id);
+    if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+    showEditor(g.data, { id, title: recordTitle(g.data) });
+  }
+  async function openJsonFile(f) {
+    if (!(await flush())) return;
+    loadJsonFile(f, async d => {
+      const res = await resolveOpen(d);
+      if (res.id) { await openRecord(res.id); return; }
+      showEditor(d, { id: null, title: '' }); scheduleSave();
+      toast('נפתח הגיבוי כסוגיה חדשה בחשבון שלך.');
+    });
+  }
+  async function importWord(f) {
+    try {
+      if (!(await flush())) return;
+      toast('קורא את קובץ הוורד...', 8000);
+      const B = await parseWordBook(await f.arrayBuffer());
+      const i = B.h1.length === 1 ? 0 : await pickDialog(B);
+      if (i < 0) return;
+      const d = extractSugya(B, i);
+      const res = await resolveOpen(d);
+      if (res.id) { await openRecord(res.id); return; }
+      showEditor(d, { id: null, title: '' }); scheduleSave();
+      toast(`נטענה סוגיה ${d.number}: ${d.stages.length} שלבים. ההצעות לריבועים מסומנות במסגרת מקווקות.`, 5000);
+    } catch (err) { alert('לא הצלחתי לטעון את הקובץ: ' + err.message); }
   }
 
   /* ---------- רשימת הדפים השמורים ---------- */
@@ -1004,7 +1166,7 @@
       <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
         <h2 style="margin:0;flex:1;font-size:1.25rem">רשימת הדפים שלי</h2>
         <button class="wk-big" id="wkNew">סוגיה חדשה</button>
-        <label class="wk-btn">פתח קובץ עבודה<input id="wkLoadList" type="file" accept=".json" hidden></label>
+        <label class="wk-btn">פתיחת גיבוי<input id="wkLoadList" type="file" accept=".json" hidden></label>
         <label class="wk-btn">ייבוא מוורד<input id="wkImportList" type="file" accept=".docx" hidden></label>
       </div>
       <div class="wk-card" id="wkCards"><div class="wk-empty">טוען...</div></div>
@@ -1012,7 +1174,7 @@
     $('#wkNew').onclick = () => {
       showEditor(newSugyaData(), { id: null, title: '' });
     };
-    $('#wkLoadList').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadJsonFile(f, d => { showEditor(d, { id: null, title: '' }); scheduleSave(); }); };
+    $('#wkLoadList').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openJsonFile(f); };
     $('#wkImportList').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importFromList(f); };
     const r = await Store.list();
     const box = $('#wkCards');
@@ -1051,8 +1213,10 @@
       const i = B.h1.length === 1 ? 0 : await pickDialog(B);
       if (i < 0) return;
       const d = extractSugya(B, i);
+      const res = await resolveOpen(d);
+      if (res.id) { await openRecord(res.id); return; }
       const c = await Store.create(recordTitle(d), d);
-      if (!c.ok) { showEditor(d, { id: null, title: '' }); scheduleSave(); toast('הסוגיה נטענה, אבל השמירה בענן נכשלה (' + c.error + '). אפשר להמשיך לעבוד; ננסה לשמור שוב בשינוי הבא.', 7000); return; }
+      if (!c.ok) { showEditor(d, { id: null, title: '' }); scheduleSave(); toast('הסוגיה נטענה, אבל לא נשמרה באתר. אפשר להמשיך לעבוד, ננסה לשמור שוב בשינוי הבא.', 7000); return; }
       const g = await Store.get(c.id);
       showEditor(g.ok ? g.data : d, { id: c.id, title: recordTitle(d) });
     } catch (err) { alert('לא הצלחתי לטעון את הקובץ: ' + err.message); }
