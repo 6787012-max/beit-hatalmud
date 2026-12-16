@@ -77,7 +77,9 @@
 .wkv-root .stage{break-inside:auto;margin-bottom:3mm;position:relative}
 .wkv-root h2.sh{border:1.3px solid #000;font:400 13pt var(--wk-body);text-align:center;margin:0 0 2mm;padding:.4mm 2mm;break-after:avoid;position:relative}
 .wkv-root h2.sh .lbl{margin-inline-end:.3em}
-.wkv-root .bline{display:inline-block;border-bottom:1px solid #000;height:.95em;vertical-align:baseline;width:56%}
+.wkv-root h2.sh.sh-open{display:flex;align-items:stretch;text-align:start}
+.wkv-root .bline{flex:1;min-width:2em;margin-inline-start:.3em;background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(1.28em - 2px),#000 calc(1.28em - 2px),#000 calc(1.28em - 1px),transparent calc(1.28em - 1px),transparent 1.28em)}
+.wkv-root h2.sh-probe{visibility:hidden;height:auto;margin:0}
 .wkv-root .line{display:flex;align-items:flex-start;gap:.35em;margin-bottom:1.6mm;break-inside:avoid;position:relative}
 .wkv-root .sq{flex:none;width:1.25em;height:1.25em;margin-top:.12em;border:1.3px solid #000;text-align:center;font:700 11pt/1.15em var(--wk-body);cursor:pointer;user-select:none;background:#fff}
 .wkv-root .sq.sug{border:1.3px dashed #a4161a;color:#a4161a}
@@ -89,7 +91,11 @@
 .wkv-root .sumbox b{font-weight:700}
 .wkv-root.mode-closed .sumtext{background:#fff2b3}
 .wkv-root.mode-closed .sumtext b{background:#fff;font-weight:700}
-.wkv-root.mode-open .sumbox{line-height:2.3}
+/* פתוח: אותו גודל תיבה כמו בסגור. התשובה היא קווי כתיבה לכל הרוחב, בגובה שנמדד מהסגור (fitOpenSums) */
+.wkv-root .sumbox .op{display:block;min-height:1.5em}
+.wkv-root .sumbox .op:not(.op-fixed){background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(1.5em - 2px),#000 calc(1.5em - 2px),#000 calc(1.5em - 1px),transparent calc(1.5em - 1px),transparent 1.5em)}
+.wkv-root .sumbox .op .ob{background:#fff;padding-bottom:3px}
+.wkv-root .sumbox .sum-probe{visibility:hidden;height:0;overflow:visible;pointer-events:none}
 .wkv-root .bw{display:inline-block;border-bottom:1px solid #000;height:.85em;vertical-align:baseline}
 .wkv-root .ctl{position:absolute;top:-9px;left:-2px;display:none;gap:3px;z-index:3}
 .wkv-root .stage:hover .ctl{display:flex}
