@@ -23,6 +23,8 @@
   let saving = false, pendingSave = false;
   let dirty = false;        // יש שינוי שעוד לא נשמר
   let changeSeq = 0;        // מונה שינויים, כדי לדעת אם שמירה שהסתיימה כבר ישנה
+  let ACT = { si: -1, li: -1 };   // המקום שבו נמצא הסמן: שלב ושורה (לכפתורי הסרגל העליון)
+  let NAVLIST = [];         // רשימת הסוגיות השמורות לחלונית הצד
   window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
   const $ = (s, r) => (r || ROOT || document).querySelector(s);
@@ -50,6 +52,8 @@
       stages: [{ title: 'כותרת השלב', lines: [{ t: '', k: '' }], sums: [] }]
     };
   }
+  function newStage() { return { title: 'כותרת השלב', lines: [{ t: '', k: '' }], sums: [] }; }
+  function newSum(st) { return { name: st.sums.length ? 'סיכום קצר' : 'סיכום', html: '<div><b>כותרת קבועה - </b>תשובה</div>' }; }
   function normalize(d) {
     d.book = d.book || 'וקשרתם וכתבתם';
     d.mishna = d.mishna || []; d.stages = d.stages || [];
@@ -120,8 +124,10 @@
       } else {
         r = await Store.update(CUR.id, title, S);
       }
+      const navChanged = !CUR.id || CUR.title !== title || !NAVLIST.some(x => x.id === CUR.id);
       CUR.title = title;
       if (r.ok) {
+        if (navChanged && view === 'editor') fillNav();
         if (seq === changeSeq) dirty = false;
         setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : 'נשמר ') + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
       } else setStatus('השמירה נכשלה');
@@ -240,6 +246,9 @@
     wrap.classList.toggle('mode-closed', !open);
     host.innerHTML = sheetHtml(open, !open);
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
+    ROOT.querySelectorAll('[data-edit]').forEach(b => b.classList.toggle('dis', open));
+    fillNavStages();
+    const dn = $('#wkDocName'); if (dn && S) dn.textContent = recordTitle(S);
   }
 
   /* ---------- עריכה ---------- */
@@ -300,9 +309,9 @@
     }
     if (act === 'delline') { if (st.lines.length > 1) st.lines.splice(c.li, 1); else st.lines[0] = { t: '', k: '' }; }
     else if (act === 'addline') { st.lines.push({ t: '', k: '' }); render(); focusLine(c.si, st.lines.length - 1); scheduleSave(); return; }
-    else if (act === 'addsum') st.sums.push({ name: st.sums.length ? 'סיכום קצר' : 'סיכום', html: '<div><b>כותרת קבועה - </b>תשובה</div>' });
+    else if (act === 'addsum') st.sums.push(newSum(st));
     else if (act === 'delsum') st.sums.splice(c.xi, 1);
-    else if (act === 'addstage') S.stages.splice(c.si + 1, 0, { title: 'כותרת השלב', lines: [{ t: '', k: '' }], sums: [] });
+    else if (act === 'addstage') S.stages.splice(c.si + 1, 0, newStage());
     else if (act === 'delstage') { if (S.stages.length > 1 && confirm('למחוק את כל השלב?')) S.stages.splice(c.si, 1); else return; }
     else if (act === 'up' && c.si > 0) { [S.stages[c.si - 1], S.stages[c.si]] = [S.stages[c.si], S.stages[c.si - 1]]; }
     else if (act === 'down' && c.si < S.stages.length - 1) { [S.stages[c.si + 1], S.stages[c.si]] = [S.stages[c.si], S.stages[c.si + 1]]; }
@@ -750,32 +759,154 @@
   function setMode(m) { MODE = m; render(); }
 
   function showEditor(data, rec) {
-    S = normalize(data); CUR = rec; MODE = 'closed'; view = 'editor';
+    S = normalize(data); CUR = rec; MODE = 'closed'; view = 'editor'; ACT = { si: -1, li: -1 };
     ROOT.innerHTML = editorShell();
     render();
     fontNote();
     setStatus(CUR.id ? 'נטען' : 'טרם נשמר');
     bindEditor();
+    fillNav();
   }
 
+  /* ---------- חלונית הניווט (רשימת הסוגיות בצד, כמו בוורד) ---------- */
+  async function fillNav() {
+    const box = $('#wkNavList'); if (!box) return;
+    const r = await Store.list();
+    if (!ROOT || !ROOT.contains(box) || view !== 'editor') return;
+    NAVLIST = r.ok ? r.data : [];
+    let h = NAVLIST.map(x => `<button class="nv-item${CUR && CUR.id === x.id ? ' on' : ''}" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc(x.title)}</button>`).join('');
+    if (CUR && !CUR.id) h = `<button class="nv-item on" disabled>${esc(recordTitle(S))} (טרם נשמרה)</button>` + h;
+    box.innerHTML = h || '<div class="nv-empty">אין עדיין סוגיות שמורות.</div>';
+    box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openFromNav(b.dataset.id));
+  }
+  function fillNavStages() {
+    const box = $('#wkNavStages'); if (!box || !S) return;
+    box.innerHTML = S.stages.map((st, i) => `<button class="nv-item nv-stage" data-si="${i}"><span class="nv-n">${heNum(i + 1)}]</span> ${esc(st.title)}</button>`).join('');
+    box.querySelectorAll('[data-si]').forEach(b => b.onclick = () => {
+      const el = ROOT.querySelector(`.stage[data-si="${b.dataset.si}"]`);
+      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  }
+  // שומר מה שמחכה לשמירה לפני מעבר לסוגיה אחרת. מחזיר false אם המשתמש בחר להישאר.
+  async function flush() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S || !dirty) return true;
+    while (saving) await new Promise(r => setTimeout(r, 80));
+    await doSave();
+    while (saving) await new Promise(r => setTimeout(r, 80));
+    clearTimeout(saveTimer); saveTimer = null; pendingSave = false;
+    if (dirty) return confirm('השמירה לא הצליחה. לעבור בכל זאת ולוותר על השינוי האחרון?');
+    return true;
+  }
+  async function openFromNav(id) {
+    if (CUR && CUR.id === id) return;
+    if (!(await flush())) return;
+    const g = await Store.get(id);
+    if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+    dirty = false;
+    const row = NAVLIST.find(x => x.id === id);
+    showEditor(g.data, { id, title: row ? row.title : '' });
+  }
+  async function newFromNav() {
+    if (!(await flush())) return;
+    dirty = false;
+    showEditor(newSugyaData(), { id: null, title: '' });
+  }
+
+  /* ---------- כפתורי הסרגל העליון (בסגנון וורד) ---------- */
+  const ICONS = {
+    addline: '<path d="M3 6h18M3 11h9M3 16h9"/><path d="M18 12v8M14 16h8"/>',
+    addstage: '<rect x="3" y="4" width="18" height="6" rx="1"/><path d="M3 15h10M3 19h10M18 14v6M15 17h6"/>',
+    addsum: '<rect x="3" y="4" width="18" height="12" rx="1" stroke-dasharray="3 2"/><path d="M7 9h10M7 12h6M17 18v4M15 20h4"/>',
+    insert: '<path d="M4 5c3-1 6-1 8 1 2-2 5-2 8-1v13c-3-1-6-1-8 1-2-2-5-2-8-1z"/><path d="M12 6v13"/>',
+    suggest: '<path d="M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
+    closed: '<path d="M5 3h10l4 4v14H5z"/><path d="M8 13l3 3 5-6"/>',
+    open: '<path d="M5 3h10l4 4v14H5z"/><path d="M8 10h8M8 14h8M8 18h8" stroke-dasharray="1 0"/>',
+    word: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6.5 8.5l2 7 2.5-6 2.5 6 2-7"/>',
+    pdf: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><text x="12" y="17" font-size="6" text-anchor="middle" stroke="none" fill="currentColor" font-family="Arial" font-weight="700">PDF</text>',
+    imp: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/>',
+    savej: '<path d="M5 3h12l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>',
+    openj: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+    bold: '<path d="M7 4h6a3.5 3.5 0 010 7H7zM7 11h7a3.5 3.5 0 010 7H7z"/>'
+  };
+  const ic = n => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+  const rb = (id, icon, label, title, extra) => `<button class="rb${extra && extra.cls ? ' ' + extra.cls : ''}" id="${id}" title="${esc(title)}"${extra && extra.attr ? ' ' + extra.attr : ''}><span class="ri">${icon}</span><span class="rl">${label}</span></button>`;
+  const rbFile = (id, icon, label, title, accept) => `<label class="rb" title="${esc(title)}"><span class="ri">${icon}</span><span class="rl">${label}</span><input id="${id}" type="file" accept="${accept}" hidden></label>`;
+  const LETTER_NAMES = { 'ד': 'דחיה', 'ק': 'קושיא', 'ש': 'שאלה', 'ר': 'ראיה', 'ת': 'תירוץ', 'ם': 'ימרא' };
+
+  const curSi = () => (ACT.si >= 0 && ACT.si < S.stages.length) ? ACT.si : S.stages.length - 1;
+  function ribbonAdd(act) {
+    if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return; }
+    const si = curSi(), st = S.stages[si];
+    if (act === 'addline') { st.lines.push({ t: '', k: '' }); render(); focusLine(si, st.lines.length - 1); scheduleSave(); return; }
+    if (act === 'addsum') st.sums.push(newSum(st));
+    else if (act === 'addstage') { S.stages.splice(si + 1, 0, newStage()); ACT.si = si + 1; }
+    render(); scheduleSave();
+    const el = ROOT.querySelector(`.stage[data-si="${act === 'addstage' ? si + 1 : si}"]`);
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  function setLetter(k) {
+    if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return; }
+    const st = S.stages[ACT.si], ln = st && st.lines[ACT.li];
+    if (!ln) { toast('לחצו בתוך שורת גמרא, ואז בחרו אות.'); return; }
+    ln.k = k; delete ln.g;
+    const sq = ROOT.querySelector(`.stage[data-si="${ACT.si}"] .line[data-li="${ACT.li}"] .sq`);
+    if (sq) { sq.textContent = k; sq.classList.remove('sug'); }
+    scheduleSave();
+  }
+  function doBold() {
+    if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return; }
+    const sel = getSelection(), n = sel && sel.anchorNode, el = n && (n.nodeType === 1 ? n : n.parentElement);
+    if (!el || !el.closest('.sumtext')) { toast('סמנו טקסט בתוך תיבת סיכום כדי להדגיש אותו. מודגש = קבוע, רגיל = תשובה.', 4200); return; }
+    document.execCommand('bold');
+  }
+  // מעקב אחרי מיקום הסמן: לאיזה שלב ולאיזו שורה פועלים כפתורי הסרגל. נרשם פעם אחת.
+  document.addEventListener('selectionchange', () => {
+    if (view !== 'editor' || !ROOT) return;
+    const s = getSelection(), n = s && s.anchorNode, el = n && (n.nodeType === 1 ? n : n.parentElement);
+    const sheet = $('#wkSheet'); if (!el || !sheet || !sheet.contains(el)) return;
+    const st = el.closest('.stage');
+    if (st) { ACT.si = +st.dataset.si; const ln = el.closest('.line'); ACT.li = ln ? +ln.dataset.li : -1; }
+    const bb = $('#wkBold');
+    if (bb) { let on = false; try { on = !!el.closest('.sumtext') && document.queryCommandState('bold'); } catch (e) { } bb.classList.toggle('on', on); }
+  });
+
   function editorShell() {
-    return `<div class="wkv-root mode-closed" id="wkRoot">
-      <header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם — דפי עבודה</h1><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
-      <div class="wk-bar">
-        <span class="wk-grp"><span class="wk-seg"><button data-mode="closed" class="on" title="הדף עם התשובות. כאן עורכים.">סגור · עם תשובות</button><button data-mode="open" title="הדף לתלמיד: כותרות ריקות, קווים במקום תשובות">פתוח · לתלמיד</button></span></span>
-        <span class="wk-grp"><button class="wk-big" id="wkBoth" title="מפיק שני קבצי וורד: פתוח וסגור">הפק פתוח + סגור לוורד</button>
-        <button class="wk-pdf" id="wkPrintOpen">PDF פתוח</button><button class="wk-pdf" id="wkPrintClosed">PDF סגור</button></span>
-        <span class="wk-grp"><button id="wkInsert" title="מוסיף שורות מספריית הגמרא שבאתר">הכנס גמרא</button><button id="wkSuggest" title="מציע אותיות בריבועים לפי הניסוח. הרב מאשר.">הצע אותיות</button></span>
-        <span class="wk-grp"><label class="wk-btn" title="טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)">ייבוא מוורד<input id="wkImport" type="file" accept=".docx" hidden></label>
-        <button id="wkSaveJson">שמור קובץ עבודה</button><label class="wk-btn">פתח קובץ עבודה<input id="wkLoadJson" type="file" accept=".json" hidden></label></span>
-        <span class="wk-sp"></span>
-        <span class="wk-status" id="wkStatus"></span>
-        <button id="wkBack">חזרה לרשימה</button>
+    const letters = ['ד', 'ק', 'ש', 'ר', 'ת', 'ם'].map(k => `<button class="rb rb-k" data-edit data-k="${k}" title="מחליף את האות של השורה שבה עומד הסמן: ${LETTER_NAMES[k]}"><span class="ri"><b>${k}</b></span><span class="rl">${LETTER_NAMES[k]}</span></button>`).join('');
+    const introOk = (() => { try { return localStorage.getItem('wkv-intro-ok') === '1'; } catch (e) { return false; } })();
+    return `<div class="wkv-root mode-closed wk-ed" id="wkRoot">
+      <div class="wk-top">
+        <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-doc" id="wkDocName"></span><span class="wk-status" id="wkStatus"></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
+        <div class="wk-ribbon" role="toolbar">
+          <div class="rg">${rb('wkBold', ic('bold'), 'מודגש', 'מדגיש את הטקסט המסומן בתיבת סיכום. מודגש = קבוע, נשאר גם בדף הפתוח (קיצור: Ctrl+B)', { attr: 'data-edit' })}</div>
+          <div class="rg">${letters}</div>
+          <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה בסוף השלב שבו אתם עומדים (קיצור: Enter בסוף שורה)', { attr: 'data-edit' })}${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
+          <div class="rg">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"' })}</div>
+          <div class="rg">${rb('wkBoth', ic('word'), 'הורדת וורד', 'מפיק שני קבצי וורד: פתוח וסגור', { cls: 'rb-big' })}${rb('wkPrintClosed', ic('pdf'), 'PDF סגור', 'הדפסה או שמירה כ-PDF של הדף עם התשובות')}${rb('wkPrintOpen', ic('pdf'), 'PDF פתוח', 'הדפסה או שמירה כ-PDF של הדף לתלמיד')}</div>
+          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'שמירת קובץ', 'שומר את הסוגיה לקובץ עבודה במחשב')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת קובץ', 'פותח קובץ עבודה שנשמר בעבר', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
+        </div>
       </div>
-      <div class="wk-hint">עורכים בלשונית <b>סגור</b>. <b>בסיכום:</b> טקסט <b>מודגש</b> (Ctrl+B) = קבוע, נשאר גם בפתוח. טקסט <b>רגיל (צבוע בצהוב)</b> = תשובה, בפתוח הוא הופך לקו. <b>ריבוע:</b> לחיצה עליו מחליפה אות. ריבוע במסגרת מקווקות = הצעה שעוד לא אושרה. <b>Enter</b> בשורת גמרא פותח שורה חדשה. השמירה אוטומטית.</div>
+      <div class="wk-intro" id="wkIntro" style="${introOk ? 'display:none' : ''}">
+        <div class="wk-intro-l"><b>איך עובדים כאן?</b>
+          <div>1. <b>לפתוח נושא:</b> לוחצים על שם הנושא ברשימה שבצד ימין.</div>
+          <div>2. <b>לכתוב:</b> לוחצים על הטקסט בדף וכותבים. לוחצים על הריבוע הקטן כדי להחליף אות. הכול נשמר לבד.</div>
+          <div>3. <b>להוריד וורד:</b> לוחצים על "הורדת וורד" למעלה. יורדים שני קבצים: סגור ופתוח.</div>
+          <details><summary>עוד הסברים</summary><div class="wk-more">עורכים בלשונית <b>סגור</b>. <b>בסיכום:</b> טקסט <b>מודגש</b> = קבוע, נשאר גם בפתוח. טקסט <b>רגיל (צבוע בצהוב)</b> = תשובה, בפתוח הוא הופך לקו. ריבוע במסגרת מקווקות = הצעה שעוד לא אושרה. <b>Enter</b> בשורת גמרא פותח שורה חדשה.</div></details>
+        </div>
+        <button class="wk-ok2" id="wkIntroOk">הבנתי</button>
+      </div>
       <div class="wk-note" id="wkFontNote" style="display:none"></div>
-      <div class="wk-bar" style="top:auto;box-shadow:none;border-bottom:1px solid #e4e9ef"><div class="wk-legend">${LEGEND.map(([a, b]) => `<span class="chip"><b>${a}</b> ${b}</span>`).join('')}</div></div>
-      <div class="wk-wrap"><div id="wkSheet" class="sheet"></div></div>
+      <div class="wk-body">
+        <aside class="wk-nav" aria-label="חלונית ניווט">
+          <div class="nv-h">הסוגיות שלי</div>
+          <button class="nv-new" id="wkNavNew" title="פותח דף חדש וריק">+ סוגיה חדשה</button>
+          <div class="nv-list" id="wkNavList"><div class="nv-empty">טוען...</div></div>
+          <div class="nv-h">השלבים בסוגיה</div>
+          <div class="nv-list" id="wkNavStages"></div>
+        </aside>
+        <div class="wk-wrap"><div id="wkSheet" class="sheet"></div></div>
+      </div>
     </div>`;
   }
 
@@ -792,6 +923,16 @@
     sheet.addEventListener('paste', onPaste);
     sheet.addEventListener('click', onClick);
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+    // לחיצה על כפתור בסרגל לא לוקחת את הסמן מהטקסט
+    ROOT.querySelectorAll('.wk-ribbon button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
+    $('#wkBold').onclick = doBold;
+    $('#wkAddLine').onclick = () => ribbonAdd('addline');
+    $('#wkAddStage').onclick = () => ribbonAdd('addstage');
+    $('#wkAddSum').onclick = () => ribbonAdd('addsum');
+    ROOT.querySelectorAll('[data-k]').forEach(b => b.onclick = () => setLetter(b.dataset.k));
+    $('#wkNavNew').onclick = newFromNav;
+    $('#wkIntroOk').onclick = () => { try { localStorage.setItem('wkv-intro-ok', '1'); } catch (e) { } $('#wkIntro').style.display = 'none'; };
+    $('#wkHelp').onclick = () => { const i = $('#wkIntro'); i.style.display = i.style.display === 'none' ? '' : 'none'; };
     $('#wkBoth').onclick = exportBoth;
     $('#wkPrintOpen').onclick = () => printMode('open');
     $('#wkPrintClosed').onclick = () => printMode('closed');
@@ -887,7 +1028,17 @@
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'wkv/wkv.css';
       document.head.appendChild(l);
     }
-    showList();
+    showList().then(autoOpenFirst);
+  }
+  // הנושא הראשון (האחרון שנערך) נפתח אוטומטית, כדי שהרב לא יצטרך לחפש
+  async function autoOpenFirst() {
+    try {
+      if (view !== 'list' || !ROOT) return;
+      const r = await Store.list();
+      if (!r.ok || !r.data.length || view !== 'list') return;
+      const g = await Store.get(r.data[0].id);
+      if (g.ok && view === 'list') showEditor(g.data, { id: r.data[0].id, title: r.data[0].title });
+    } catch (e) { console.warn('[wkv] autoOpen', e); }
   }
 
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
