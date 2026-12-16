@@ -174,55 +174,48 @@
     cv.font = '40px "' + name + '", monospace'; return cv.measureText(sample).width !== base;
   }
   const PUNCT = /^(\s*[-–—:]?\s*)([\s\S]*?)(\s*[.,;:!?]*\s*)$/;
-  function blankWords(core) {
-    // כל מילה -> קו ברוחב המילה. אין טקסט בקובץ, כדי שאי אפשר יהיה להעתיק את התשובה מה-PDF.
-    return core.split(/(\s+)/).map(w => {
-      if (/^\s+$/.test(w)) return ' ';
-      if (w === '') return '';
-      return '<span class="bw" style="width:' + Math.max(8, Math.round(measure(w, false) * 1.18 + 4)) + 'px"></span>';
-    }).join('');
-  }
-  /* סיכום פתוח: מודגש נשאר כטקסט. כל פסקה שיש בה תשובה מקבלת קווי כתיבה לכל רוחב התיבה.
-     מספר הקווים (גובה הפסקה) נקבע אחרי הרינדור לפי הגובה של אותה פסקה ב"סגור" (fitOpenSums), כך שהתיבה לא משתנה. */
-  function openSummaryHtml(html) {
-    const tpl = document.createElement('template'); tpl.innerHTML = html;
-    const out = [];
-    for (const p of tpl.content.children) {
-      let s = '', ans = false;
-      for (const n of p.childNodes) {
-        if (n.nodeType === 1 && n.tagName === 'B') s += '<b class="ob">' + esc(n.textContent) + '</b>';
-        else if (n.textContent.trim()) ans = true;
-      }
-      out.push('<div class="op' + (ans ? '' : ' op-fixed') + '">' + s + '</div>');
-    }
-    return out.join('');
-  }
-  // מודד כל פסקת סיכום ב"סגור" (עותק נסתר באותה תיבה, ולכן באותו רוחב) וקובע לה גובה זהה בפתוח
-  function fitOpenSums(root) {
-    root.querySelectorAll('.stage').forEach(stg => {
-      const h = stg.querySelector('h2.sh'), si = +stg.dataset.si;
-      if (!h || !S.stages[si]) return;
-      const pr = document.createElement('h2'); pr.className = 'sh sh-probe';
-      pr.innerHTML = '<span class="lbl">' + heNum(si + 1) + ']</span><span>' + esc(S.stages[si].title) + '</span>';
-      stg.insertBefore(pr, h);
-      const hh = pr.getBoundingClientRect().height; pr.remove();
-      h.style.minHeight = hh + 'px';
+  /* פתוח: הדף נבנה בדיוק כמו ב"סגור" (כולל טקסט התשובה), מודדים כל קטע שורה של כל תשובה (Range.getClientRects)
+     ומחליפים אותו ב-span ריק ברוחב שנמדד עם קו תחתון. אחרי ההחלפה טקסט התשובה כבר לא קיים בדף.
+     הפיסוק שלפני ואחרי התשובה (מקף, פסיק, נקודה) נשאר כטקסט במקומו, כמו ב"סגור". */
+  function blankTextNode(node, whole) {
+    const t = node.nodeValue;
+    let pre = '', core = t, post = '';
+    if (!whole) { const m = PUNCT.exec(t); pre = m[1]; core = m[2]; post = m[3]; }
+    else { const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(t); pre = m[1]; core = m[2]; post = m[3]; }
+    if (!core.trim()) return;
+    const par = node.parentNode;
+    node.nodeValue = pre;
+    const cn = document.createTextNode(core), pn = document.createTextNode(post);
+    par.insertBefore(cn, node.nextSibling); par.insertBefore(pn, cn.nextSibling);
+    const rg = document.createRange(); rg.selectNodeContents(cn);
+    const rects = Array.from(rg.getClientRects()).filter(r => r.width > 0.5).sort((x, y) => x.top - y.top || x.left - y.left);
+    const lines = [];
+    rects.forEach(r => {
+      const L = lines[lines.length - 1];
+      if (L && Math.abs(r.top - L.top) < r.height / 2) { L.left = Math.min(L.left, r.left); L.right = Math.max(L.right, r.right); }
+      else lines.push({ top: r.top, left: r.left, right: r.right });
     });
-    root.querySelectorAll('.sumbox').forEach(box => {
-      const st = box.closest('.stage'), tx = box.querySelector('.sumtext');
-      const sm = st && S.stages[+st.dataset.si] && S.stages[+st.dataset.si].sums[+box.dataset.xi];
-      if (!sm || !tx) return;
-      const probe = document.createElement('div'); probe.className = 'sumtext sum-probe'; probe.innerHTML = sm.html;
-      box.appendChild(probe);
-      const lh = parseFloat(getComputedStyle(tx).lineHeight) || 19;
-      Array.from(probe.children).forEach((pp, i) => {
-        const op = tx.children[i]; if (!op) return;
-        const n = Math.max(1, Math.round(pp.getBoundingClientRect().height / lh));
-        op.style.minHeight = (n * lh) + 'px';
-      });
-      probe.remove();
+    const frag = document.createDocumentFragment();
+    // ה-span הוא inline בגודל גופן 0 עם ריפוד ברוחב שנמדד, ובתוכו רווח קשיח (U+00A0) שמחבר אותו לפיסוק הצמוד,
+    // כמו שהמילה והפיסוק צמודים ב"סגור" (inline-block היה מאפשר שבירת שורה לפני הפיסוק).
+    lines.forEach((L, i) => {
+      if (i) frag.appendChild(document.createElement('br'));
+      const sp = document.createElement('span'); sp.className = 'bw'; sp.textContent = '\u00a0';
+      sp.style.paddingRight = (L.right - L.left).toFixed(2) + 'px';
+      frag.appendChild(sp);
     });
+    par.replaceChild(frag, cn);
   }
+  function blankAnswers(root) {
+    const targets = [];
+    root.querySelectorAll('.sumtext').forEach(tx => {
+      const tw = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT);
+      let n; while ((n = tw.nextNode())) if (!n.parentElement.closest('b')) targets.push([n, false]);
+    });
+    root.querySelectorAll('h2.sh .otitle').forEach(el => { if (el.firstChild && el.firstChild.nodeType === 3) targets.push([el.firstChild, true]); });
+    targets.forEach(([n, w]) => blankTextNode(n, w));
+  }
+  function fitOpenSums(root) { blankAnswers(root); }
 
   /* ---------- בניית הדף ---------- */
   function headHtml(cls) {
@@ -244,8 +237,8 @@
     S.stages.forEach((st, si) => {
       h += `<section class="stage" data-si="${si}">`;
       if (showCtl) h += `<div class="ctl"><button data-act="addline" title="שורה חדשה בסוף השלב">+ שורה</button><button data-act="addsum" title="הוסף תיבת סיכום">+ סיכום</button><button data-act="addstage" title="שלב חדש אחרי זה">+ שלב</button><button data-act="up" title="הזז שלב למעלה">↑</button><button data-act="down" title="הזז שלב למטה">↓</button><button data-act="delstage" title="מחק שלב">✕</button></div>`;
-      h += `<h2 class="sh${open ? ' sh-open' : ''}"><span class="lbl">${heNum(si + 1)}]</span>` +
-        (open ? '<span class="bline"></span>' : `<span data-f="stitle"${ce}>${esc(st.title)}</span>`) + '</h2>';
+      h += `<h2 class="sh"><span class="lbl">${heNum(si + 1)}]</span>` +
+        (open ? `<span class="otitle">${esc(st.title)}</span>` : `<span data-f="stitle"${ce}>${esc(st.title)}</span>`) + '</h2>';
       st.lines.forEach((ln, li) => {
         const k = open ? '' : ln.k;
         const sug = !open && ln.g && ln.k ? ' sug' : '';
@@ -253,7 +246,7 @@
           (showCtl ? '<span class="lctl"><button data-act="delline" title="מחק שורה">✕</button></span>' : '') + '</div>';
       });
       st.sums.forEach((sm, xi) => {
-        h += `<div class="sumbox" data-xi="${xi}"><span class="sn">${esc(sm.name)}:</span><div class="sumtext" data-f="sum"${ce}>${open ? openSummaryHtml(sm.html) : sm.html}</div>` +
+        h += `<div class="sumbox" data-xi="${xi}"><span class="sn">${esc(sm.name)}:</span><div class="sumtext" data-f="sum"${ce}>${sm.html}</div>` +
           (showCtl ? '<span class="lctl" style="left:-26px;top:0"><button data-act="delsum" title="מחק תיבת סיכום">✕</button></span>' : '') + '</div>';
       });
       h += '</section>';
@@ -560,7 +553,7 @@
   function sumRuns(html, open) {
     const tpl = document.createElement('template'); tpl.innerHTML = html;
     const base = { font: SUM_FONT, sz: 19 };
-    const nb = measure(' ', false) || 3;
+    const nb = measure('\u00a0', false) || 3;
     const out = [];
     for (const p of tpl.content.children) {
       let s = '';
@@ -573,7 +566,7 @@
         m[2].split(/(\s+)/).forEach(w => {
           if (!w) return;
           if (/^\s+$/.test(w)) s += R(' ', Object.assign({ u: true }, base));
-          else s += nbspBlank(Math.max(3, Math.round(measure(w, false) * 1.18 / nb)), base);
+          else s += R('\u00a0'.repeat(Math.max(1, Math.round(measure(w, false) / nb))), Object.assign({ u: true }, base));
         });
         if (m[3]) s += R(m[3], base);
       }
@@ -583,55 +576,21 @@
   }
   /* סיכום פתוח בוורד: טבלה של עמודה אחת ברוחב העמודה. כל שורה בטבלה = קו כתיבה לכל רוחב התא (גבול תחתון של השורה).
      מספר השורות לכל פסקה מוערך לפי רוחב הטקסט המלא (גם התשובה) בעמודה, כדי שהגובה יהיה קרוב ל"סגור". */
-  const COL_PX = (5003 - 180) / 15;   // רוחב עמודה פנימי בפיקסלים (טוויפים / 15)
-  function estLines(text, bold) {
-    let lines = 1, w = 0; const sp = measure(' ', false);
-    String(text).split(/\s+/).filter(Boolean).forEach(word => {
-      const ww = measure(word, bold);
-      if (w && w + sp + ww > COL_PX) { lines++; w = ww; } else w += (w ? sp : 0) + ww;
-    });
-    return lines;
-  }
   let _cvB = null;
   function measureBody(text, px) {
     _cvB = _cvB || document.createElement('canvas').getContext('2d');
     _cvB.font = px + 'px David,"David CLM","David Libre",serif';
     return _cvB.measureText(text).width;
   }
-  // כותרת שלב פתוחה: קו עד סוף השורה. אם הכותרת תופסת כמה שורות בסגור, יהיו אותו מספר קווים.
+  // כותרת שלב פתוחה: קו תחתון על רווחים קשיחים באורך הכותרת (נמדד באותו גופן וגודל), באותה פריסה כמו ב"סגור"
   function openHeadRuns(lbl, title) {
-    const px = 13 * 96 / 72, W = (5003 - 120 - 160) / 15, nb = measureBody('\u00a0', px) || 4;
-    let lines = 1, w = measureBody(lbl + ' ', px); const sp = measureBody(' ', px);
-    String(title).split(/\s+/).filter(Boolean).forEach(word => {
-      const ww = measureBody(word, px);
-      if (w + sp + ww > W) { lines++; w = ww; } else w += sp + ww;
+    const px = 13 * 96 / 72, nb = measureBody('\u00a0', px) || 4;
+    let runs = R(lbl + ' ', { sz: 26 });
+    String(title).split(/\s+/).filter(Boolean).forEach((w, i) => {
+      if (i) runs += R(' ', { sz: 26, u: true });
+      runs += R('\u00a0'.repeat(Math.max(1, Math.round(measureBody(w, px) / nb))), { sz: 26, u: true });
     });
-    const first = Math.max(3, Math.floor((W - measureBody(lbl + ' ', px)) * 0.95 / nb));
-    const full = Math.max(3, Math.floor(W * 0.95 / nb));
-    let runs = R(lbl + ' ', { sz: 26 }) + nbspBlank(first, { sz: 26 });
-    for (let i = 1; i < lines; i++) runs += '<w:r><w:br/></w:r>' + nbspBlank(full, { sz: 26 });
     return runs;
-  }
-  function openSumTable(sm) {
-    const tpl = document.createElement('template'); tpl.innerHTML = sm.html;
-    const base = { font: SUM_FONT, sz: 19 };
-    const rows = [];
-    rows.push({ runs: R(sm.name + ':', Object.assign({ b: true }, base)), line: false });
-    for (const p of tpl.content.children) {
-      let boldTxt = '', full = '';
-      for (const n of p.childNodes) { full += n.textContent; if (n.nodeType === 1 && n.tagName === 'B') boldTxt += n.textContent; }
-      const n = Math.max(1, estLines(full, false));
-      rows.push({ runs: boldTxt.trim() ? R(boldTxt, Object.assign({ b: true }, base)) : '', line: true });
-      for (let i = 1; i < n; i++) rows.push({ runs: '', line: true });
-    }
-    const bd = (side, v) => `<w:${side} w:val="${v}" w:sz="${v === 'dashed' ? 8 : 4}" w:space="0" w:color="000000"/>`;
-    const tr = rows.map((r, i) => {
-      const last = i === rows.length - 1;
-      const para = P(r.runs, { jc: 'start', keepNext: !last, line: 276 });
-      return `<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="300" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="pct"/><w:tcBorders>${r.line ? bd('bottom', 'single') : '<w:bottom w:val="nil"/>'}</w:tcBorders><w:vAlign w:val="bottom"/></w:tcPr>${para}</w:tc></w:tr>`;
-    }).join('');
-    return '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:bidiVisual/><w:tblBorders>' + ['top', 'left', 'bottom', 'right'].map(x => bd(x, 'dashed')).join('') +
-      '</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="90" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="5003"/></w:tblGrid>' + tr + '</w:tbl>';
   }
   function sqRun(k) { return R(k ? ' ' + k + ' ' : '    ', { b: true, sz: 24, bdr: true }); }
   const SECT_COMMON = (cols, type) =>
@@ -651,9 +610,8 @@
       parts.push(P(hRuns, { jc: 'center', keepNext: true, bdr: 'single', bdrSz: 12, bdrSp: 2, before: 120, after: 80, ind: [60, 60], outline: 1 }));
       st.lines.forEach(ln => parts.push(P(sqRun(open || ln.g ? '' : ln.k) + R(' ') + R(ln.t, { sz: 24 }), { keepLines: true, after: 60, ind: [400, 0], hang: 400 })));
       st.sums.forEach(sm => {
-        if (open) { parts.push(openSumTable(sm)); parts.push(P('', { after: 120, line: 120 })); return; }
         const paras = sumRuns(sm.html, open);
-        const bx = { bdr: 'dashed', bdrSz: 8, bdrSp: 3, jc: 'start', ind: [90, 90], line: open ? 480 : 276, keepLines: true };
+        const bx = { bdr: 'dashed', bdrSz: 8, bdrSp: 3, jc: 'start', ind: [90, 90], line: 276, keepLines: true };
         parts.push(P(R(sm.name + ':', { font: SUM_FONT, b: true, sz: 19 }), Object.assign({ keepNext: true, before: 40 }, bx)));
         paras.forEach((rs, i) => parts.push(P(rs, Object.assign({ keepNext: i < paras.length - 1 }, bx))));
         parts.push(P('', { after: 120, line: 120 }));
