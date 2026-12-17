@@ -138,7 +138,7 @@
     if (this.role === 'view') this.work = this.sol || GM.pageEmpty();
     else if (this.role === 'author') this.work = GM.pageClean(this.o.work || this.sol || {}, this.n);
     else this.work = GM.pageClean(this.o.work || {}, this.n);
-    this.tool = 'nushe';
+    this.tool = 'nushe'; this.showMaster = false;
     this.hist = []; this.msg = null; this.sel = null; this.checked = false;
     this.tries = 0; this.secs = 0; this.sent = false; this._sending = false;
     if (this.role === 'student') this.loadSaved();
@@ -235,6 +235,8 @@
     var act = t.closest && t.closest('[data-act]');
     if (act && this.root.contains(act)) {
       var a = act.getAttribute('data-act');
+      if (a === 'master') { this.showMaster = true; this.render(); return; }
+      if (a === 'mine') { this.showMaster = false; this.render(); return; }
       if (a === 'undo') this.undo();
       else if (a === 'check') this.doCheck();
       else if (a === 'submit') this.doSubmit();
@@ -242,7 +244,7 @@
       return;
     }
     var w = t.closest && t.closest('.gm-w[data-i]');
-    if (w && this.root.contains(w) && !this.readOnly) { this.applyAt(+w.getAttribute('data-i'), false); return; }
+    if (w && this.root.contains(w) && !this.readOnly && !this.isMaster()) { this.applyAt(+w.getAttribute('data-i'), false); return; }
   };
   P.onKey = function (e) {
     var w = e.target.closest && e.target.closest('.gm-w[data-i]');
@@ -309,11 +311,13 @@
   // ---------- רינדור ----------
   P.render = function () {
     var self = this, role = this.role, edit = !this.readOnly;
-    var showRes = (role === 'student' && this.checked && this.sol) || (role === 'compare' && this.sol);
+    var master = this.isMaster();
+    var showRes = !master && ((role === 'student' && this.checked && this.sol) || (role === 'compare' && this.sol));
     var res = showRes ? GM.pageScore(this.sol, this.work) : null;
     var w = this.work, S = this.sol, out = '';
 
-    if (edit) out += this.toolbarHtml();
+    if (master) out += '<div class="gm-pg-bar gm-pg-master" role="toolbar" aria-label="מפת הרב"><span class="gm-pg-master-t">מפת הרב (לקריאה בלבד)</span> <button type="button" class="gm-btn gm-btn-sm" data-act="mine"><i class="bi bi-arrow-right"></i> חזרה לעבודה שלי</button></div>';
+    else if (edit) out += this.toolbarHtml();
     if (this.msg) out += '<div class="gm-pg-msg gm-msg-' + esc(this.msg.k) + '" role="status">' + esc(this.msg.t) + '</div>';
     if (res) out += GM.pageSummaryHtml(res, { title: role === 'compare' ? 'הציון של התלמיד' : 'הבדיקה', score: res.score });
     if (!this.n) out += '<div class="gm-chart-empty">אין טקסט לסוגיה הזאת.</div>';
@@ -321,6 +325,12 @@
     this.root.innerHTML = out;
     if (this.focusI != null) { this.focusWord(this.focusI); this.focusI = null; }
   };
+
+  // מפת הרב: תלמיד שסיים (בדיקה או שליחה) והרב לא כיבה את "הצג את התשובות"
+  P.canReveal = function () {
+    return this.role === 'student' && !!this.sol && !(this.sol.opts && this.sol.opts.reveal === false) && (this.checked || this.sent);
+  };
+  P.isMaster = function () { return this.showMaster && this.canReveal(); };
 
   P.toolbarHtml = function () {
     var self = this, tools = '';
@@ -332,6 +342,7 @@
     });
     tools += '<button type="button" class="gm-pg-tool' + (this.tool === 'erase' ? ' on' : '') + '" data-tool="erase" aria-pressed="' + (this.tool === 'erase') + '"><i class="bi bi-eraser" aria-hidden="true"></i> מחיקה</button>';
     var acts = '<button type="button" class="gm-btn gm-btn-sm" data-act="undo" ' + (this.hist.length ? '' : 'disabled') + '><i class="bi bi-arrow-counterclockwise"></i> ביטול</button>';
+    if (this.canReveal()) acts += ' <button type="button" class="gm-btn gm-btn-sm" data-act="master"><i class="bi bi-eye"></i> הצג את מפת הרב</button>';
     if (this.role === 'student') {
       if (this.sol && !this.practice) acts += ' <button type="button" class="gm-btn gm-btn-sm" data-act="check"><i class="bi bi-check2-square"></i> בדוק אותי</button>';
       if (this.o.onSubmit && !this.sent) acts += ' <button type="button" class="gm-btn gm-btn-primary gm-btn-sm" data-act="submit"' + (this._sending ? ' disabled' : '') + '><i class="bi bi-send"></i> שלח לרב</button>';
@@ -344,9 +355,9 @@
   };
 
   P.sheetHtml = function (res) {
-    var self = this, w = this.work, S = this.sol, role = this.role;
+    var self = this, master = this.isMaster(), w = master ? this.sol : this.work, S = this.sol, role = this.role;
     var showGhost = !!(res && this.sol && (this.sol.opts ? this.sol.opts.reveal !== false : true));
-    var edit = !this.readOnly && role !== 'compare';
+    var edit = !this.readOnly && role !== 'compare' && !master;
     // מיפויים לפי מיקום
     var nuAt = {}, shAt = {}, mvAt = {}, lineOf = [], letterN = {}, ghostN = {}, ghostS = {}, ghostM = {};
     w.nushaot.forEach(function (x, k) { nuAt[x.start] = { x: x, k: k }; });
@@ -415,7 +426,7 @@
         // מספר שורה (מופיע בכל שורה, כמו בדף)
         lineOf.push(ln);
         pagesHtml += '<div class="gm-ln" data-line="' + ln.n + '"><div class="gm-ln-r">' + rightCell + '</div>' +
-          '<div class="gm-ln-t">' + words + '</div><div class="gm-ln-n" aria-hidden="true">' + ln.n + '</div>' +
+          '<div class="gm-ln-t' + (ln.words.length <= 3 ? ' gm-ln-short' : '') + '">' + words + '</div><div class="gm-ln-n" aria-hidden="true">' + ln.n + '</div>' +
           '<div class="gm-ln-l">' + leftCell + '</div></div>';
       });
     });
