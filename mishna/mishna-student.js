@@ -253,7 +253,8 @@
         textScore: res.stats.textScore, stats: res.stats, display: res.display,
         skips: res.skips, repeats: res.repeats, analysis: an,
         transcript: transcript, durationSec: st.durationSec, targetWpm: st.targetWpm,
-        title: st.task.title
+        title: st.task.title,
+        transcriptWarning: ev.foreign_script ? 'ייתכן שהתמלול לא מדויק, כדאי לנסות שוב.' : ''
       };
       if (JSON.stringify(result).length > 75000) { delete result.analysis.series; }
       st.result = result;

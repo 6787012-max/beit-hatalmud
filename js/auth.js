@@ -302,6 +302,11 @@
     // כפתור "מפת הסוגיה" בכותרת: למנהל בלבד (בקשת יוסף 14/12/2026)
     const gmLink = document.getElementById('gemaraLink');
     if (gmLink) gmLink.hidden = !isAdmin;
+    // כפתורי "משנה בעל פה" ו"בודק מבחנים": באותו כלל בדיוק כמו מפת הסוגיה (מנהל בלבד)
+    const mishnaLink = document.getElementById('mishnaLink');
+    if (mishnaLink) mishnaLink.hidden = !isAdmin;
+    const mivLink = document.getElementById('mivchanimLink');
+    if (mivLink) mivLink.hidden = !isAdmin;
     // כפתור "דפי עבודה לגמרא" (וקשרתם וכתבתם) באותו מקום ובאותו כלל: למנהל בלבד
     const wkLink = document.getElementById('wkvLink');
     if (wkLink) wkLink.hidden = !(isAdmin || (A.perms && A.perms.includes('wkv')));

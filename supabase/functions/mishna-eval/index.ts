@@ -215,5 +215,8 @@ Deno.serve(async (req) => {
     audioStored = r.ok;
   } catch { audioStored = false; }
 
-  return json({ transcript, audioStored });
+  // תמלול שמכיל אותיות שאינן עבריות (למשל ערבית או לטינית) כנראה לא מדויק: מסמנים כדי שהתלמיד והמורה יראו אזהרה
+  const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(transcript);
+
+  return json({ transcript, audioStored, foreign_script });
 });

@@ -13,6 +13,7 @@
   // משוב בעברית מתוך השוואת הטקסט והניתוח
   function feedbackLines(res, an) {
     var s = res.stats, out = [];
+    if (res.transcriptWarning) out.push(res.transcriptWarning);
     if (s.missingWords) out.push('חסרו ' + s.missingWords + ' מילים.');
     res.skips.forEach(function (k) { out.push('דילגת על קטע: "' + k.words + '".'); });
     if (res.repeats && res.repeats.length) out.push('חזרת על: ' + res.repeats.slice(0, 5).map(function (r) { return '"' + r.word + '"'; }).join(', ') + '.');
