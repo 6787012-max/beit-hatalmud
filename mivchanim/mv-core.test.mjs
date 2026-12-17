@@ -189,4 +189,47 @@ test('כל הגשה דורשת שתי קריאות ל-AI', () => {
   assert.equal(MV.DAILY_CAP_ALL_SITE, 200);
 });
 
+test('אימות סלחני: מערך עליון כ-grades', () => {
+  const txt = '[{"q":1,"verdict":"correct","score":2},{"q":2,"verdict":"wrong","score":0}]';
+  const g = MV.parseJsonLoose(txt, (o) => MV.validateGrade(o, Q));
+  assert.equal(g[0].verdict, 'correct');
+  assert.equal(g[1].verdict, 'wrong');
+});
+
+test('אימות סלחני: מערך עליון בתוך גדרות ומלל', () => {
+  const txt = 'הנה התוצאה:\n```json\n[{"q":1,"verdict":"partial","score":1}]\n```';
+  const g = MV.parseJsonLoose(txt, (o) => MV.validateGrade(o, Q));
+  assert.equal(g[0].verdict, 'partial');
+});
+
+test('אימות סלחני: מפתחות חלופיים results/items/evaluations', () => {
+  ['results', 'items', 'evaluations', 'scores'].forEach((k) => {
+    const o = {}; o[k] = [{ q: 1, verdict: 'correct', score: 2 }];
+    assert.equal(MV.validateGrade(o, Q)[0].verdict, 'correct');
+  });
+  ['results', 'items', 'responses'].forEach((k) => {
+    const o = {}; o[k] = [{ q: 1, text: 'א', confidence: 0.8 }];
+    assert.equal(MV.validateRead(o, Q).answers[0].text, 'א');
+  });
+});
+
+test('אימות סלחני: מערך answers עליון, עטיפה ב-data, ומפתח n במקום q', () => {
+  assert.equal(MV.validateRead([{ q: 1, text: 'ב', confidence: 1 }], Q).answers[0].text, 'ב');
+  assert.equal(MV.validateGrade({ data: { grades: [{ q: 1, verdict: 'wrong', score: 0 }] } }, Q)[0].verdict, 'wrong');
+  assert.equal(MV.validateGrade({ rows: [{ n: 1, verdict: 'wrong', score: 0 }] }, Q)[0].verdict, 'wrong');
+});
+
+test('אימות סלחני: עדיין נכשל על תשובה בלי שום מערך פריטים', () => {
+  assert.throws(() => MV.validateGrade({ foo: 'bar' }, Q), /grades/);
+  assert.throws(() => MV.parseJsonLoose('{"x":1}', (o) => MV.validateRead(o, Q)), /answers/);
+});
+
+test('מודלי גיבוי: רשימה, ותמיכה בחשיבה רק מ-2.5', () => {
+  assert.deepEqual(MV.FALLBACK_MODELS, ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite']);
+  assert.equal(MV.supportsThinking('gemini-2.5-flash'), true);
+  assert.equal(MV.supportsThinking('gemini-2.5-flash-lite'), true);
+  assert.equal(MV.supportsThinking('gemini-3.1-flash-lite'), true);
+  assert.equal(MV.supportsThinking('gemini-2.0-flash'), false);
+});
+
 console.log('הכול עבר: ' + passed + ' בדיקות');

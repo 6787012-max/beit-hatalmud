@@ -15,6 +15,9 @@ const SB_URL = Deno.env.get('SUPABASE_URL')!;
 const SB_SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
 const MODEL = 'gemini-2.5-flash';
+// מודלי גיבוי כשהראשי עמוס (503/429). משותף לבודק המבחנים באתר (mv-core.js).
+const MODELS = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
+let usedModel = MODEL;
 const MAX_SECONDS = 130;                 // תקרה לאורך הקלטה (המסך עוצר ב-120 שנ׳)
 const MAX_B64 = 6_000_000;              // תקרה לגוף הבקשה (base64 של WAV 16kHz עד ~2 דקות)
 const DAILY_CAP = 200;                  // אותה מכסה כמו פונקציית ai (מונה משותף)
@@ -136,29 +139,41 @@ async function transcribe(wavB64: string): Promise<string> {
     contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'audio/wav', data: wavB64 } }] }],
     generationConfig: { temperature: 0 },
   };
-  // ניסיון חוזר רק על שגיאות זמניות (עומס, שגיאת שרת, רשת): המתנה 1.5 ואז 4 שניות.
+  // ניסיון חוזר רק על שגיאות זמניות (עומס, שגיאת שרת, רשת): המתנה 1.5 ואז 4 שניות על המודל הראשי.
+  // אם עדיין עמוס, עוברים למודלי גיבוי (המתנה אחת של 1.5 שניות לכל אחד).
   // שגיאות קבועות (למשל 400 או 403) נזרקות מיד.
-  const WAITS = [1500, 4000];
   const TRANSIENT = [429, 500, 502, 503];
   let r: Response | null = null;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) break;
-      if (!TRANSIENT.includes(r.status) || attempt >= WAITS.length) throw new Error('gemini ' + r.status);
-    } catch (e) {
-      // שגיאת רשת (לא תשובה מ-Gemini) נחשבת זמנית. אם זה הניסיון האחרון, מעבירים את השגיאה למעלה
-      const isGeminiStatus = String((e as Error).message || '').startsWith('gemini ');
-      if (isGeminiStatus || attempt >= WAITS.length) throw e;
+  let lastErr: Error = new Error('gemini 503');
+  outer:
+  for (let mi = 0; mi < MODELS.length; mi++) {
+    const WAITS = mi === 0 ? [1500, 4000] : [1500];
+    for (let attempt = 0; ; attempt++) {
+      let transient = false;
+      try {
+        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODELS[mi] + ':generateContent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify(body),
+        });
+        if (r.ok) { usedModel = MODELS[mi]; break outer; }
+        lastErr = new Error('gemini ' + r.status);
+        if (!TRANSIENT.includes(r.status)) throw lastErr;
+        transient = true;
+      } catch (e) {
+        // שגיאת רשת (לא תשובה מ-Gemini) נחשבת זמנית. סטטוס קבוע נזרק מיד
+        const isGeminiStatus = String((e as Error).message || '').startsWith('gemini ');
+        if (isGeminiStatus && !transient) throw e;
+        lastErr = e as Error;
+      }
+      if (attempt >= WAITS.length) break; // מיצינו את המודל הזה: עוברים לגיבוי
+      await new Promise((res) => setTimeout(res, WAITS[attempt]));
     }
-    await new Promise((res) => setTimeout(res, WAITS[attempt]));
   }
+  if (!r || !r.ok) throw lastErr;
   const data = await (r as Response).json();
   const text = (data?.candidates?.[0]?.content?.parts || []).map((p: { text?: string }) => p.text || '').join('');
+  if (usedModel !== MODEL) console.warn('mishna-eval: תומלל במודל גיבוי ' + usedModel);
   return text.replace(/```[a-z]*|```/g, '').trim().slice(0, 20000);
 }
 

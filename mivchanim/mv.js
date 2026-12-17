@@ -53,19 +53,21 @@
 
   // ---------- AI ----------
   // קריאה אחת ל-Gemini דרך הפרוקסי. מחזיר טקסט. חריגה מהמכסה או נחיתה בגבול האסימונים לא מנסים שוב.
-  async function callGemini(parts, opts) {
+  async function callGemini(parts, opts, model) {
     opts = opts || {};
+    model = model || MODEL;
     var body = {
       contents: [{ role: 'user', parts: parts }],
       generationConfig: {
         temperature: 0.2,
         maxOutputTokens: 8192,
-        // gemini-2.5 מוציא חשיבה מתוך maxOutputTokens (CLAUDE.md). לקריאה לא צריך חשיבה.
-        thinkingConfig: { thinkingBudget: opts.thinking || 0 },
         responseMimeType: 'application/json'
       }
     };
-    var res = await window.cv3call(MODEL, body);
+    // gemini-2.5 מוציא חשיבה מתוך maxOutputTokens (CLAUDE.md). לקריאה לא צריך חשיבה.
+    // מודל בלי חשיבה (2.0) דוחה את thinkingConfig, לכן לא שולחים לו.
+    if (MV.supportsThinking(model)) body.generationConfig.thinkingConfig = { thinkingBudget: opts.thinking || 0 };
+    var res = await window.cv3call(model, body);
     var d = await res.json().catch(function () { return null; });
     if (!res.ok || !d) {
       var msg = (d && d.error && d.error.message) || ('שגיאה ' + res.status);
@@ -85,34 +87,58 @@
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-  // קריאה עם אימות מבנה. עומס בשרת (429/500/502/503): המתנה 2, 5, 10 שניות, ואז נכשלים בלי לאבד את התמונות.
+  // קריאה עם אימות מבנה. עומס בשרת (429/500/502/503): המתנה 2, 5, 10 שניות על המודל הראשי,
+  // ואם עדיין עמוס עוברים למודלי הגיבוי (MV.FALLBACK_MODELS), לכל אחד המתנה קצרה אחת.
   // תשובה לא תקינה: ניסיון חוזר אחד. מכסה יומית של הפרוקסי: עוצרים מיד.
+  // opts.meta (אופציונלי) מקבל {model, fallback} של המודל שענה בפועל.
   async function callJson(parts, validate, opts) {
     opts = opts || {};
-    var waits = 0, parseRetry = 0, lastErr = null;
-    for (;;) {
-      try {
-        var text = await callGemini(parts, opts);
-        return MV.parseJsonLoose(text, validate);
-      } catch (e) {
-        lastErr = e;
-        if (e.quota || /נחתכה/.test(String(e.message))) break;
-        if (e.status) {
-          if (MV.isRetryableStatus(e.status) && waits < MV.RETRY_DELAYS_MS.length) {
-            var ms = MV.RETRY_DELAYS_MS[waits++];
-            if (opts.onWait) opts.onWait('השרת עמוס, מנסה שוב (בעוד ' + (ms / 1000) + ' שניות)');
-            await sleep(ms);
-            continue;
+    var models = [MODEL].concat(MV.FALLBACK_MODELS || []);
+    var lastErr = null, sawOverload = false;
+    for (var mi = 0; mi < models.length; mi++) {
+      var model = models[mi];
+      var delays = mi === 0 ? MV.RETRY_DELAYS_MS : [2000];
+      var waits = 0, parseRetry = 0;
+      if (mi > 0 && opts.onWait) opts.onWait('השרת עמוס, עובר למודל גיבוי (' + model + ')');
+      for (;;) {
+        var text = null;
+        try {
+          text = await callGemini(parts, opts, model);
+          var out = MV.parseJsonLoose(text, validate);
+          if (opts.meta) { opts.meta.model = model; opts.meta.fallback = mi > 0; }
+          if (mi > 0) console.warn('[mv] נבדק במודל גיבוי: ' + model);
+          return out;
+        } catch (e) {
+          lastErr = e;
+          if (e.quota || /נחתכה/.test(String(e.message))) { mi = models.length; break; }
+          if (e.status) {
+            if (MV.isRetryableStatus(e.status)) {
+              sawOverload = true;
+              if (waits < delays.length) {
+                var ms = delays[waits++];
+                if (opts.onWait) opts.onWait('השרת עמוס, מנסה שוב (בעוד ' + (ms / 1000) + ' שניות)');
+                await sleep(ms);
+                continue;
+              }
+              break; // עוברים למודל הבא
+            }
+            // שגיאה שאינה עומס: במודל הראשי (400/401/403) אין טעם בגיבוי. במודל גיבוי, או כשהמודל הוסר (404), עוברים הלאה
+            if (mi > 0 || e.status === 404) break;
+            mi = models.length;
+            break;
           }
+          if (text !== null) {
+            // תשובה שלא עברה אימות: שומרים את תחילתה לאבחון (בלי שמות תלמידים בקבצים, רק בקונסולה)
+            console.warn('[mv] תשובת ' + model + ' לא עברה אימות (' + e.message + '). 500 תווים ראשונים: ' + String(text).slice(0, 500));
+          }
+          if (parseRetry < 2) { parseRetry++; continue; }
           break;
         }
-        if (parseRetry < 2) { parseRetry++; continue; }
-        break;
       }
     }
     if (lastErr.quota) { var q = new Error('הגענו למכסה היומית של ה-AI (לכל האתר). נסה מחר.'); q.quota = true; throw q; }
-    if (lastErr.status && MV.isRetryableStatus(lastErr.status)) {
-      throw new Error('השרת עמוס כרגע, ולא הצלחנו אחרי כמה ניסיונות. ההגשה נשארה ממתינה. לחץ "בדוק שוב" בעוד כמה דקות.');
+    if (sawOverload) {
+      throw new Error('השרת עמוס כרגע, ולא הצלחנו אחרי כמה ניסיונות (כולל מודלי גיבוי). ההגשה נשארה ממתינה. לחץ "בדוק שוב" בעוד כמה דקות.');
     }
     throw new Error('המודל לא החזיר תשובה תקינה (' + lastErr.message + '). נסה שוב.');
   }
@@ -522,7 +548,7 @@
       try {
         await readAndGrade(s, function (m) { say($('#upMsg'), m); });
         delete st.failed[s.id];
-        say($('#upMsg'), 'נבדק: ' + s.student_name, 'ok');
+        say($('#upMsg'), 'נבדק: ' + s.student_name + (s._fallback ? ' (נבדק במודל גיבוי)' : ''), 'ok');
       } catch (e) {
         st.failed[s.id] = true;
         say($('#upMsg'), friendly(e), 'bad');
@@ -594,7 +620,7 @@
     prog.hidden = false;
     $('#stopRun').hidden = false;
     st.stopRun = false;
-    var done = 0, failed = 0, stopped = '';
+    var done = 0, failed = 0, stopped = '', viaFallback = 0;
     for (var i = 0; i < list.length; i++) {
       if (st.stopRun) { stopped = 'הופסק לבקשתך. כמות ההגשות שנשארו ממתינות: ' + (list.length - i) + '.'; break; }
       var label = 'הגשה ' + (i + 1) + ' מתוך ' + list.length;
@@ -603,6 +629,7 @@
         await readAndGrade(list[i], function (m) { say(msg, label + ': ' + m); });
         delete st.failed[list[i].id];
         done++;
+        if (list[i]._fallback) viaFallback++;
       } catch (e) {
         failed++;
         st.failed[list[i].id] = true;
@@ -614,6 +641,7 @@
     $('#stopRun').hidden = true;
     st.stopRun = false;
     var text = 'נבדקו ' + done + ' הגשות' +
+      (viaFallback ? ' (' + (viaFallback === 1 ? 'אחת' : viaFallback) + ' נבדקו במודל גיבוי בגלל עומס)' : '') +
       (failed ? '. ' + (failed === 1 ? 'הגשה אחת נכשלה' : failed + ' הגשות נכשלו') + ' ונשארו ממתינות עם כפתור "בדוק שוב" (התמונות שמורות)' : '') +
       (stopped ? '. ' + stopped : '.');
     say(msg, text, failed || stopped ? 'bad' : 'ok');
@@ -628,8 +656,11 @@
     var pages = await db(window.sb.from('ex_pages').select('page_no,mime,data').eq('submission_id', sub.id).order('page_no'));
     if (!pages || !pages.length) throw new Error('אין עמודים בהגשה');
     var imgParts = pages.map(function (p) { return { inlineData: { mimeType: p.mime || 'image/jpeg', data: p.data } }; });
-    var read = await callJson([{ text: MV.buildReadPrompt(qs) }].concat(imgParts), function (o) { return MV.validateRead(o, qs); }, { thinking: 0, onWait: onWait });
-    var grades = await gradeFromRead(exam, sub, read.answers, onWait);
+    var readMeta = {}, gradeMeta = {};
+    var read = await callJson([{ text: MV.buildReadPrompt(qs) }].concat(imgParts), function (o) { return MV.validateRead(o, qs); }, { thinking: 0, onWait: onWait, meta: readMeta });
+    var grades = await gradeFromRead(exam, sub, read.answers, onWait, gradeMeta);
+    // שם המודל נשמר בתוך read_json (עמודת JSON קיימת), כדי שיהיה אפשר לדעת מי בדק
+    read.models = { read: readMeta.model || MODEL, grade: gradeMeta.model || MODEL };
     var patch = { read_json: read, grades: grades, status: 'auto' };
     var placeholder = /^ללא שם/.test(sub.student_name || '');
     if (placeholder && read.student_name) patch.student_name = read.student_name;
@@ -637,13 +668,14 @@
     patch.total = t.got;
     await db(window.sb.from('ex_submissions').update(patch).eq('id', sub.id).select('id').single());
     Object.assign(sub, patch);
+    sub._fallback = (readMeta.fallback || gradeMeta.fallback) ? (gradeMeta.model || readMeta.model) : '';
     return grades;
   }
 
-  async function gradeFromRead(exam, sub, answers, onWait) {
+  async function gradeFromRead(exam, sub, answers, onWait, meta) {
     var qs = examQuestions(exam);
     var fresh = await callJson([{ text: MV.buildGradePrompt(qs, answers) }],
-      function (o) { return MV.validateGrade(o, qs); }, { thinking: 1024, onWait: onWait });
+      function (o) { return MV.validateGrade(o, qs); }, { thinking: 1024, onWait: onWait, meta: meta });
     // שומרים את ציון הרב והערתו אם כבר היו (בבדיקה חוזרת הציון של הרב לא נמחק)
     var prev = {};
     (sub.grades || []).forEach(function (g) { prev[g.q] = g; });
@@ -843,7 +875,7 @@
     try {
       await readAndGrade(sub, function (m) { say(msg, m); });
       await openReview(sub);
-      say($('#rvMsg2'), 'נקרא ונבדק מחדש.', 'ok');
+      say($('#rvMsg2'), 'נקרא ונבדק מחדש.' + (sub._fallback ? ' (נבדק במודל גיבוי)' : ''), 'ok');
     } catch (e) { say(msg, friendly(e), 'bad'); }
   }
 

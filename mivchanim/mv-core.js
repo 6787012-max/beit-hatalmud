@@ -37,14 +37,47 @@
 
   // validate (אופציונלי): מחזיר את התוצאה של הראשון שעובר אימות. בלי validate: האובייקט הראשון התקין.
   function parseJsonLoose(text, validate) {
-    var objs = extractJsonObjects(text);
-    if (!objs.length) throw new Error('לא נמצא JSON בתשובה');
-    if (typeof validate !== 'function') return objs[0];
+    var cands = [];
+    var clean = String(text || '').replace(/```(?:json)?/gi, '').trim();
+    // כל התשובה כ-JSON אחד (כולל מערך עליון)
+    try { var whole = JSON.parse(clean); if (whole && typeof whole === 'object') cands.push(whole); } catch (e) { /* ממשיכים */ }
+    extractJsonObjects(text).forEach(function (o) { if (cands.indexOf(o) < 0) cands.push(o); });
+    // מערך עליון שעטוף במלל
+    var a = clean.indexOf('['), b = clean.lastIndexOf(']');
+    if (a >= 0 && b > a) { try { var arr = JSON.parse(clean.slice(a, b + 1)); if (Array.isArray(arr)) cands.push(arr); } catch (e2) { /* לא מערך תקין */ } }
+    if (!cands.length) throw new Error('לא נמצא JSON בתשובה');
+    if (typeof validate !== 'function') return cands[0];
     var lastErr = null;
-    for (var j = 0; j < objs.length; j++) {
-      try { return validate(objs[j]); } catch (e) { lastErr = e; }
+    for (var j = 0; j < cands.length; j++) {
+      try { return validate(cands[j]); } catch (e3) { lastErr = e3; }
     }
     throw lastErr;
+  }
+
+  // מוצא את מערך הפריטים בתשובה: מערך עליון, מפתח צפוי, מפתח חלופי נפוץ, עטיפה ב-data/result,
+  // או כל מערך אובייקטים שיש בהם q. מחזיר null אם אין.
+  function pickItems(obj, keys) {
+    if (Array.isArray(obj)) return obj;
+    if (!obj || typeof obj !== 'object') return null;
+    for (var i = 0; i < keys.length; i++) if (Array.isArray(obj[keys[i]])) return obj[keys[i]];
+    var wrappers = ['data', 'result', 'output', 'response'];
+    for (var w = 0; w < wrappers.length; w++) {
+      var inner = obj[wrappers[w]];
+      if (inner && typeof inner === 'object') { var r = pickItems(inner, keys); if (r) return r; }
+    }
+    var ks = Object.keys(obj);
+    for (var k = 0; k < ks.length; k++) {
+      var v = obj[ks[k]];
+      if (Array.isArray(v) && v.length && v.every(function (x) { return x && typeof x === 'object' && itemQ(x) !== null; })) return v;
+    }
+    // אובייקט בודד של פריט
+    if (itemQ(obj) !== null) return [obj];
+    return null;
+  }
+  function itemQ(x) {
+    if (!x || typeof x !== 'object') return null;
+    var v = x.q !== undefined ? x.q : (x.n !== undefined ? x.n : (x.question !== undefined ? x.question : x.number));
+    return toNum(v);
   }
 
   function toNum(x) {
@@ -83,10 +116,11 @@
   // שאלה שחסרה בתשובה מקבלת text='' ו-confidence=0, כדי שהרב יראה אותה.
   function validateRead(obj, questions) {
     if (!obj || typeof obj !== 'object') throw new Error('תשובת קריאה לא תקינה');
-    if (!Array.isArray(obj.answers)) throw new Error('חסר המערך answers');
+    var items = pickItems(obj, ['answers', 'results', 'items', 'responses', 'reads']);
+    if (!items) throw new Error('חסר המערך answers');
     var byQ = {};
-    obj.answers.forEach(function (a) {
-      var q = toNum(a && a.q);
+    items.forEach(function (a) {
+      var q = itemQ(a);
       if (q !== null) byQ[q] = a;
     });
     var answers = questions.map(function (qq) {
@@ -102,7 +136,7 @@
       };
     });
     return {
-      student_name: String(obj.student_name || '').trim().slice(0, 120),
+      student_name: String((!Array.isArray(obj) && obj.student_name) || '').trim().slice(0, 120),
       answers: answers
     };
   }
@@ -111,10 +145,11 @@
   // מחזיר מערך ציונים לכל שאלה. שאלה בלי בדיקה תקינה -> verdict 'check' וציון null.
   function validateGrade(obj, questions) {
     if (!obj || typeof obj !== 'object') throw new Error('תשובת בדיקה לא תקינה');
-    if (!Array.isArray(obj.grades)) throw new Error('חסר המערך grades');
+    var items = pickItems(obj, ['grades', 'results', 'items', 'evaluations', 'scores']);
+    if (!items) throw new Error('חסר המערך grades');
     var byQ = {};
-    obj.grades.forEach(function (g) {
-      var q = toNum(g && g.q);
+    items.forEach(function (g) {
+      var q = itemQ(g);
       if (q !== null) byQ[q] = g;
     });
     return questions.map(function (qq) {
@@ -259,6 +294,10 @@
   // המתנה מדורגת על עומס בשרת (429/500/502/503): 2 שניות, 5 שניות, 10 שניות.
   var RETRY_DELAYS_MS = [2000, 5000, 10000];
   var RETRY_STATUS = [429, 500, 502, 503];
+  // מודלי גיבוי כשהמודל הראשי עמוס. הפרוקסי מתיר כל gemini-*. (gemini-2.0-flash כבר לא קיים ב-API: מחזיר 404.)
+  var FALLBACK_MODELS = ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
+  // חשיבה (thinkingConfig) נתמכת רק במשפחת 2.5 ומעלה; ב-2.0 הבקשה נדחית
+  function supportsThinking(model) { return /^gemini-(2\.5|[3-9])/.test(String(model || '')); }
   function isRetryableStatus(s) { return RETRY_STATUS.indexOf(Number(s)) >= 0; }
   // מכסה יומית של הפרוקסי מחזירה 429 עם "מכסת". זה לא עומס, ולכן לא מנסים שוב אלא עוצרים.
   function isQuotaMessage(m) { return /מכסת/.test(String(m || '')); }
@@ -273,7 +312,7 @@
     buildReadPrompt: buildReadPrompt, buildGradePrompt: buildGradePrompt,
     finalScore: finalScore, submissionTotal: submissionTotal, summarize: summarize,
     csvCell: csvCell, toCsv: toCsv, splitPages: splitPages,
-    RETRY_DELAYS_MS: RETRY_DELAYS_MS, isRetryableStatus: isRetryableStatus, isQuotaMessage: isQuotaMessage,
+    RETRY_DELAYS_MS: RETRY_DELAYS_MS, FALLBACK_MODELS: FALLBACK_MODELS, supportsThinking: supportsThinking, pickItems: pickItems, isRetryableStatus: isRetryableStatus, isQuotaMessage: isQuotaMessage,
     CALLS_PER_SUBMISSION: CALLS_PER_SUBMISSION, DAILY_CAP_ALL_SITE: DAILY_CAP_ALL_SITE
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
