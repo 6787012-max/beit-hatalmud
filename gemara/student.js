@@ -88,7 +88,7 @@
       '<div id="edRoot"></div>' + '<div id="pendHolder">' + pendingBox() + '</div>';
     wirePending();
     document.getElementById('back').addEventListener('click', function () { showEntry(); });
-    editor = new GM.Editor(document.getElementById('edRoot'), {
+    var opts = {
       sugya: sugya, role: 'student', storageKey: key,
       onSubmit: async function (res) {
         var p = { code: who.code, name: who.name, className: who.cl, score: res.score, stars: res.stars, tries: res.tries, seconds: res.seconds, work: res.work, ts: Date.now() };
@@ -100,7 +100,9 @@
           return { ok: false, msg: t };
         }
       }
-    });
+    };
+    // צורת הדף (mode = page) או העורך הישן לסוגיות הקיימות
+    editor = GM.isPageSugya(sugya) ? new GM.Page(document.getElementById('edRoot'), opts) : new GM.Editor(document.getElementById('edRoot'), opts);
   }
 
   showEntry();

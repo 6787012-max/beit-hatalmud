@@ -26,6 +26,39 @@
     if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t).then(function () { return true; }, function () { return false; });
     return Promise.resolve(false);
   }
+  // ---------- צורת הדף לעומת העורך הישן ----------
+  function isPageMode(mode) { return mode === 'page'; }
+  // טקסט: בצורת הדף שומרים שורות (כל שורה בנפרד, § = כותרת דף); בשאר המצבים הרווחים מתנקים כרגיל
+  function bodyOf(raw, mode) {
+    if (!isPageMode(mode)) return GM.cleanBody(raw);
+    return String(raw == null ? '' : raw).replace(/\r/g, '').split('\n').map(function (l) { return GM.cleanBody(l); }).filter(Boolean).join('\n');
+  }
+  function wordsOf(body, mode) { return isPageMode(mode) ? GM.pageWords(body) : GM.tokenize(body); }
+  function completeOf(answer, body, mode) { return isPageMode(mode) ? GM.pageIsComplete(answer, body) : GM.isComplete(answer, body); }
+  // עורך לפי המצב: הדף החדש או העורך הישן
+  function mkEditor(root, sug, role, work, extra) {
+    var o = Object.assign({ sugya: sug, role: role, work: work }, extra || {});
+    return isPageMode(sug.mode) ? new GM.Page(root, o) : new GM.Editor(root, o);
+  }
+  // הטקסט מהספרייה: בצורת הדף כל שורה בשורה משלה, ומפרידים דף בכותרת §
+  function libText(segs, t) {
+    if (!t.lineMode) return GM.cleanBody(segs.map(function (x) { return x.text; }).join(' '));
+    var out = [], last = null;
+    segs.forEach(function (x) {
+      if (!last || last.pi !== x.pi) out.push('§' + GM.pageLabel(x.daf, x.amud));
+      out.push(x.text); last = x;
+    });
+    return out.join('\n');
+  }
+  // תצוגת תוצאות של צורת הדף: עבודת התלמיד מול הפתרון של הרב
+  function drawPage(s, w, cmp) {
+    var hasP = !!(s.answer && Array.isArray(s.answer.moves) && s.answer.moves.length) && !GM.isPractice(s.answer);
+    cmp.innerHTML = hasP ? '<div class="gm-cols"><div class="gm-cmp-col"><h3>העבודה של התלמיד</h3><div id="pgA"></div></div><div class="gm-cmp-col"><h3>הפתרון של הרב</h3><div id="pgB"></div></div></div>'
+      : '<div class="gm-cmp-col"><h3>העבודה של התלמיד (קריאה בלבד)</h3><div id="pgA"></div></div>';
+    new GM.Page(cmp.querySelector('#pgA'), { sugya: s, role: 'compare', work: w });
+    if (hasP) new GM.Page(cmp.querySelector('#pgB'), { sugya: s, role: 'view' });
+  }
+
   function studentUrl(code) { return location.href.replace(/teacher\.html.*$/, 'index.html') .replace(/[?#].*$/, '') + '?code=' + code + (GM.isLocal() ? '&demo=1' : ''); }
 
   // ---------- כניסה ----------
@@ -66,9 +99,9 @@
     if (filter === 'mine') list = list.filter(function (s) { return s.created_by === me.id; });
     if (!list.length) { $('#lst').innerHTML = '<div class="gm-empty">אין עדיין סוגיות. לחצו "סוגיה חדשה".</div>'; return; }
     $('#lst').innerHTML = list.map(function (s) {
-      var canDel = s.created_by === me.id || me.isAdmin, practice = GM.isPractice(s.answer), complete = practice || GM.isComplete(s.answer, s.body);
+      var canDel = s.created_by === me.id || me.isAdmin, practice = GM.isPractice(s.answer), complete = practice || completeOf(s.answer, s.body, s.mode);
       return '<div class="gm-item" data-id="' + esc(s.id) + '"><div><h3>' + esc(s.title) + '</h3><div class="gm-meta">' +
-        (s.source ? '<span>' + esc(s.source) + '</span>' : '') + '<span>מצב: ' + (s.mode === 'full' ? 'מלא' : 'פשוט') + '</span>' +
+        (s.source ? '<span>' + esc(s.source) + '</span>' : '') + '<span>מצב: ' + (s.mode === 'page' ? 'צורת הדף' : s.mode === 'full' ? 'מלא' : 'פשוט') + '</span>' +
         '<span class="gm-code" title="קוד משימה">' + esc(s.task_code || '—') + '</span>' +
         (practice ? '<span class="gm-pill">תרגול חופשי</span>' : '') + (complete ? '<span class="gm-pill ' + (s.active ? 'on' : 'off') + '">' + (s.active ? 'פעילה' : 'כבויה') + '</span>' : '<span class="gm-pill">טיוטה</span>') + '<span>הגשות: ' + (s.attempts || 0) + '</span></div></div>' +
         '<div class="gm-item-btns"><button class="gm-btn gm-btn-sm" data-a="edit"><i class="bi bi-pencil"></i> עריכה</button>' +
@@ -100,7 +133,7 @@
   function showEdit(s) {
     destroyEditor();
     libCredit = !!(s && s.answer && s.answer.opts && s.answer.opts.credit);
-    cur = s ? Object.assign({}, s) : { id: null, title: '', source: '', body: '', mode: 'simple', show_hints: true, check_each_step: true, instructions: '', answer: null, active: false, task_code: null };
+    cur = s ? Object.assign({}, s) : { id: null, title: '', source: '', body: '', mode: GM.DEFAULT_MODE, show_hints: true, check_each_step: true, instructions: '', answer: null, active: false, task_code: null };
     app.innerHTML = '<div class="gm-panel"><div style="display:flex;gap:10px;align-items:center;margin-bottom:12px"><button class="gm-btn gm-btn-sm" id="bk"><i class="bi bi-chevron-right"></i> חזרה לרשימה</button><h2 style="margin:0;flex:1">' + (s ? 'עריכת סוגיה' : 'סוגיה חדשה') + '</h2><span id="codeBox"></span></div>' +
       '<div class="gm-row"><div class="gm-field"><label class="gm-lbl" for="f_title">כותרת</label><input type="text" id="f_title" maxlength="200" value="' + esc(cur.title) + '"></div>' +
       '<div class="gm-field"><label class="gm-lbl" for="f_source">מקור (מסכת ודף)</label><input type="text" id="f_source" maxlength="200" value="' + esc(cur.source || '') + '"></div></div>' +
@@ -113,7 +146,7 @@
       '<div class="gm-foot-btns" style="margin-top:8px"><button type="button" class="gm-btn gm-btn-primary" id="lib_ins" disabled><i class="bi bi-plus-lg"></i> הכנס לתיבה</button><span id="lib_info" class="gm-lbl" style="align-self:center"></span></div>' +
       '<div id="sf_msg" class="gm-msg" role="status"></div></details>' +
       '<div class="gm-field"><label class="gm-lbl" for="f_body">טקסט הסוגיה (הדבקה או עריכה; רווחים כפולים יוסרו, ניקוד ופיסוק נשמרים)</label><textarea id="f_body" rows="7" maxlength="20000" style="font-size:1.15rem">' + esc(cur.body) + '</textarea></div>' +
-      '<div class="gm-row"><div class="gm-field"><label class="gm-lbl" for="f_mode">מצב</label><select id="f_mode"><option value="simple">' + GM.MODES.simple.label + '</option><option value="full">' + GM.MODES.full.label + '</option></select></div>' +
+      '<div class="gm-row"><div class="gm-field"><label class="gm-lbl" for="f_mode">מצב</label><select id="f_mode"><option value="page">' + GM.MODES.page.label + '</option><option value="simple">' + GM.MODES.simple.label + '</option><option value="full">' + GM.MODES.full.label + '</option></select></div>' +
       '<div class="gm-field"><label class="gm-lbl" for="f_instr">הוראה קצרה לתלמיד</label><input type="text" id="f_instr" maxlength="1000" value="' + esc(cur.instructions || '') + '"></div></div>' +
       '<div class="gm-opts"><label><input type="checkbox" id="f_hints"' + (cur.show_hints ? ' checked' : '') + '> הצג רמזים (מילות מפתח מסומנות בקו)</label>' +
       '<label><input type="checkbox" id="f_each"' + (cur.check_each_step ? ' checked' : '') + '> בדיקה אחרי כל שלב (אחרת רק בסוף)</label>' +
@@ -146,7 +179,7 @@
   }
 
   function formVals() {
-    return { title: $('#f_title').value.trim(), source: $('#f_source').value.trim(), body: GM.cleanBody($('#f_body').value), mode: $('#f_mode').value,
+    return { title: $('#f_title').value.trim(), source: $('#f_source').value.trim(), body: bodyOf($('#f_body').value, $('#f_mode').value), mode: $('#f_mode').value,
       instructions: $('#f_instr').value.trim(), show_hints: $('#f_hints').checked, check_each_step: $('#f_each').checked, active: $('#f_active').checked, practice: $('#f_practice').checked, reveal: $('#f_reveal') ? $('#f_reveal').checked : true };
   }
 
@@ -205,7 +238,7 @@
       if (!ok) return;
     }
     var segs = lib.flat.slice(lib.s, lib.e + 1), first = segs[0], last = segs[segs.length - 1];
-    $('#f_body').value = GM.cleanBody(segs.map(function (x) { return x.text; }).join(' '));
+    $('#f_body').value = libText(segs, lib.t);
     var src = lib.t.tractate + ' ' + GM.pageLabel(first.daf, first.amud) + (first.pi === last.pi ? '' : ' - ' + GM.pageLabel(last.daf, last.amud));
     var sEl = $('#f_source');
     if (!sEl.value.trim() || sEl.value === lib.lastAuto) sEl.value = src;
@@ -220,13 +253,14 @@
   function currentAnswer() { return editor ? editor.getWork() : (cur && cur.answer) || null; }
   function refreshActive() {
     var cb = $('#f_active'); if (!cb) return;
-    var body = GM.cleanBody($('#f_body').value);
+    var mode = $('#f_mode').value;
+    var body = bodyOf($('#f_body').value, mode);
     var practice = $('#f_practice') && $('#f_practice').checked;
-    var ok = practice ? GM.tokenize(body).length >= 2 : (GM.isComplete(currentAnswer(), body) && (editor ? builtFor.body === body : cur.body === body));
+    var ok = practice ? wordsOf(body, mode).length >= 2 : (completeOf(currentAnswer(), body, mode) && (editor ? builtFor.body === body : cur.body === body));
     cb.disabled = !ok; if (!ok) cb.checked = false;
     var h = $('#activeHint'); if (h) h.textContent = ok ? '' : (practice ? 'לתרגול חופשי צריך טקסט של שתי מילים לפחות.' : 'אפשר להפעיל רק כשיש פתרון שלם (לפחות שתי יחידות ולכל יחידה סוג). עד אז הסוגיה נשמרת כטיוטה, לא פעילה.');
   }
-  function hasSolution(a) { return !!(a && ((a.types && Object.keys(a.types).length) || (a.cuts && a.cuts.length) || (a.notes && Object.keys(a.notes).length))); }
+  function hasSolution(a) { return !!(a && ((a.types && Object.keys(a.types).length) || (a.cuts && a.cuts.length) || (a.notes && Object.keys(a.notes).length) || (a.moves && a.moves.length) || (a.nushaot && a.nushaot.length))); }
 
   // ---------- עורך הפתרון ----------
   function sugyaFromForm() {
@@ -235,7 +269,7 @@
   }
   async function build(silent) {
     var v = formVals();
-    var words = GM.tokenize(v.body);
+    var words = wordsOf(v.body, v.mode);
     var msg = $('#saveMsg');
     if (words.length < 2) { say(msg, 'כתבו או טענו קודם את טקסט הסוגיה.', 'err'); return; }
     var work = null;
@@ -254,7 +288,7 @@
     }
     if (editor) editor.destroy();
     var sug = sugyaFromForm();
-    editor = new GM.Editor($('#edRoot'), { sugya: sug, role: 'author', work: work, onChange: refreshActive });
+    editor = mkEditor($('#edRoot'), sug, 'author', work, { onChange: refreshActive });
     builtFor = { body: v.body, mode: v.mode };
     $('#buildT').textContent = 'בנה מחדש לפי הטקסט והמצב';
     refreshActive();
@@ -262,7 +296,7 @@
   }
 
   async function save() {
-    var v = formVals(), msg = $('#saveMsg'), n = GM.tokenize(v.body).length;
+    var v = formVals(), msg = $('#saveMsg'), n = wordsOf(v.body, v.mode).length;
     $('#f_body').value = v.body;
     if (!v.title) { say(msg, 'חסרה כותרת.', 'err'); $('#f_title').focus(); return; }
     if (!v.body) { say(msg, 'חסר טקסט לסוגיה.', 'err'); return; }
@@ -272,7 +306,7 @@
       if (builtFor.mode !== v.mode) { say(msg, 'המצב שונה. לחצו "בנה מחדש" כדי שהפתרון יתאים למצב החדש.', 'err'); return; }
       answer = editor.getWork();
     } else if (hasSolution(cur.answer)) {
-      if (cur.body === v.body && cur.mode === v.mode) answer = GM.normWork(cur.answer, n);
+      if (cur.body === v.body && cur.mode === v.mode) answer = isPageMode(v.mode) ? GM.pageClean(cur.answer, n) : GM.normWork(cur.answer, n);
       else {
         var ok = await GM.modal({ title: 'הפתרון לא מתאים', html: '<p>הטקסט או המצב שונו, והפתרון השמור התאים לגרסה הקודמת. לשמור כטיוטה בלי הפתרון?</p>', buttons: [{ t: 'שמור כטיוטה', v: true, primary: true }, { t: 'ביטול', v: false }] });
         if (!ok) return;
@@ -285,7 +319,7 @@
     if (practice) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { practice: true });
     else if (answer.opts) delete answer.opts.practice;
     if (hasSolution(answer) && !practice) answer.opts = Object.assign({}, answer.opts || {}, { reveal: v.reveal !== false });
-    var complete = practice || GM.isComplete(answer, v.body);
+    var complete = practice || completeOf(answer, v.body, v.mode);
     if (v.active && !complete) { say(msg, 'אי אפשר להפעיל בלי פתרון שלם (לכל יחידה סוג). בטלו את ההפעלה כדי לשמור כטיוטה.', 'err'); return; }
     say(msg, 'שומר…'); $('#save').disabled = true;
     try {
@@ -308,7 +342,7 @@
     ov.className = 'gm-overlay-full';
     ov.innerHTML = '<div class="gm-overlay-bar"><span>תצוגה מקדימה — כך התלמיד רואה (שום דבר לא נשמר)</span><button class="gm-btn" id="pvx"><i class="bi bi-x-lg"></i> סגור</button></div><div class="gm-wrap" id="pvRoot"></div>';
     document.body.appendChild(ov);
-    var ed = new GM.Editor($('#pvRoot', ov), { sugya: sug, role: 'student', onSubmit: async function () { return { ok: true, msg: '(תצוגה מקדימה — לא נשלח)' }; } });
+    var ed = mkEditor($('#pvRoot', ov), sug, 'student', undefined, { onSubmit: async function () { return { ok: true, msg: '(תצוגה מקדימה — לא נשלח)' }; } });
     $('#pvx', ov).addEventListener('click', function () { ed.destroy(); ov.remove(); });
   }
 
@@ -371,6 +405,7 @@
         g.map(function (a, i) { return '<option value="' + i + '"' + (a === best ? ' selected' : '') + '>' + fmtDate(a.created_at) + ' — ' + scoreTxt(a) + (a === best ? ' (הטוב ביותר)' : '') + (i === 0 ? ' (האחרון)' : '') + '</option>'; }).join('') + '</select></div><div id="cmp"></div>';
       function draw() {
         var a = g[+$('#attSel').value], w = a.work || {};
+        if (GM.isPageSugya(s)) { drawPage(s, w, $('#cmp')); return; }
         var hasSol = s.answer && s.answer.types && Object.keys(s.answer.types).length && !GM.isPractice(s.answer);
         if (!hasSol) { $('#cmp').innerHTML = '<div class="gm-cmp-col"><h3>העבודה של התלמיד (קריאה בלבד)</h3>' + staticView(s, w, null) + '</div>'; return; }
         $('#cmp').innerHTML = '<div class="gm-cols"><div class="gm-cmp-col"><h3>העבודה של התלמיד (קריאה בלבד)</h3>' + staticView(s, w, s.answer) + '</div><div class="gm-cmp-col"><h3>הפתרון של הרב</h3>' + staticView(s, s.answer, null) + '</div></div>';
