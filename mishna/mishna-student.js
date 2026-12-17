@@ -266,8 +266,8 @@
       }
       // כשל זמני (תמלול/רשת): ההקלטה נשמרת בזיכרון ואפשר לשלוח שוב
       app.innerHTML = '<section class="mt-panel mt-err"><p class="mt-msg mt-msg-err">' + esc(MTS.errText(e)) +
-        '</p><p class="mt-muted">ההקלטה עדיין שמורה במכשיר.</p>' +
-        '<div class="mt-btn-row"><button id="again" class="mt-btn mt-btn-primary" type="button">שלח שוב</button></div></section>';
+        '</p><p class="mt-muted">ההקלטה עדיין שמורה במכשיר. לא צריך להקליט שוב.</p>' +
+        '<div class="mt-btn-row"><button id="again" class="mt-btn mt-btn-primary mt-btn-big" type="button">נסה לעבד שוב</button></div></section>';
       $('#again').addEventListener('click', processAudio);
     });
   }

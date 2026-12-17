@@ -167,4 +167,70 @@ t('ציון: קצב איטי מאוד מוריד ציון', function () {
   assert.ok(s.overall < 100);
 });
 
+
+// ---------- שקילות כתיב מלא/חסר ----------
+function eqPair(a, b) { return MT.spellingEq(MT.normWord(a), MT.normWord(b)); }
+t('כתיב מלא: ו באמצע לא נחשבת שגיאה (הטומאה / הטמאה)', function () {
+  assert.ok(eqPair('הַטֻּמְאָה', 'הטומאה'));
+  assert.ok(eqPair('טֻמְאָתוֹ', 'טומאתו'));
+});
+t('כתיב מלא: י כפולה (יישרף / ישרף) ו-י באמצע (קודשי / קדשי)', function () {
+  assert.ok(eqPair('יִשָּׂרֵף', 'יישרף'));
+  assert.ok(eqPair('יִשָּׂרֵף', 'ישרף'));
+  assert.ok(eqPair('קָדְשֵׁי', 'קודשי'));
+  assert.ok(eqPair('קָדָשִׁים', 'קודשים'));
+});
+t('שגיאה אמיתית נשארת שגיאה: שאי מול שמאי (השלד שונה)', function () {
+  assert.ok(!eqPair('שַׁמַּאי', 'שאי'));
+});
+t('שגיאה אמיתית נשארת שגיאה: בימים מול בימי (סיומת שונה)', function () {
+  assert.ok(!eqPair('בימי', 'בימים'));
+});
+t('סיומת שונה נשארת שגויה: ביתי מול בית (השלד זהה אבל האות האחרונה שונה)', function () {
+  assert.ok(!eqPair('ביתי', 'בית'));
+});
+t('זוגות עבר/הווה נשארים שגויים: אומר מול אמר (השלד זהה, מוגדר במפורש)', function () {
+  assert.ok(!eqPair('אומר', 'אמר'));
+  assert.ok(!eqPair('אומרים', 'אמרים'));
+  assert.ok(!eqPair('נותן', 'נתן'));
+});
+t('מילים שונות לגמרי לא נחשבות שוות', function () {
+  assert.ok(!eqPair('הכל', 'הבית'));
+  assert.ok(!eqPair('בחוץ', 'בירושלים'));
+});
+t('מילה באורך 1 לא נסלחת (שלד ריק)', function () {
+  assert.ok(!eqPair('ו', 'וו'));
+});
+t('השוואה מלאה: כתיב מלא לא נספר כשגיאה, שגיאה אמיתית כן', function () {
+  var r = MT.diffTexts('בית שמאי אומרים הכל יישרף בפנים', 'בית שאי אומרים הכל ישרף בפנים');
+  assert.strictEqual(r.stats.wrongWords, 1);
+  assert.strictEqual(r.display.filter(function (d) { return d.k === 'wrong'; })[0].got, 'שאי');
+});
+
+// ---------- יישור: משפט אמצעי חסר לא מזיז את מה שאחריו ----------
+t('משפט אמצעי חסר: המילים שאחריו ירוקות, בלי הזזה', function () {
+  var ref = 'בית שמאי אומרים הכל יישרף בפנים ובית הלל אומרים הכל ישרף בחוץ רבי אליעזר אומר את שנטמא יישרף בחוץ';
+  var got = 'בית שמאי אומרים הכל ישרף בפנים רבי אליעזר אומר את שנטמא ישרף בחוץ';
+  var r = MT.diffTexts(ref, got);
+  assert.strictEqual(r.stats.wrongWords, 0, 'לא צריך להיות אף מילה שגויה: ' + JSON.stringify(r.display.filter(function (d) { return d.k === 'wrong'; })));
+  assert.strictEqual(r.stats.missingWords, 6);
+  assert.strictEqual(r.skips.length, 1);
+  var tail = r.display.slice(-7).filter(function (d) { return d.k !== 'ok'; });   // 7 המילים שאחרי הקטע
+  assert.strictEqual(tail.length, 0, 'אחרי הקטע החסר הכול צריך להיות ירוק');
+});
+t('משפט אמצעי חסר באמצע עם כתיב מלא בשאר: הכול ירוק חוץ מהחסר', function () {
+  var ref = 'א ב ג ד ה ו ז ח ט י כ ל מ נ ס ע פ צ ק';
+  var got = 'א ב ג ד ה ו ז ח ט י כ ל מ נ ס ע פ צ ק'.split(' ').filter(function (w, i) { return i < 3 || i > 8; }).join(' ');
+  var r = MT.diffTexts(ref, got);
+  assert.strictEqual(r.stats.wrongWords, 0);
+  assert.strictEqual(r.stats.missingWords, 6);
+  assert.strictEqual(r.stats.extraWords, 0);
+});
+t('מילה מוחלפת אחת בלבד: מסומנת, והשאר ירוק, גם אחריה', function () {
+  var r = MT.diffTexts('בית שמאי אומרים הכל יישרף בפנים ובית הלל', 'בית שמאי אומרים הכל יישרף בבית ובית הלל');
+  assert.strictEqual(r.stats.wrongWords, 1);
+  assert.strictEqual(r.stats.missingWords, 0);
+  assert.strictEqual(r.stats.extraWords, 0);
+});
+
 console.log(process.exitCode ? '\nנכשל' : '\nהכול עבר (' + passed + ' בדיקות)');

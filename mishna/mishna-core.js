@@ -40,22 +40,25 @@
 
   // ---------- מרחק עריכה ויישור ----------
   // Levenshtein עם עקבה. מחזיר {dist, ops}. ops: 'eq' | 'sub' | 'del' | 'ins' (del = חסר בהקלטה).
-  function align(a, b, eq) {
+  // subCost(x, y): עלות החלפה של שתי מילים שונות. מילה דומה = 1, לא דומה = 2 (כמו מחיקה+הוספה),
+  // כך שרצף מילים חסרות לא "מוזז" למילים שאחריו בהחלפות שגויות.
+  function align(a, b, eq, subCost) {
     eq = eq || function (x, y) { return x === y; };
+    subCost = subCost || function () { return 1; };
+    function cost(x, y) { return eq(x, y) ? 0 : subCost(x, y); }
     var n = a.length, m = b.length, i, j;
     var d = [], k;
     for (i = 0; i <= n; i++) { d.push(new Array(m + 1)); d[i][0] = i; }
     for (j = 0; j <= m; j++) d[0][j] = j;
     for (i = 1; i <= n; i++) {
       for (j = 1; j <= m; j++) {
-        var c = eq(a[i - 1], b[j - 1]) ? 0 : 1;
-        d[i][j] = Math.min(d[i - 1][j - 1] + c, d[i - 1][j] + 1, d[i][j - 1] + 1);
+        d[i][j] = Math.min(d[i - 1][j - 1] + cost(a[i - 1], b[j - 1]), d[i - 1][j] + 1, d[i][j - 1] + 1);
       }
     }
     var ops = [];
     i = n; j = m;
     while (i > 0 || j > 0) {
-      if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + (eq(a[i - 1], b[j - 1]) ? 0 : 1)) {
+      if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + cost(a[i - 1], b[j - 1])) {
         ops.push({ t: eq(a[i - 1], b[j - 1]) ? 'eq' : 'sub', ei: i - 1, gi: j - 1 });
         i--; j--;
       } else if (i > 0 && d[i][j] === d[i - 1][j] + 1) {
@@ -67,6 +70,34 @@
     ops.reverse();
     return { dist: d[n][m], ops: ops };
   }
+
+  // ---------- שקילות כתיב (כתיב מלא/חסר) ----------
+  // ו' ו-י' משמשות לעיתים כאמות קריאה, ולכן "הטומאה" ו"הטמאה", או "יישרף" ו"ישרף", הן אותה מילה.
+  // הכלל: האות האחרונה זהה, וגם השלד של שאר המילה (בלי ו ובלי י) זהה. כך כל ו/י באמצע (או יי/וו כפולים)
+  // נסלחים. סיומת שונה (ביתי מול בית) לא נסלחת, כי האות האחרונה שונה.
+  // לא מבליעים שגיאה אמיתית: זוגות עבר/הווה שהשלד שלהם זהה (אמר/אומר) מוגדרים כשונים במפורש.
+  var SPELL_DENY = {};
+  [['אמר', 'אומר'], ['אמרים', 'אומרים'], ['נתן', 'נותן'], ['שמע', 'שומע'], ['עשה', 'עושה'],
+   ['ישב', 'יושב'], ['ידע', 'יודע'], ['הלך', 'הולך'], ['קרא', 'קורא'], ['שלח', 'שולח']]
+    .forEach(function (p) { SPELL_DENY[[normWord(p[0]), normWord(p[1])].sort().join('|')] = true; });  // אחרי נרמול, כמו המילים עצמן
+
+  function skel(s) { return s.replace(/[וי]/g, ''); }
+
+  function spellingEq(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length < 2 || b.length < 2) return false;
+    if (a.slice(-1) !== b.slice(-1)) return false;
+    var sa = skel(a.slice(0, -1)), sb = skel(b.slice(0, -1));
+    if (!sa || sa !== sb) return false;
+    return !SPELL_DENY[[a, b].sort().join('|')];
+  }
+
+  // מרחק אותיות בין שתי מילים (לצורך "דומה")
+  function isSimilar(expected, got) {
+    var d = letterDiff(expected, got).dist;
+    return d <= Math.max(1, Math.floor(expected.length / 3));
+  }
+  function subCost(x, y) { return isSimilar(x, y) ? 1 : 2; }
 
   // השוואה ברמת אות: מחזיר {dist, ops} עם ops מסוג eq/sub/del/ins על האותיות.
   function letterDiff(a, b) {
@@ -84,7 +115,7 @@
   function diffTexts(expectedText, transcriptText) {
     var exp = tokens(expectedText);
     var got = tokens(transcriptText);
-    var al = align(exp.map(function (t) { return t.n; }), got.map(function (t) { return t.n; }));
+    var al = align(exp.map(function (t) { return t.n; }), got.map(function (t) { return t.n; }), spellingEq, subCost);
     var ops = al.ops;
 
     var display = [], eqN = 0, subN = 0, delN = 0, insN = 0;
@@ -102,7 +133,7 @@
         // האותיות הנכונות במילה = אורך המילה פחות מספר הפעולות שנדרשו (לא פחות מאפס)
         letterCorrect += Math.max(0, e.length - ld.dist);
         // "דומה": מרחק אותיות קטן יחסית לאורך המילה
-        var similar = ld.dist <= Math.max(1, Math.floor(e.length / 3));
+        var similar = isSimilar(e, g);
         display.push({
           k: 'wrong', text: exp[o.ei].raw, got: got[o.gi].raw,
           similar: similar, letters: similar ? ld.ops : null
@@ -375,6 +406,8 @@
   M.normWord = normWord;
   M.tokens = tokens;
   M.align = align;
+  M.spellingEq = spellingEq;
+  M.isSimilar = isSimilar;
   M.letterDiff = letterDiff;
   M.diffTexts = diffTexts;
   M.frameDb = frameDb;

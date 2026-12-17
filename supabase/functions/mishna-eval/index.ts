@@ -136,13 +136,28 @@ async function transcribe(wavB64: string): Promise<string> {
     contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'audio/wav', data: wavB64 } }] }],
     generationConfig: { temperature: 0 },
   };
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error('gemini ' + r.status);
-  const data = await r.json();
+  // ניסיון חוזר רק על שגיאות זמניות (עומס, שגיאת שרת, רשת): המתנה 1.5 ואז 4 שניות.
+  // שגיאות קבועות (למשל 400 או 403) נזרקות מיד.
+  const WAITS = [1500, 4000];
+  const TRANSIENT = [429, 500, 502, 503];
+  let r: Response | null = null;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) break;
+      if (!TRANSIENT.includes(r.status) || attempt >= WAITS.length) throw new Error('gemini ' + r.status);
+    } catch (e) {
+      // שגיאת רשת (לא תשובה מ-Gemini) נחשבת זמנית. אם זה הניסיון האחרון, מעבירים את השגיאה למעלה
+      const isGeminiStatus = String((e as Error).message || '').startsWith('gemini ');
+      if (isGeminiStatus || attempt >= WAITS.length) throw e;
+    }
+    await new Promise((res) => setTimeout(res, WAITS[attempt]));
+  }
+  const data = await (r as Response).json();
   const text = (data?.candidates?.[0]?.content?.parts || []).map((p: { text?: string }) => p.text || '').join('');
   return text.replace(/```[a-z]*|```/g, '').trim().slice(0, 20000);
 }
