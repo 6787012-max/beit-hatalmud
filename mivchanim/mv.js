@@ -19,7 +19,9 @@
     review: null,      // הגשה פתוחה לבדיקה
     reviewPages: [],   // תמונות ההגשה הפתוחה
     orig: null,        // מצב מקורי של השדות שהרב יכול לשנות (ליומן)
-    exForm: null       // טיוטת מבחן בעריכה
+    exForm: null,      // טיוטת מבחן בעריכה
+    failed: {},        // הגשות שנכשלו בבדיקה האחרונה (מציגים "בדוק שוב")
+    stopRun: false     // עצירה ידנית של התור
   };
 
   // ---------- עזר ----------
@@ -67,7 +69,10 @@
     var d = await res.json().catch(function () { return null; });
     if (!res.ok || !d) {
       var msg = (d && d.error && d.error.message) || ('שגיאה ' + res.status);
-      throw new Error(msg);
+      var err = new Error(msg);
+      err.status = res.status;
+      err.quota = res.status === 429 && MV.isQuotaMessage(msg);
+      throw err;
     }
     var c = (d.candidates || [])[0] || {};
     if (c.finishReason === 'MAX_TOKENS') throw new Error('התשובה נחתכה (מגבלת אורך). נסה להעלות פחות עמודים בכל פעם.');
@@ -76,19 +81,38 @@
     return text;
   }
 
-  // קריאה עם אימות מבנה. אם התשובה לא JSON תקין או לא עוברת אימות, מנסים שוב פעם אחת.
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // קריאה עם אימות מבנה. עומס בשרת (429/500/502/503): המתנה 2, 5, 10 שניות, ואז נכשלים בלי לאבד את התמונות.
+  // תשובה לא תקינה: ניסיון חוזר אחד. מכסה יומית של הפרוקסי: עוצרים מיד.
   async function callJson(parts, validate, opts) {
-    var lastErr = null;
-    for (var attempt = 1; attempt <= 2; attempt++) {
+    opts = opts || {};
+    var waits = 0, parseRetry = 0, lastErr = null;
+    for (;;) {
       try {
         var text = await callGemini(parts, opts);
         return validate(MV.parseJsonLoose(text));
       } catch (e) {
         lastErr = e;
-        if (/מכסת|חשבון|נחתכה/.test(String(e.message))) break;
+        if (e.quota || /נחתכה/.test(String(e.message))) break;
+        if (e.status) {
+          if (MV.isRetryableStatus(e.status) && waits < MV.RETRY_DELAYS_MS.length) {
+            var ms = MV.RETRY_DELAYS_MS[waits++];
+            if (opts.onWait) opts.onWait('השרת עמוס, מנסה שוב (בעוד ' + (ms / 1000) + ' שניות)');
+            await sleep(ms);
+            continue;
+          }
+          break;
+        }
+        if (parseRetry < 1) { parseRetry++; continue; }
+        break;
       }
     }
-    throw new Error('המודל לא החזיר תשובה תקינה (' + (lastErr ? lastErr.message : '') + '). נסה שוב.');
+    if (lastErr.quota) { var q = new Error('הגענו למכסה היומית של ה-AI (לכל האתר). נסה מחר.'); q.quota = true; throw q; }
+    if (lastErr.status && MV.isRetryableStatus(lastErr.status)) {
+      throw new Error('השרת עמוס כרגע, ולא הצלחנו אחרי כמה ניסיונות. ההגשה נשארה ממתינה. לחץ "בדוק שוב" בעוד כמה דקות.');
+    }
+    throw new Error('המודל לא החזיר תשובה תקינה (' + lastErr.message + '). נסה שוב.');
   }
 
   // ---------- המרת קבצים לתמונות ----------
@@ -451,7 +475,8 @@
       '<div class="mv-row"><button class="mv-btn primary" id="upGo"><i class="bi bi-upload"></i> צור הגשות</button>' +
       '<span class="mv-msg">מבחן: ' + esc(st.exam.title) + ' · ' + qs.length + ' שאלות</span></div>' +
       '<div id="upMsg" class="mv-msg"></div>' +
-      '<div class="mv-row" style="margin-top:14px"><button class="mv-btn ok" id="runAll"><i class="bi bi-cpu"></i> קרא ובדוק את כל הממתינים</button></div>' +
+      '<div class="mv-row" style="margin-top:14px"><button class="mv-btn ok" id="runAll"><i class="bi bi-cpu"></i> קרא ובדוק את כל הממתינים (בתור)</button>' +
+      '<button class="mv-btn danger" id="stopRun" hidden>עצור את התור</button></div><div id="needInfo" class="mv-msg"></div>' +
       '<div class="mv-progress" id="prog" hidden><div></div></div>' +
       '<div id="subList" class="mv-table-wrap"><div class="mv-msg">טוען הגשות…</div></div>';
     $('#upMode').addEventListener('change', function (ev) {
@@ -460,6 +485,7 @@
     });
     $('#upGo').addEventListener('click', createSubmissions);
     $('#runAll').addEventListener('click', runAllPending);
+    $('#stopRun').addEventListener('click', function () { st.stopRun = true; });
     await refreshSubList();
   }
 
@@ -468,13 +494,14 @@
     try {
       await loadSubs(st.exam.id);
     } catch (e) { if (el) say(el, friendly(e), 'bad'); return; }
+    updateNeedInfo();
     if (!el) return;
     if (!st.subs.length) { el.innerHTML = '<div class="mv-msg">אין הגשות למבחן הזה עדיין.</div>'; return; }
     var rows = st.subs.map(function (s) {
       var t = MV.submissionTotal(s, examQuestions(st.exam));
       return '<tr><td>' + esc(s.student_name) + '</td><td>' + esc(s.class_name || '') + '</td><td>' + tagStatus(s.status) + '</td>' +
         '<td class="num">' + (s.status === 'pending' ? '—' : t.got + ' / ' + t.max) + '</td>' +
-        '<td><button class="mv-btn small" data-act="one" data-id="' + esc(s.id) + '">קרא ובדוק</button> ' +
+        '<td><button class="mv-btn small" data-act="one" data-id="' + esc(s.id) + '">' + (st.failed[s.id] ? 'בדוק שוב' : 'קרא ובדוק') + '</button> ' +
         '<button class="mv-btn small" data-act="open" data-id="' + esc(s.id) + '">פתח לבדיקה</button> ' +
         '<button class="mv-btn small danger" data-act="del" data-id="' + esc(s.id) + '">מחיקה</button></td></tr>';
     }).join('');
@@ -490,8 +517,14 @@
     if (act === 'open') { st.review = s; return showTab('review'); }
     if (act === 'one') {
       if (s.status === 'approved' && !window.confirm('ההגשה כבר אושרה על ידך. קריאה ובדיקה מחדש ידרסו את הציונים שאושרו. להמשיך?')) return;
-      try { await readAndGrade(s, true); say($('#upMsg'), 'נבדק: ' + s.student_name, 'ok'); }
-      catch (e) { say($('#upMsg'), friendly(e), 'bad'); }
+      try {
+        await readAndGrade(s, function (m) { say($('#upMsg'), m); });
+        delete st.failed[s.id];
+        say($('#upMsg'), 'נבדק: ' + s.student_name, 'ok');
+      } catch (e) {
+        st.failed[s.id] = true;
+        say($('#upMsg'), friendly(e), 'bad');
+      }
       refreshSubList();
     }
     if (act === 'del') {
@@ -539,33 +572,62 @@
     } catch (e) { say(msg, 'נוצרו ' + created + ' הגשות לפני שגיאה: ' + friendly(e), 'bad'); await refreshSubList(); }
   }
 
+  function updateNeedInfo() {
+    var el = $('#needInfo');
+    if (!el) return;
+    var p = st.subs.filter(function (x) { return x.status === 'pending'; }).length;
+    el.textContent = p
+      ? p + ' הגשות ממתינות: ייכנסו ' + (p * MV.CALLS_PER_SUBMISSION) + ' קריאות ל-AI (המכסה היומית לכל האתר: ' + MV.DAILY_CAP_ALL_SITE + ').'
+      : 'אין הגשות ממתינות.';
+  }
+
+  // תור אחד-אחד עם פס התקדמות. עוצר במכסה היומית או בלחיצה על "עצור". הגשה שנכשלה נשארת ממתינה עם התמונות.
   async function runAllPending() {
     var list = st.subs.filter(function (s) { return s.status === 'pending'; });
     var msg = $('#upMsg');
     if (!list.length) { say(msg, 'אין הגשות ממתינות.', 'ok'); return; }
+    var need = list.length * MV.CALLS_PER_SUBMISSION;
+    if (!window.confirm(list.length + ' הגשות ייבדקו בתור, אחת-אחת. ייכנסו ' + need + ' קריאות ל-AI (המכסה היומית לכל האתר: ' + MV.DAILY_CAP_ALL_SITE + '). להמשיך?')) return;
     var prog = $('#prog');
     prog.hidden = false;
-    var done = 0, failed = 0;
+    $('#stopRun').hidden = false;
+    st.stopRun = false;
+    var done = 0, failed = 0, stopped = '';
     for (var i = 0; i < list.length; i++) {
-      try { await readAndGrade(list[i], false); done++; }
-      catch (e) { failed++; }
+      if (st.stopRun) { stopped = 'הופסק לבקשתך. כמות ההגשות שנשארו ממתינות: ' + (list.length - i) + '.'; break; }
+      var label = 'הגשה ' + (i + 1) + ' מתוך ' + list.length;
+      say(msg, 'בודק ' + label + '…');
+      try {
+        await readAndGrade(list[i], function (m) { say(msg, label + ': ' + m); });
+        delete st.failed[list[i].id];
+        done++;
+      } catch (e) {
+        failed++;
+        st.failed[list[i].id] = true;
+        if (e.quota) { stopped = 'הגענו למכסה היומית של ה-AI. כמות ההגשות שנשארו ממתינות: ' + (list.length - i) + ', אפשר להמשיך מחר.'; break; }
+      }
       prog.firstElementChild.style.width = Math.round(((i + 1) / list.length) * 100) + '%';
-      say(msg, 'נבדקו ' + (i + 1) + ' מתוך ' + list.length + '…');
     }
-    say(msg, 'נבדקו ' + done + ' הגשות' + (failed ? ', ' + failed + ' נכשלו (אפשר לנסות שוב)' : '') + '.', failed ? 'bad' : 'ok');
+    prog.hidden = true;
+    $('#stopRun').hidden = true;
+    st.stopRun = false;
+    var text = 'נבדקו ' + done + ' הגשות' +
+      (failed ? '. ' + (failed === 1 ? 'הגשה אחת נכשלה' : failed + ' הגשות נכשלו') + ' ונשארו ממתינות עם כפתור "בדוק שוב" (התמונות שמורות)' : '') +
+      (stopped ? '. ' + stopped : '.');
+    say(msg, text, failed || stopped ? 'bad' : 'ok');
     refreshSubList();
   }
 
   // שלב 1: קריאה מהתמונות. שלב 2: בדיקה לפי הטקסט שנקרא ותשובת הרב.
-  async function readAndGrade(sub, verbose) {
+  async function readAndGrade(sub, onWait) {
     var exam = st.exam && st.exam.id === sub.exam_id ? st.exam : st.exams.filter(function (e) { return e.id === sub.exam_id; })[0];
     if (!exam) throw new Error('המבחן לא נמצא');
     var qs = examQuestions(exam);
     var pages = await db(window.sb.from('ex_pages').select('page_no,mime,data').eq('submission_id', sub.id).order('page_no'));
     if (!pages || !pages.length) throw new Error('אין עמודים בהגשה');
     var imgParts = pages.map(function (p) { return { inlineData: { mimeType: p.mime || 'image/jpeg', data: p.data } }; });
-    var read = await callJson([{ text: MV.buildReadPrompt(qs) }].concat(imgParts), function (o) { return MV.validateRead(o, qs); }, { thinking: 0 });
-    var grades = await gradeFromRead(exam, sub, read.answers);
+    var read = await callJson([{ text: MV.buildReadPrompt(qs) }].concat(imgParts), function (o) { return MV.validateRead(o, qs); }, { thinking: 0, onWait: onWait });
+    var grades = await gradeFromRead(exam, sub, read.answers, onWait);
     var patch = { read_json: read, grades: grades, status: 'auto' };
     var placeholder = /^ללא שם/.test(sub.student_name || '');
     if (placeholder && read.student_name) patch.student_name = read.student_name;
@@ -576,10 +638,10 @@
     return grades;
   }
 
-  async function gradeFromRead(exam, sub, answers) {
+  async function gradeFromRead(exam, sub, answers, onWait) {
     var qs = examQuestions(exam);
     var fresh = await callJson([{ text: MV.buildGradePrompt(qs, answers) }],
-      function (o) { return MV.validateGrade(o, qs); }, { thinking: 1024 });
+      function (o) { return MV.validateGrade(o, qs); }, { thinking: 1024, onWait: onWait });
     // שומרים את ציון הרב והערתו אם כבר היו (בבדיקה חוזרת הציון של הרב לא נמחק)
     var prev = {};
     (sub.grades || []).forEach(function (g) { prev[g.q] = g; });
@@ -777,7 +839,7 @@
     var msg = $('#rvMsg2');
     say(msg, 'קורא מחדש מהתמונות…');
     try {
-      await readAndGrade(sub, true);
+      await readAndGrade(sub, function (m) { say(msg, m); });
       await openReview(sub);
       say($('#rvMsg2'), 'נקרא ונבדק מחדש.', 'ok');
     } catch (e) { say(msg, friendly(e), 'bad'); }

@@ -93,3 +93,5 @@ table.mv-table { border-collapse: collapse; width: 100%; background: #fff; }
   .fb-sheet:last-child { page-break-after: auto; }
   .fb-q { border-bottom: 1px solid #bbb; padding: 6px 0; }
 }
+
+[hidden]{display:none !important;}

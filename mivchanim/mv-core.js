@@ -225,13 +225,26 @@
     return groups;
   }
 
+  // ---------- ניסיון חוזר וכמות קריאות ----------
+  // המתנה מדורגת על עומס בשרת (429/500/502/503): 2 שניות, 5 שניות, 10 שניות.
+  var RETRY_DELAYS_MS = [2000, 5000, 10000];
+  var RETRY_STATUS = [429, 500, 502, 503];
+  function isRetryableStatus(s) { return RETRY_STATUS.indexOf(Number(s)) >= 0; }
+  // מכסה יומית של הפרוקסי מחזירה 429 עם "מכסת". זה לא עומס, ולכן לא מנסים שוב אלא עוצרים.
+  function isQuotaMessage(m) { return /מכסת/.test(String(m || '')); }
+  // כל הגשה דורשת שתי קריאות ל-AI: קריאה (תמונה) ובדיקה (טקסט)
+  var CALLS_PER_SUBMISSION = 2;
+  var DAILY_CAP_ALL_SITE = 200;
+
   var api = {
     VERDICTS: VERDICTS, VERDICT_HE: VERDICT_HE, STATUS_HE: STATUS_HE,
     parseJsonLoose: parseJsonLoose, clampScore: clampScore, normalizeQuestions: normalizeQuestions,
     validateRead: validateRead, validateGrade: validateGrade,
     buildReadPrompt: buildReadPrompt, buildGradePrompt: buildGradePrompt,
     finalScore: finalScore, submissionTotal: submissionTotal, summarize: summarize,
-    csvCell: csvCell, toCsv: toCsv, splitPages: splitPages
+    csvCell: csvCell, toCsv: toCsv, splitPages: splitPages,
+    RETRY_DELAYS_MS: RETRY_DELAYS_MS, isRetryableStatus: isRetryableStatus, isQuotaMessage: isQuotaMessage,
+    CALLS_PER_SUBMISSION: CALLS_PER_SUBMISSION, DAILY_CAP_ALL_SITE: DAILY_CAP_ALL_SITE
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.MV = api;

@@ -134,4 +134,23 @@ test('buildReadPrompt לא מכיל תשובות הרב (הקריאה לא רו�
   assert.ok(p.includes('שאלה 2: מהו עיקרון ב?'));
 });
 
+test('ניסיון חוזר: המתנה מדורגת 2, 5, 10 שניות', () => {
+  assert.deepEqual(MV.RETRY_DELAYS_MS, [2000, 5000, 10000]);
+});
+
+test('ניסיון חוזר רק על 429/500/502/503', () => {
+  [429, 500, 502, 503].forEach((s) => assert.equal(MV.isRetryableStatus(s), true));
+  [400, 401, 403, 404].forEach((s) => assert.equal(MV.isRetryableStatus(s), false));
+});
+
+test('מכסה יומית מזוהה לפי הודעת הפרוקסי ולא כעומס', () => {
+  assert.equal(MV.isQuotaMessage('מכסת ה-AI היומית (200) נוצלה'), true);
+  assert.equal(MV.isQuotaMessage('The model is overloaded'), false);
+});
+
+test('כל הגשה דורשת שתי קריאות ל-AI', () => {
+  assert.equal(MV.CALLS_PER_SUBMISSION, 2);
+  assert.equal(MV.DAILY_CAP_ALL_SITE, 200);
+});
+
 console.log('הכול עבר: ' + passed + ' בדיקות');
