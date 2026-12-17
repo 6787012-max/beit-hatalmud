@@ -1,0 +1,97 @@
+/* mv.css — בודק מבחנים. עברית RTL, נוח במחשב ובטאבלט. בלי משאבים חיצוניים (נטפרי): רק vendor/ ו-fonts/. */
+:root {
+  --ink: #1d2b36; --muted: #5b6b78; --line: #d7dee5; --bg: #f5f7f9; --card: #ffffff;
+  --brand: #003048; --brand-2: #0b5d7a; --ok: #1f7a3d; --warn: #b26a00; --bad: #b3261e; --check: #8a4fb8;
+  --radius: 10px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: 'Heebo', system-ui, sans-serif; font-size: 15px; }
+body.mv-page { min-height: 100vh; }
+.mv-bar { display: flex; align-items: center; gap: 12px; padding: 12px 18px; background: var(--brand); color: #fff; position: sticky; top: 0; z-index: 5; }
+.mv-bar h1 { font-size: 19px; margin: 0; flex: 1; font-weight: 600; }
+.mv-iconbtn { color: #fff; text-decoration: none; border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 10px; font-size: 14px; }
+.mv-banner { background: var(--warn); color: #fff; text-align: center; padding: 6px; font-size: 14px; }
+.mv-wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+.mv-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
+.mv-center { text-align: center; color: var(--muted); padding: 40px 16px; }
+.mv-err { border-color: var(--bad); color: var(--bad); }
+.mv-msg { font-size: 14px; color: var(--muted); min-height: 1.2em; margin: 6px 0; }
+.mv-msg.bad { color: var(--bad); } .mv-msg.ok { color: var(--ok); }
+h2 { font-size: 17px; margin: 0 0 10px; color: var(--brand); }
+h3 { font-size: 15px; margin: 0 0 6px; }
+
+/* כפתורים ושדות */
+.mv-btn { font: inherit; border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; text-decoration: none; display: inline-flex; gap: 6px; align-items: center; }
+.mv-btn:hover { border-color: var(--brand-2); }
+.mv-btn:disabled { opacity: .5; cursor: not-allowed; }
+.mv-btn.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
+.mv-btn.ok { background: var(--ok); color: #fff; border-color: var(--ok); }
+.mv-btn.small { padding: 4px 9px; font-size: 13px; }
+.mv-btn.danger { color: var(--bad); }
+input[type=text], input[type=number], select, textarea {
+  font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; background: #fff; color: var(--ink); max-width: 100%;
+}
+textarea { width: 100%; min-height: 60px; resize: vertical; }
+.mv-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.mv-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 10px; }
+.mv-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.mv-tab { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 16px; cursor: pointer; }
+.mv-tab[aria-selected="true"] { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+/* טבלאות */
+.mv-table-wrap { overflow-x: auto; }
+table.mv-table { border-collapse: collapse; width: 100%; background: #fff; }
+.mv-table th, .mv-table td { border: 1px solid var(--line); padding: 6px 8px; text-align: right; vertical-align: top; }
+.mv-table th { background: #eef3f6; font-weight: 600; }
+.mv-table td.num { text-align: center; white-space: nowrap; }
+
+/* תגיות סטטוס */
+.tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.tag.pending { color: var(--muted); }
+.tag.auto { color: var(--brand-2); }
+.tag.approved { color: var(--ok); }
+.tag.correct { color: var(--ok); } .tag.partial { color: var(--warn); } .tag.wrong { color: var(--bad); } .tag.check { color: var(--check); }
+
+/* בדיקה: תמונות לצד ציונים */
+.mv-review { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.3fr); gap: 14px; align-items: start; }
+.mv-pages { display: flex; flex-direction: column; gap: 10px; max-height: 80vh; overflow: auto; }
+.mv-pages img { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.mv-q { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin-bottom: 10px; background: #fff; }
+.mv-q.is-check { border-color: var(--check); box-shadow: inset 4px 0 0 var(--check); }
+.mv-q .qtext { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+.mv-q .reason { font-size: 14px; margin: 6px 0; }
+.mv-q .sub { font-size: 13px; color: var(--muted); }
+.mv-q .grade-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.mv-q input.score { width: 90px; }
+.mv-unclear { color: var(--warn); font-size: 13px; }
+.mv-progress { height: 10px; background: #e5ebf0; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+.mv-progress > div { height: 100%; background: var(--brand-2); width: 0; transition: width .2s; }
+
+/* שאלות במבחן */
+.mv-qrow { display: grid; grid-template-columns: 52px 1fr 1fr 1fr 80px 40px; gap: 8px; margin-bottom: 10px; align-items: start; }
+.mv-qrow textarea { min-height: 52px; }
+.mv-qrow .n { font-weight: 700; color: var(--brand); padding-top: 8px; text-align: center; }
+.mv-qrow .rm { margin-top: 4px; }
+.mv-qhead { display: grid; grid-template-columns: 52px 1fr 1fr 1fr 80px 40px; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+
+@media (max-width: 860px) {
+  .mv-review { grid-template-columns: 1fr; }
+  .mv-pages { max-height: none; }
+  .mv-qrow, .mv-qhead { grid-template-columns: 40px 1fr; }
+  .mv-qrow > :nth-child(n+3) { grid-column: 2; }
+  .mv-qhead > :nth-child(n+3) { display: none; }
+}
+
+/* הדפסה: רק משוב לתלמיד */
+.print-only { display: none; }
+@media print {
+  .no-print { display: none !important; }
+  body.mv-page { background: #fff; }
+  body.printing-feedback #printArea { display: block; }
+  #printArea { padding: 18mm; font-size: 13pt; }
+  .fb-sheet { page-break-after: always; }
+  .fb-sheet:last-child { page-break-after: auto; }
+  .fb-q { border-bottom: 1px solid #bbb; padding: 6px 0; }
+}
+
+[hidden]{display:none !important;}
