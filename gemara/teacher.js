@@ -153,12 +153,14 @@
       '<label><input type="checkbox" id="f_reveal"' + (cur.answer && cur.answer.opts && cur.answer.opts.reveal === false ? '' : ' checked') + '> אפשר לתלמידים לצפות בתשובות (הכפתור "הצג את התשובות" מופיע אחרי הבדיקה הראשונה, והצפייה לא מורידה ציון)</label>' +
       '<label><input type="checkbox" id="f_practice"' + (GM.isPractice(cur.answer) ? ' checked' : '') + '> תרגול חופשי (בלי פתרון ובלי ציון — התלמיד עושה והרב רואה את העבודה)</label>' +
       '<label><input type="checkbox" id="f_active"' + (cur.active ? ' checked' : '') + '> הסוגיה פעילה (התלמידים יכולים לפתוח אותה בקוד)</label><small id="activeHint" class="gm-lbl"></small></div>' +
-      '<h3 class="gm-section-title">בניית הפתרון</h3><p class="gm-hintline">עובדים כמו התלמיד: חילוק, אפיון וקישור. בשלב 4 אפשר לכתוב ביאורים. הפתרון הזה הוא מה שהתלמידים נבדקים מולו.</p>' +
+      '<h3 class="gm-section-title">בניית הפתרון</h3><p class="gm-hintline" id="buildHint"></p>' +
       '<div style="margin-bottom:10px"><button class="gm-btn" id="build"><i class="bi bi-play-fill"></i> <span id="buildT">התחל לבנות פתרון</span></button></div><div id="edRoot"></div>' +
       '<div class="gm-foot-btns" style="margin-top:14px"><button class="gm-btn gm-btn-primary gm-btn-big" id="save"><i class="bi bi-check-lg"></i> שמור</button>' +
       '<button class="gm-btn" id="prev"><i class="bi bi-eye"></i> תצוגה מקדימה כמו תלמיד</button></div>' +
       '<div id="saveMsg" class="gm-msg" role="status"></div></div>';
     $('#f_mode').value = cur.mode;
+    $('#f_mode').addEventListener('change', refreshBuildHint);
+    refreshBuildHint();
     $('#bk').addEventListener('click', function () { showList(); });
     $('#build').addEventListener('click', build);
     $('#save').addEventListener('click', save);
@@ -169,6 +171,14 @@
     renderCode();
     if (cur.id && hasSolution(cur.answer)) build(true);
     refreshActive();   // סוגיה קיימת: העורך נפתח עם הפתרון השמור
+  }
+
+  // הסבר "בניית הפתרון" לפי המצב: בצורת הדף העבודה שונה מהמצבים הישנים
+  function refreshBuildHint() {
+    var h = $('#buildHint'), m = $('#f_mode'); if (!h || !m) return;
+    h.textContent = isPageMode(m.value)
+      ? 'לחיצה על מילה מסמנת התחלה של נושא, שלב או מהלך. בוחרים סוג מהלך, וכותבים כותרות לנושא ולשלב. הפתרון הזה הוא מה שהתלמידים נבדקים מולו.'
+      : 'עובדים כמו התלמיד: חילוק, אפיון וקישור. בשלב 4 אפשר לכתוב ביאורים. הפתרון הזה הוא מה שהתלמידים נבדקים מולו.';
   }
 
   function renderCode() {

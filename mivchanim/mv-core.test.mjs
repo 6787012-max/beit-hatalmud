@@ -24,6 +24,42 @@ test('parseJsonLoose מחלץ JSON מתוך גדר markdown ומלל', () => {
   assert.deepEqual(o, { a: 1, b: [2] });
 });
 
+test('parseJsonLoose: JSON ואחריו מלל עם סוגריים', () => {
+  const o = MV.parseJsonLoose('{"a":1}\nהערה: {לא JSON} תודה');
+  assert.deepEqual(o, { a: 1 });
+});
+
+test('parseJsonLoose: שני אובייקטים ברצף, לוקח את הראשון', () => {
+  assert.deepEqual(MV.parseJsonLoose('{"a":1}{"b":2}'), { a: 1 });
+  assert.deepEqual(MV.parseJsonLoose('{"a":1}\n{"b":2}'), { a: 1 });
+});
+
+test('parseJsonLoose: עם validate לוקח את הראשון שעובר אימות', () => {
+  const v = (o) => { if (!o.questions) throw new Error('no'); return o; };
+  assert.deepEqual(MV.parseJsonLoose('{"x":1}\n{"questions":[1]}', v), { questions: [1] });
+  assert.throws(() => MV.parseJsonLoose('{"x":1}', v));
+});
+
+test('parseJsonLoose: גדרות ```json', () => {
+  assert.deepEqual(MV.parseJsonLoose('```json\n{"a":"b"}\n```'), { a: 'b' });
+});
+
+test('parseJsonLoose: מחרוזת עם } ו-escape בתוכה', () => {
+  const o = MV.parseJsonLoose('{"t":"שלום } ו-{ \\"ציטוט\\" \\\\","n":2} אחרי');
+  assert.equal(o.n, 2);
+  assert.equal(o.t, 'שלום } ו-{ "ציטוט" \\');
+});
+
+test('parseJsonLoose: כמה parts מחוברים בשורה חדשה', () => {
+  const parts = [{ text: '{"a":1}' }, { text: '{"b":2}' }];
+  const text = parts.map((p) => p.text).join('\n');
+  assert.deepEqual(MV.parseJsonLoose(text), { a: 1 });
+});
+
+test('parseJsonLoose: אובייקט שבור ואחריו תקין', () => {
+  assert.deepEqual(MV.parseJsonLoose('{"a":}\n{"b":2}'), { b: 2 });
+});
+
 test('parseJsonLoose זורק שגיאה בלי JSON', () => {
   assert.throws(() => MV.parseJsonLoose('אין פה כלום'));
 });

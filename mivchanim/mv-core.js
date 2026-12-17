@@ -9,12 +9,42 @@
   var STATUS_HE = { pending: 'ממתין', auto: 'נבדק אוטומטית', approved: 'אושר על ידי הרב' };
 
   // ---------- JSON מהמודל ----------
-  // המודל לפעמים עוטף ב-```json או מוסיף מלל. מחלצים את האובייקט הראשון והאחרון.
-  function parseJsonLoose(text) {
-    var t = String(text || '').replace(/```(?:json)?/gi, '').trim();
-    var a = t.indexOf('{'), b = t.lastIndexOf('}');
-    if (a < 0 || b <= a) throw new Error('לא נמצא JSON בתשובה');
-    return JSON.parse(t.slice(a, b + 1));
+  // המודל לפעמים עוטף ב-```json, מוסיף מלל, או מחזיר כמה אובייקטים ברצף.
+  // סורקים ספירת סוגריים שמתחשבת במחרוזות ובתווי escape, ומחזירים כל אובייקט שלם שמתפענח.
+  function extractJsonObjects(text) {
+    var t = String(text || '').replace(/```(?:json)?/gi, '');
+    var out = [], i = 0;
+    while (i < t.length) {
+      var a = t.indexOf('{', i);
+      if (a < 0) break;
+      var depth = 0, inStr = false, esc = false, end = -1;
+      for (var k = a; k < t.length; k++) {
+        var ch = t[k];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (depth === 0) { end = k; break; } }
+      }
+      if (end < 0) break;
+      try { out.push(JSON.parse(t.slice(a, end + 1))); i = end + 1; }
+      catch (e) { i = a + 1; }
+    }
+    return out;
+  }
+
+  // validate (אופציונלי): מחזיר את התוצאה של הראשון שעובר אימות. בלי validate: האובייקט הראשון התקין.
+  function parseJsonLoose(text, validate) {
+    var objs = extractJsonObjects(text);
+    if (!objs.length) throw new Error('לא נמצא JSON בתשובה');
+    if (typeof validate !== 'function') return objs[0];
+    var lastErr = null;
+    for (var j = 0; j < objs.length; j++) {
+      try { return validate(objs[j]); } catch (e) { lastErr = e; }
+    }
+    throw lastErr;
   }
 
   function toNum(x) {
@@ -238,7 +268,7 @@
 
   var api = {
     VERDICTS: VERDICTS, VERDICT_HE: VERDICT_HE, STATUS_HE: STATUS_HE,
-    parseJsonLoose: parseJsonLoose, clampScore: clampScore, normalizeQuestions: normalizeQuestions,
+    parseJsonLoose: parseJsonLoose, extractJsonObjects: extractJsonObjects, clampScore: clampScore, normalizeQuestions: normalizeQuestions,
     validateRead: validateRead, validateGrade: validateGrade,
     buildReadPrompt: buildReadPrompt, buildGradePrompt: buildGradePrompt,
     finalScore: finalScore, submissionTotal: submissionTotal, summarize: summarize,

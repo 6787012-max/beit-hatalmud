@@ -76,7 +76,9 @@
     }
     var c = (d.candidates || [])[0] || {};
     if (c.finishReason === 'MAX_TOKENS') throw new Error('התשובה נחתכה (מגבלת אורך). נסה להעלות פחות עמודים בכל פעם.');
-    var text = ((c.content || {}).parts || []).map(function (p) { return p.text || ''; }).join('').trim();
+    // מדלגים על חלקי חשיבה (thought) ועל חלקים בלי טקסט (למשל thoughtSignature)
+    var text = ((c.content || {}).parts || []).filter(function (p) { return p && !p.thought && typeof p.text === 'string'; })
+      .map(function (p) { return p.text; }).join('\n').trim();
     if (!text) throw new Error('לא התקבלה תשובה מהמודל');
     return text;
   }
@@ -91,7 +93,7 @@
     for (;;) {
       try {
         var text = await callGemini(parts, opts);
-        return validate(MV.parseJsonLoose(text));
+        return MV.parseJsonLoose(text, validate);
       } catch (e) {
         lastErr = e;
         if (e.quota || /נחתכה/.test(String(e.message))) break;
@@ -104,7 +106,7 @@
           }
           break;
         }
-        if (parseRetry < 1) { parseRetry++; continue; }
+        if (parseRetry < 2) { parseRetry++; continue; }
         break;
       }
     }
