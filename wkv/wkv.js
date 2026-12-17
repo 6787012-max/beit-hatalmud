@@ -898,7 +898,7 @@
         const nb = nbw(pt);
         (sp.dash + m[2]).split(/(\s+)/).forEach(w => {
           if (!w) return;
-          if (/^\s+$/.test(w)) s += R(' ', Object.assign({ u: true }, o));
+          if (/^\s+$/.test(w)) s += R('\u00a0', Object.assign({ u: true }, o));
           else s += R(' '.repeat(Math.max(1, Math.round(measure(w, false, pt * 96 / 72, fam) / nb))), Object.assign({ u: true }, o));
         });
         if (m[3]) s += R(m[3], o);
@@ -917,12 +917,12 @@
     const px = pt * 96 / 72, nb = measureBody(' ', px, true) || 4, o = { sz: pt * 2, b: true };
     let runs = R(lbl + ' ', o);
     String(title).split(/\s+/).filter(Boolean).forEach((w, i) => {
-      if (i) runs += R(' ', Object.assign({ u: true }, o));
+      if (i) runs += R('\u00a0', Object.assign({ u: true }, o));
       runs += R(' '.repeat(Math.max(1, Math.round(measureBody(w, px, true) / nb))), Object.assign({ u: true }, o));
     });
     return runs;
   }
-  function sqRun(k) { return R(k ? ' ' + k + ' ' : '    ', { b: true, sz: 24, bdr: true }); }
+  function sqRun(k) { return R(k ? ' ' + k + ' ' : '   ', { b: true, sz: 22, bdr: true }); }
   const SECT_COMMON = (cols, type) =>
     // סדר לפי הסכמה של OOXML: הפניות לכותרות קודם, אחר כך type, ואז pgSz (סדר שגוי גורם לוורד להתלונן על תוכן לא קריא)
     `<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>${type ? `<w:type w:val="${type}"/>` : ''}` +
@@ -997,13 +997,14 @@
     const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     const noB = '<w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/></w:tcBorders>';
     const cell = (w, inner) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${noB}<w:vAlign w:val="bottom"/></w:tcPr>${inner}</w:tc>`;
-    const sp = mm2tw(7), wd = mm2tw(40), mid = CW - 2 * (sp + wd);
+    // לפי קובץ הרב: טבלה של 8505 (40 | 70 | 40 מ"מ), ממורכזת בדף. המילים במרכז התאים החיצוניים
+    const wd = 2268, mid = 3969, TW = 2 * wd + mid;
     const sup = { font: HEAD_FONT, sz: 20, sup: true };
     const c = P(R(S.chapter, sup), { jc: 'center' }) + P(R(`נושא ${topicNum(S.number)} – ${S.title}`, sup), { jc: 'center' });
     const word = t => P(R(t, { font: HEAD_FONT, sz: 32 }), { jc: 'center' });
     // בטבלה עם bidiVisual התא הראשון הוא הימני
-    const tbl = `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="${CW}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${sp}"/><w:gridCol w:w="${wd}"/><w:gridCol w:w="${mid}"/><w:gridCol w:w="${wd}"/><w:gridCol w:w="${sp}"/></w:tblGrid><w:tr>` +
-      cell(sp, P('', {})) + cell(wd, word(S.hw1 || 'וקשרתם')) + cell(mid, c) + cell(wd, word(S.hw2 || 'וכתבתם')) + cell(sp, P('', {})) + '</w:tr></w:tbl>';
+    const tbl = `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="${TW}" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${wd}"/><w:gridCol w:w="${mid}"/><w:gridCol w:w="${wd}"/></w:tblGrid><w:tr>` +
+      cell(wd, word(S.hw1 || 'וקשרתם')) + cell(mid, c) + cell(wd, word(S.hw2 || 'וכתבתם')) + '</w:tr></w:tbl>';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${ns}>${tbl}${P('', { line: 120 })}</w:hdr>`;
   }
   // כותרת תחתונה לפי הקובץ של הרב: תיבת מקרא קטנה (10 ס"מ, ממורכזת) ומספר עמוד מתחתיה (שדה PAGE)

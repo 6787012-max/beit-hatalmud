@@ -63,7 +63,7 @@
 .wkv-root .sheet-mark{display:none;position:absolute;top:4mm;left:6mm;font:700 11px "Segoe UI";color:#b00;border:1px solid #b00;padding:1px 6px;border-radius:3px}
 .wkv-root .ptable{width:100%;border-collapse:collapse;table-layout:fixed}
 .wkv-root .ptable td{padding:0;vertical-align:top}
-.wkv-root .phead{display:grid;grid-template-columns:7mm 40mm minmax(0,1fr) 40mm 7mm;align-items:end;margin-bottom:5mm}
+.wkv-root .phead{display:grid;grid-template-columns:40mm minmax(0,1fr) 40mm;width:150mm;max-width:none;margin-inline:calc((100% - 150mm) / 2);align-items:end;margin-bottom:5mm}
 .wkv-root .phead .w{font:400 16pt var(--wk-head);text-align:center;white-space:nowrap}
 .wkv-root .phead .c{text-align:center;font-size:6.7pt;line-height:1.35;transform:translateY(-1.4mm)}
 /* משנה: תיבה ממורכזת ברוחב 111 מ"מ, Times New Roman 12 (כמו בקובץ של הרב) */
@@ -88,7 +88,7 @@
 .wkv-root h2.sh{border:1.3px solid #000;font:700 12pt var(--wk-body);text-align:center;margin:0 0 2mm;padding:.4mm 2mm;break-after:avoid;position:relative}
 .wkv-root h2.sh .lbl{margin-inline-end:.3em}
 .wkv-root .line{display:flex;align-items:flex-start;gap:.35em;margin-bottom:1.6mm;break-inside:avoid;position:relative}
-.wkv-root .sq{flex:none;width:1.25em;height:1.25em;margin-top:.12em;border:1.3px solid #000;text-align:center;font:700 11pt/1.15em var(--wk-body);cursor:pointer;user-select:none;background:#fff}
+.wkv-root .sq{flex:none;width:1.1em;height:1.1em;margin-top:.15em;border:1.3px solid #000;text-align:center;font:700 10pt/1.1em var(--wk-body);cursor:pointer;user-select:none;background:#fff}
 .wkv-root .sq.sug{border:1.3px dashed #a4161a;color:#a4161a}
 .wkv-root.mode-closed .sq:hover{background:#ffe9a8}
 .wkv-root.mode-open .sq{cursor:default}
