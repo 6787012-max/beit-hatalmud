@@ -1,5 +1,13 @@
 # CLAUDE.md — beit-hatalmud
 
+## בודק מבחנים — `mivchanim/` (2026-12-17, מיגרציה `migration_mivchanim.sql`)
+- כלי לצוות בלבד: מסך `mivchanim/index.html` (קישור מהאתר הראשי לא נוסף כאן; להוסיף `index.html`/`sw.js` ידנית).
+- **טבלאות `ex_*`** (`ex_exams`, `ex_submissions`, `ex_pages`, `ex_grade_log`): RLS לפי `is_staff()`, anon ו-public בלי הרשאה. דפי הגשה נשמרים כ-base64 בטבלה נפרדת `ex_pages` (כמו `student_photos`), כי קישור חתום נחסם בנטפרי.
+- **AI:** קריאה (`read`) ואז בדיקה (`grade`) בשתי קריאות ל-`gemini-2.5-flash` דרך `window.cv3call` (פרוקסי `ai`). `thinkingBudget` 0 לקריאה ו-1024 לבדיקה. **כל מבחן דורש 2 קריאות לתלמיד**, וזה נספר במכסה היומית של הפרוקסי (200).
+- **לוגיקה טהורה** ב-`mivchanim/mv-core.js` (פירוק JSON, אימות, ציונים, CSV). בדיקות: `node mivchanim/mv-core.test.mjs`.
+- ה-AI לא מייצר תשובות נכונות. התשובה והעיקרון נכתבים על ידי הרב. ציון הרב גובר על ציון המודל ונרשם ב-`ex_grade_log`.
+- ⚠️ `vendor/pdf.min.js` ו-`vendor/pdf.worker.min.js` הם pdf.js 3.11.174 (cdnjs, Apache-2.0).
+
 ## מסך הלובי + פאנל ניהול (2026-08-24)
 מחליף את `מסך לובי וידאו.html` שישב בשולחן העבודה עם סדר יום קשיח בקוד (הקובץ הישן הושאר במקומו).
 - **`lobby/screen.html`** = התצוגה, **`lobby/lobby_server.py`** = שרת מקומי (פורט 8484) שמגיש אותה

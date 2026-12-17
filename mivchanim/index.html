@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>בודק מבחנים — מסך הצוות</title>
+  <meta name="theme-color" content="#003048">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link href="../vendor/heebo.css" rel="stylesheet">
+  <link rel="stylesheet" href="../vendor/bootstrap-icons.css">
+  <link rel="stylesheet" href="mv.css?v=20261217a">
+</head>
+<body class="mv-page">
+  <div id="modeBanner" class="mv-banner" hidden>מצב הדגמה: אין חיבור לשרת, שום דבר לא נשמר</div>
+  <header class="mv-bar no-print">
+    <h1><i class="bi bi-clipboard-check"></i> בודק מבחנים</h1>
+    <a class="mv-iconbtn" href="../index.html"><i class="bi bi-box-arrow-in-left"></i> האתר הראשי</a>
+  </header>
+
+  <main class="mv-wrap no-print" id="app" aria-live="polite">
+    <div class="mv-panel mv-center"><i class="bi bi-hourglass-split"></i> טוען…</div>
+  </main>
+
+  <div id="printArea" class="print-only"></div>
+
+  <script src="../js/config.js"></script>
+  <script src="../js/session-store.js"></script>
+  <script src="../vendor/supabase.js"></script>
+  <script src="../js/supabase.js"></script>
+  <script src="../js/ai-proxy.js"></script>
+  <script src="../vendor/pdf.min.js"></script>
+  <script src="mv-core.js?v=20261217a"></script>
+  <script src="mv.js?v=20261217a"></script>
+</body>
+</html>
