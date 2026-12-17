@@ -133,6 +133,7 @@
   function showEdit(s) {
     destroyEditor();
     libCredit = !!(s && s.answer && s.answer.opts && s.answer.opts.credit);
+    scanCodes = (s && s.answer && Array.isArray(s.answer.scan)) ? s.answer.scan.slice() : null;
     cur = s ? Object.assign({}, s) : { id: null, title: '', source: '', body: '', mode: GM.DEFAULT_MODE, show_hints: true, check_each_step: true, instructions: '', answer: null, active: false, task_code: null };
     app.innerHTML = '<div class="gm-panel"><div style="display:flex;gap:10px;align-items:center;margin-bottom:12px"><button class="gm-btn gm-btn-sm" id="bk"><i class="bi bi-chevron-right"></i> חזרה לרשימה</button><h2 style="margin:0;flex:1">' + (s ? 'עריכת סוגיה' : 'סוגיה חדשה') + '</h2><span id="codeBox"></span></div>' +
       '<div class="gm-row"><div class="gm-field"><label class="gm-lbl" for="f_title">כותרת</label><input type="text" id="f_title" maxlength="200" value="' + esc(cur.title) + '"></div>' +
@@ -195,6 +196,8 @@
 
   // ---------- ספרייה מובנית (מקומית, בלי רשת) ----------
   var lib = { texts: [], t: null, flat: [], s: -1, e: -1, phase: 0, lastAuto: '' };
+  // צורת הדף מסריקה: קודי העמודים שבתיבה (לפי הסדר), או null לטקסט רגיל
+  var scanCodes = null;
   async function initLibrary() {
     var msg = $('#sf_msg');
     try { await window.GM_TEXTS_READY; } catch (_) {}
@@ -225,7 +228,7 @@
     lib.flat = []; lib.s = lib.e = -1; lib.phase = 0;
     for (var pi = a; pi <= b; pi++) {
       var pg = lib.t.pages[pi];
-      pg.segments.forEach(function (tx, si) { lib.flat.push({ pi: pi, daf: pg.daf, amud: pg.amud, si: si, text: tx }); });
+      pg.segments.forEach(function (tx, si) { lib.flat.push({ pi: pi, daf: pg.daf, amud: pg.amud, si: si, text: tx, code: pg.code || null }); });
     }
     $('#lib_segs').innerHTML = lib.flat.map(function (x, i) {
       var w = x.text.split(' '), ex = w.slice(0, 16).join(' ') + (w.length > 16 ? '…' : '');
@@ -247,14 +250,27 @@
       var ok = await GM.modal({ title: 'להחליף את הטקסט?', html: '<p>בתיבת הטקסט כבר יש טקסט. הטקסט שנבחר יחליף אותו.</p>', buttons: [{ t: 'כן, החלף', v: true, primary: true }, { t: 'ביטול', v: false }] });
       if (!ok) return;
     }
-    var segs = lib.flat.slice(lib.s, lib.e + 1), first = segs[0], last = segs[segs.length - 1];
+    var segs = lib.flat.slice(lib.s, lib.e + 1);
+    if (lib.t.scan) {
+      // סריקה: בוחרים עמודים שלמים. מהעמוד של הקטע הראשון עד סוף העמוד של הקטע האחרון
+      var pFrom = lib.flat[lib.s].pi, pTo = lib.flat[lib.e].pi;
+      segs = lib.flat.filter(function (x) { return x.pi >= pFrom && x.pi <= pTo; });
+    }
+    var first = segs[0], last = segs[segs.length - 1];
+    scanCodes = null;
+    if (lib.t.scan) {
+      scanCodes = [];
+      segs.forEach(function (x) { if (x.code && scanCodes.indexOf(x.code) < 0) scanCodes.push(x.code); });
+      $('#f_mode').value = 'page';
+      refreshBuildHint();
+    }
     $('#f_body').value = libText(segs, lib.t);
     var src = lib.t.tractate + ' ' + GM.pageLabel(first.daf, first.amud) + (first.pi === last.pi ? '' : ' - ' + GM.pageLabel(last.daf, last.amud));
     var sEl = $('#f_source');
     if (!sEl.value.trim() || sEl.value === lib.lastAuto) sEl.value = src;
     lib.lastAuto = src;
     if (!$('#f_title').value.trim()) $('#f_title').value = src;
-    libCredit = true;
+    libCredit = !lib.t.scan;   // בצורת סריקה אין נוסח מהספרייה, ולכן אין שורת קרדיט
     refreshActive();
     say(msg, 'הטקסט הוכנס לתיבה. אפשר לערוך אותו, ואז לבנות פתרון.', 'ok');
   }
@@ -275,7 +291,7 @@
   // ---------- עורך הפתרון ----------
   function sugyaFromForm() {
     var v = formVals();
-    return { title: v.title || 'ללא כותרת', body: v.body, mode: v.mode, show_hints: v.show_hints, check_each_step: v.check_each_step, instructions: v.instructions, source: v.source, credit: libCredit };
+    return { title: v.title || 'ללא כותרת', body: v.body, mode: v.mode, show_hints: v.show_hints, check_each_step: v.check_each_step, instructions: v.instructions, source: v.source, credit: libCredit, scan: scanCodes ? scanCodes.slice() : null };
   }
   async function build(silent) {
     var v = formVals();
@@ -324,6 +340,8 @@
       }
     } else answer = {};
     if (!hasSolution(answer)) answer = {};
+    // צורת הדף מסריקה: קודי העמודים נשמרים בתשובה (בשאר הסוגיות לא)
+    if (scanCodes) answer.scan = scanCodes.slice(); else if (answer.scan) delete answer.scan;
     if (libCredit) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { credit: 'wd' });
     var practice = v.practice;
     if (practice) answer.opts = Object.assign({ explain: true, explainEarly: false }, answer.opts || {}, { practice: true });

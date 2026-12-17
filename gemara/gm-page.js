@@ -50,6 +50,31 @@
   function cut(t) { return String(t == null ? '' : t).replace(/\s+/g, ' ').trim().slice(0, 120); }
   function byStart(a, b) { return a.start - b.start; }
   GM.pageEmpty = function () { return { v: 2, nushaot: [], moves: [] }; };
+  // קודי עמודי סריקה (צורת הדף מסריקה), למשל bm-33b, לפי הסדר של העמודים בסוגיה
+  function scanList(v) {
+    if (!Array.isArray(v)) return null;
+    var out = [];
+    v.forEach(function (c) {
+      c = String(c == null ? '' : c);
+      if (/^bm-\d{1,3}[ab]$/.test(c) && out.indexOf(c) < 0 && out.length < 40) out.push(c);
+    });
+    return out.length ? out : null;
+  }
+  GM.scanList = scanList;
+  // נתוני עמוד סריקה (words.json): נטענים פעם אחת לכל עמוד
+  GM.scanCache = {};
+  GM.scanPending = {};
+  GM.scanLoad = function (code) {
+    if (GM.scanCache[code]) return Promise.resolve(GM.scanCache[code]);
+    if (GM.scanPending[code]) return GM.scanPending[code];
+    GM.scanPending[code] = fetch('scan/' + code + '/words.json', { cache: 'force-cache' }).then(function (r) {
+      if (!r.ok) throw new Error('scan ' + r.status);
+      return r.json();
+    }).then(function (d) {
+      GM.scanCache[code] = d; delete GM.scanPending[code]; return d;
+    }, function (e) { delete GM.scanPending[code]; throw e; });
+    return GM.scanPending[code];
+  };
   GM.pageClean = function (w, n) {
     w = w || {};
     var out = { v: 2, nushaot: [], moves: [] }, seenN = {}, seenM = {};
@@ -71,6 +96,8 @@
     out.moves.sort(byStart);
     if (w.opts && typeof w.opts === 'object') out.opts = { reveal: w.opts.reveal !== false, practice: w.opts.practice === true || w.opts.practice === 'true' };
     if (w.practice === true) out.practice = true;
+    var sc = scanList(w.scan);
+    if (sc) out.scan = sc;
     return out;
   };
   // פתרון שלם: לפחות מהלך אחד (כל מהלך עם סוג). נושא ושלב לא חובה.
@@ -132,6 +159,8 @@
     var P = this.parsed = GM.pageParse(this.sugya.body);
     this.lines = P.pages; this.words = P.words; this.n = P.n;
     var ans = this.sugya.answer || {};
+    this.scanCodes = scanList(this.sugya.scan) || scanList(ans.scan);   // צורת הדף מסריקה: עמוד לכל קוד
+    this.zoom = 1; this.scanErr = false; this._scanLoading = false;
     this.practice = this.role === 'student' && GM.isPractice(ans);
     var hasSol = !!(ans && (Array.isArray(ans.moves) || Array.isArray(ans.nushaot)));
     this.sol = hasSol ? GM.pageClean(ans, this.n) : null;
@@ -158,6 +187,7 @@
   GM.Page = Page;
 
   P.destroy = function () {
+    this._dead = true;
     clearInterval(this._timer);
     this.root.removeEventListener('click', this._h.click);
     this.root.removeEventListener('keydown', this._h.key);
@@ -237,6 +267,7 @@
       var a = act.getAttribute('data-act');
       if (a === 'master') { this.showMaster = true; this.render(); return; }
       if (a === 'mine') { this.showMaster = false; this.render(); return; }
+      if (a === 'zoom') { this.zoom = +act.getAttribute('data-z') || 1; this.render(); return; }
       if (a === 'undo') this.undo();
       else if (a === 'check') this.doCheck();
       else if (a === 'submit') this.doSubmit();
@@ -354,7 +385,144 @@
       '<div class="gm-pg-help" aria-live="polite">' + esc(this.role === 'student' && this.practice ? 'תרגול חופשי: בלי בדיקה ובלי ציון. ' : '') + esc(toolHint(this.tool)) + '</div></div>';
   };
 
+  // ---------- צורת הדף מסריקה: כל עמוד הוא תמונה מהסריקה, ומעליה תיבה שקופה לכל מילה ----------
+  // השורות, המילים והתיבות מ-words.json של העמוד (כתובות יחסיות 0-1). הסימון נשמר לפי אינדקס המילה בסוגיה, כמו בצורת הדף הרגילה.
+  P.scanLoadAll = function () {
+    var self = this, need = (this.scanCodes || []).filter(function (c) { return !GM.scanCache[c]; });
+    if (!need.length || this._scanLoading || this.scanErr) return;
+    this._scanLoading = true;
+    Promise.all(need.map(function (c) { return GM.scanLoad(c); })).then(function () {
+      self._scanLoading = false;
+      if (!self._dead) self.render();
+    }, function () {
+      self._scanLoading = false; self.scanErr = true;
+      if (!self._dead) self.render();
+    });
+  };
+
+  P.scanHtml = function (res) {
+    var self = this, master = this.isMaster(), role = this.role;
+    var w = master ? this.sol : this.work, S = this.sol;
+    var edit = !this.readOnly && role !== 'compare' && !master;
+    var showGhost = !!(res && S && (S.opts ? S.opts.reveal !== false : true));
+    var zoom = this.zoom || 1;
+    var head = '';
+    if (this.sugya.source || this.sugya.title) head = '<header class="gm-sheet-head"><b>' + esc(this.sugya.title || '') + '</b>' + (this.sugya.source ? ' <span>· ' + esc(this.sugya.source) + '</span>' : '') + '</header>';
+    var bar = '<div class="gm-scan-bar" role="toolbar" aria-label="גודל התצוגה">' + [1, 1.5, 2].map(function (z) {
+      return '<button type="button" class="gm-btn gm-btn-sm' + (zoom === z ? ' on' : '') + '" data-act="zoom" data-z="' + z + '" aria-pressed="' + (zoom === z) + '">' + Math.round(z * 100) + '%</button>';
+    }).join('') + '<span class="gm-scan-hint">הגדילו לקריאה טובה יותר. בטלפון גוללים לצדדים.</span></div>';
+    var legend = '<footer class="gm-pg-legend" aria-label="מקרא">' + GM.PAGE_TYPES.map(function (t) { return '<span class="gm-lg"><b style="--c:' + t.color + '">' + esc(t.letter) + '</b> ' + esc(t.name) + '</span>'; }).join('') + '</footer>';
+    var wrapOpen = '<div class="gm-sheet gm-pg gm-scan-sheet' + (edit ? ' gm-pg-edit' : '') + '" dir="rtl" aria-label="דף הסוגיה">';
+    if (this.scanErr) return wrapOpen + head + '<div class="gm-msg gm-msg-err" role="alert">הסריקה של הדף לא נטענה. רעננו את העמוד ונסו שוב.</div></div>';
+    var codes = this.scanCodes || [];
+    if (codes.some(function (c) { return !GM.scanCache[c]; })) {
+      this.scanLoadAll();
+      return wrapOpen + head + '<div class="gm-chart-empty" role="status">טוען את הדף…</div></div>';
+    }
+    // התאמה: כל עמוד בטקסט מול סריקה אחת (מספר שורות ומילים זהה)
+    var pages = this.lines, pgs = [], off = 0, bad = null;
+    if (pages.length !== codes.length) bad = 'מספר העמודים בטקסט (' + pages.length + ') לא תואם למספר הסריקות (' + codes.length + ').';
+    for (var k = 0; !bad && k < codes.length; k++) {
+      var d = GM.scanCache[codes[k]], nW = 0;
+      pages[k].lines.forEach(function (ln) { nW += ln.words.length; });
+      if (pages[k].lines.length !== d.lines.length || nW !== d.words.length) {
+        bad = 'העמוד ' + (pages[k].label || (k + 1)) + ' לא תואם לסריקה (שורות ' + pages[k].lines.length + ' מול ' + d.lines.length + ', מילים ' + nW + ' מול ' + d.words.length + '). בחרו את העמוד שוב מהספרייה.';
+        break;
+      }
+      pgs.push({ code: codes[k], label: pages[k].label, d: d, off: off, lines: pages[k].lines });
+      off += nW;
+    }
+    if (bad) return wrapOpen + head + '<div class="gm-msg gm-msg-err" role="alert">' + esc(bad) + '</div></div>';
+    // מיפויים לפי אינדקס מילה בסוגיה
+    var nuAt = {}, shAt = {}, mvAt = {}, letterN = {}, ghostN = {}, ghostS = {}, ghostM = {};
+    w.nushaot.forEach(function (x, k2) { nuAt[x.start] = { x: x, k: k2 }; });
+    w.nushaot.forEach(function (x, k2) { x.shlavim.forEach(function (y, j) { shAt[y.start] = { y: y, k: k2, j: j, nu: x }; }); });
+    w.moves.forEach(function (m) { mvAt[m.start] = m; });
+    if (showGhost) {
+      S.nushaot.forEach(function (x, k2) { if (res.miss['n' + x.start]) ghostN[x.start] = { x: x, k: k2 }; });
+      S.nushaot.forEach(function (x) { x.shlavim.forEach(function (y, j) { if (res.miss['s' + y.start]) ghostS[y.start] = { y: y, nu: x, j: j }; }); });
+      S.moves.forEach(function (m) { if (res.miss['m' + m.start + '|' + m.type]) ghostM[m.start] = m; });
+    }
+    function st(key) { return res ? (res.ok[key] ? ' gm-ok' : ' gm-bad') : ''; }
+    w.nushaot.forEach(function (x, k2) { letterN[k2] = LETTERS[k2] || String(k2 + 1); });
+
+    var out = '';
+    pgs.forEach(function (pg) {
+      var boxes = '', labels = '', pos = 0, lineLabels = {};
+      // שורה: מרכז אנכי באחוזים של התמונה, וסידור של תוויות באותה שורה
+      function lineY(m) { var L = pg.d.lines[m]; return (L.top + L.bottom) / 2 * 100; }
+      function labelTop(m) {
+        var n = lineLabels[m] || 0; lineLabels[m] = n + 1;
+        return lineY(m) + n * 3.6;
+      }
+      pg.lines.forEach(function (ln, m) {
+        ln.words.forEach(function (txt, j) {
+          var g = pg.off + pos, bx = pg.d.words[pos];
+          pos++;
+          var cls = 'gm-w gm-sbox';
+          var mk = '';
+          if (shAt[g]) cls += ' gm-frame' + st('s' + g);
+          if (nuAt[g] && !shAt[g]) cls += ' gm-frame-n' + st('n' + g);
+          if (self.sel === g) cls += ' gm-sel';
+          if (mvAt[g]) {
+            var mv = mvAt[g], T2 = GM.PAGE_TYPE[mv.type];
+            var mcls = res ? (res.ok['m' + g + '|' + mv.type] ? ' gm-ok' : ' gm-bad') : '';
+            cls += mcls;   // הירוק והכתום גם על התיבה עצמה
+            mk += '<sup class="gm-mk gm-scan-mk' + mcls + '" style="--c:' + T2.color + '" title="' + esc(T2.name) + '">' + esc(T2.letter) + '<span class="gm-sr"> ' + esc(T2.name) + '</span></sup>';
+          }
+          if (ghostM[g] && !mvAt[g]) {
+            var gm2 = GM.PAGE_TYPE[ghostM[g].type];
+            mk += '<sup class="gm-mk gm-scan-mk gm-ghost" style="--c:' + gm2.color + '" title="חסר אצלך: ' + esc(gm2.name) + '">' + esc(gm2.letter) + '<span class="gm-sr"> חסר: ' + esc(gm2.name) + '</span></sup>';
+          }
+          var sty = 'left:' + (bx.x0 * 100).toFixed(3) + '%;top:' + (bx.y0 * 100).toFixed(3) + '%;width:' + ((bx.x1 - bx.x0) * 100).toFixed(3) + '%;height:' + ((bx.y1 - bx.y0) * 100).toFixed(3) + '%';
+          var tab = edit ? ' tabindex="' + (g === 0 ? 0 : -1) + '" role="button" aria-label="מילה ' + (g + 1) + '"' : '';
+          boxes += '<span class="' + cls + '" data-i="' + g + '" style="' + sty + '"' + tab + '>' + mk + '</span>';
+        });
+      });
+      // תוויות: נושאים בשוליים ימין, שלבים בשוליים שמאל (בטלפון: רשימה מתחת לתמונה)
+      var seq = [];
+      for (var g2 = pg.off; g2 < pg.off + pg.d.words.length; g2++) {
+        if (nuAt[g2] || ghostN[g2] || shAt[g2] || ghostS[g2]) seq.push(g2);
+      }
+      var lineOfWord = {};
+      var acc = 0;
+      pg.lines.forEach(function (ln, m) { ln.words.forEach(function () { lineOfWord[acc++] = m; }); });
+      seq.forEach(function (g3) {
+        var m = lineOfWord[g3 - pg.off];
+        if (nuAt[g3]) {
+          var q = nuAt[g3], letter = letterN[q.k];
+          var t = edit ? '<input type="text" class="gm-ti" data-kind="n" data-k="' + q.k + '" value="' + esc(q.x.title) + '" maxlength="120" placeholder="כותרת הנושא" aria-label="כותרת נושא ' + esc(letter) + '">'
+            : (q.x.title ? '<span class="gm-nl-t">' + esc(q.x.title) + '</span>' : '');
+          labels += '<div class="gm-scan-lab gm-scan-r gm-nl' + st('n' + g3) + '" style="top:' + labelTop(m).toFixed(3) + '%"><span class="gm-nl-h">נושא ' + esc(letter) + "'</span>" + t + '</div>';
+        }
+        if (ghostN[g3]) {
+          var gq = ghostN[g3];
+          labels += '<div class="gm-scan-lab gm-scan-r gm-nl gm-ghost" style="top:' + labelTop(m).toFixed(3) + '%"><span class="gm-nl-h">נושא ' + esc(LETTERS[gq.k] || '') + "'</span><span class=\"gm-nl-t\">חסר אצלך</span></div>";
+        }
+        if (shAt[g3]) {
+          var sh = shAt[g3], nl = letterN[sh.k] || '', sl = LETTERS[sh.j] || String(sh.j + 1);
+          var ts = edit ? '<input type="text" class="gm-ti" data-kind="s" data-k="' + sh.k + '" data-j="' + sh.j + '" value="' + esc(sh.y.title) + '" maxlength="120" placeholder="כותרת השלב" aria-label="כותרת שלב ' + esc(sl) + ' בנושא ' + esc(nl) + '">'
+            : (sh.y.title ? '<span class="gm-sl-t">' + esc(sh.y.title) + '</span>' : '');
+          labels += '<div class="gm-scan-lab gm-scan-l gm-sl' + st('s' + g3) + '" style="top:' + labelTop(m).toFixed(3) + '%"><b>שלב ' + esc(sl) + "'</b>" + ts + '</div>';
+        }
+        if (ghostS[g3]) {
+          var gs = ghostS[g3];
+          labels += '<div class="gm-scan-lab gm-scan-l gm-sl gm-ghost" style="top:' + labelTop(m).toFixed(3) + '%"><b>שלב ' + esc(LETTERS[gs.j] || '') + "'</b><span class=\"gm-sl-t\">חסר אצלך</span></div>";
+        }
+      });
+      out += '<section class="gm-scan-pg" aria-label="עמוד ' + esc(pg.label || '') + '">' +
+        (pg.label ? '<h3 class="gm-scan-pgh">' + esc(pg.label) + '</h3>' : '') +
+        '<div class="gm-scan-wrap"><div class="gm-scan-stage" style="width:' + (zoom * 100) + '%">' +
+        '<div class="gm-scan-box"><img class="gm-scan-img" src="scan/' + pg.code + '/page.png" alt="דף הסריקה ' + esc(pg.label || '') + '" width="' + pg.d.image.w + '" height="' + pg.d.image.h + '" decoding="async">' +
+        '<div class="gm-scan-ov">' + boxes + '</div></div>' +
+        '<div class="gm-scan-labels">' + labels + '</div>' +
+        '</div></div></section>';
+    });
+    return wrapOpen + head + bar + '<div class="gm-pg-body gm-scan-body">' + out + '</div>' + legend + '</div>';
+  };
+
   P.sheetHtml = function (res) {
+    if (this.scanCodes) return this.scanHtml(res);
     var self = this, master = this.isMaster(), w = master ? this.sol : this.work, S = this.sol, role = this.role;
     var showGhost = !!(res && this.sol && (this.sol.opts ? this.sol.opts.reveal !== false : true));
     var edit = !this.readOnly && role !== 'compare' && !master;
