@@ -1,0 +1,131 @@
+// mishna-store.js — שכבת הנתונים של "משנה בעל פה". הקריאות לרשת הן:
+// (1) RPC ציבוריים לתלמיד (mt_get_task / mt_start_attempt / mt_finish_attempt) דרך Supabase,
+// (2) פונקציית התמלול mishna-eval (בלי JWT: האימות הוא הכרטיס של הניסיון),
+// (3) לצוות בלבד: טבלאות mt_* דרך RLS (רק מחובר עם תפקיד צוות).
+(function () {
+  'use strict';
+  var C = window.CV3 || {};
+
+  function mkErr(kind, msg) { var e = new Error(msg || kind); e.kind = kind; return e; }
+
+  // מיפוי הודעות gm_/mt_ מהמסד לעברית
+  var TEXT = {
+    mt_not_found: 'לא נמצא מבחן פעיל עם הקוד הזה.',
+    mt_bad_input: 'חסר או שגוי אחד מהפרטים (שם, כיתה או קוד).',
+    mt_attempts_over: 'מיצית את כל הניסיונות במבחן הזה.',
+    mt_rate_limited: 'נשלחו יותר מדי ניסיונות היום עם השם הזה. נסה מאוחר יותר או פנה לרב.',
+    mt_busy: 'המערכת עמוסה כרגע. נסה שוב בעוד כמה דקות.',
+    mt_ticket_invalid: 'הניסיון פג או כבר נשמר. התחל מבחן חדש.',
+    mt_ai_failed: 'התמלול לא הצליח כרגע (השירות עמוס או לא זמין). ההקלטה שמורה במכשיר, ואפשר לנסות שוב בלי להקליט מחדש.',
+    mt_cap: 'מכסת התמלול להיום נוצלה. נסה מחר או פנה לרב.',
+    mt_too_short: 'ההקלטה קצרה מדי. נסה לקרוא את כל המשנה.'
+  };
+
+  function classify(e) {
+    var m = String((e && (e.message || e.error_description || e.msg)) || e || '');
+    var k = m.match(/mt_[a-z_]+/);
+    if (k) return mkErr(k[0], TEXT[k[0]] || m);
+    if (/fetch|network|load failed|failed to|timeout|aborted/i.test(m)) return mkErr('network', m);
+    return mkErr('server', m);
+  }
+  var ERR = {
+    network: 'אין חיבור. בדוק את החיבור ונסה שוב.',
+    server: 'משהו השתבש בשרת. נסה שוב עוד רגע.'
+  };
+
+  function sb() {
+    if (!window.sb) throw mkErr('network', 'no client');
+    return window.sb;
+  }
+  async function rpc(name, args) {
+    var r;
+    try { r = await sb().rpc(name, args); } catch (e) { throw classify(e); }
+    if (r.error) throw classify(r.error);
+    return r.data;
+  }
+  async function table(q) {
+    var r;
+    try { r = await q; } catch (e) { throw classify(e); }
+    if (r.error) throw classify(r.error);
+    return r.data;
+  }
+
+  // ---------- תלמיד ----------
+  var S = {};
+  S.getTask = function (code, name) { return rpc('mt_get_task', { p_code: code, p_name: name || '' }); };
+  S.startAttempt = function (code, name, cls) {
+    return rpc('mt_start_attempt', { p_code: code, p_name: name, p_class: cls || '' });
+  };
+  S.finish = function (ticket, result, focus) {
+    return rpc('mt_finish_attempt', { p_ticket: ticket, p_result: result, p_focus: focus | 0 });
+  };
+  // תמלול: POST ל-Edge Function. מחזיר {transcript, audioStored} או זורק שגיאה עם kind מהשרת.
+  S.evaluate = async function (ticket, wavB64) {
+    if (!C.SUPABASE_URL) throw mkErr('network', 'no url');
+    var r;
+    try {
+      r = await fetch(C.SUPABASE_URL + '/functions/v1/mishna-eval', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY || '', Authorization: 'Bearer ' + (C.SUPABASE_ANON_KEY || '') },
+        body: JSON.stringify({ ticket: ticket, audio: wavB64 })
+      });
+    } catch (e) { throw classify(e); }
+    var data = null;
+    try { data = await r.json(); } catch (_) {}
+    if (!r.ok) {
+      var code = data && data.error && data.error.code;
+      throw classify({ message: code && TEXT[code] ? code : (data && data.error && data.error.message) || ('HTTP ' + r.status) });
+    }
+    return data;
+  };
+  S.errText = function (e) {
+    if (e && e.kind && TEXT[e.kind]) return TEXT[e.kind];
+    return ERR[e && e.kind] || ERR.server;
+  };
+
+  // ---------- צוות (מחובר, RLS) ----------
+  var TEST_FIELDS = 'id,title,source,body,task_code,settings,active,created_by,created_at,updated_at';
+  S.me = async function () {
+    var s = await sb().auth.getSession();
+    var sess = s && s.data && s.data.session;
+    if (!sess || !sess.user) throw mkErr('nologin');
+    var p = await sb().from('profiles').select('role,active').eq('id', sess.user.id).single();
+    var role = p.data && p.data.active !== false ? (p.data.role || '') : '';
+    return { id: sess.user.id, role: role, isAdmin: role === 'מנהל' };
+  };
+  S.listTests = function () {
+    return table(sb().from('mt_tests').select(TEST_FIELDS).order('created_at', { ascending: false }));
+  };
+  S.listAttempts = function (testId) {
+    return table(sb().from('mt_attempts').select('id,test_id,student_name,class_name,status,started_at,finished_at,focus_lost,result')
+      .eq('test_id', testId).order('started_at', { ascending: true }));
+  };
+  S.saveTest = function (row) {
+    if (row.id) return table(sb().from('mt_tests').update(row).eq('id', row.id).select(TEST_FIELDS).single());
+    return table(sb().from('mt_tests').insert(row).select(TEST_FIELDS).single());
+  };
+  S.deleteTest = function (id) { return table(sb().from('mt_tests').delete().eq('id', id)); };
+  S.codeTaken = async function (code) {
+    var d = await table(sb().from('mt_tests').select('id').eq('task_code', code).limit(1));
+    return d.length > 0;
+  };
+  S.newCode = async function () {
+    for (var i = 0; i < 8; i++) {
+      var c = String(100000 + Math.floor(Math.random() * 900000));
+      if (!(await S.codeTaken(c))) return c;
+    }
+    throw mkErr('server', 'לא נמצא קוד פנוי');
+  };
+  // השמעה: bytea מגיע כ-hex עם קידומת \x
+  S.getAudio = async function (attemptId) {
+    var d = await table(sb().from('mt_audio').select('data,mime').eq('attempt_id', attemptId).limit(1));
+    if (!d.length) return null;
+    var hex = String(d[0].data || '').replace(/^\\x/, '');
+    var u8 = new Uint8Array(hex.length / 2);
+    for (var i = 0; i < u8.length; i++) u8[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return new Blob([u8], { type: d[0].mime || 'audio/wav' });
+  };
+  S.deleteAttempt = function (id) { return table(sb().from('mt_attempts').delete().eq('id', id)); };
+
+  window.MTS = S;
+})();
