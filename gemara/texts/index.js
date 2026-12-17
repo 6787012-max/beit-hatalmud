@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   window.GM_TEXTS = window.GM_TEXTS || [];
-  var FILES = ['bm-hamafkid.js'];
+  var FILES = ['bm-hamafkid.js', 'bk-17-18.js'];
   var base = (document.currentScript && document.currentScript.src) ? document.currentScript.src.replace(/[^/]*$/, '') : 'texts/';
   function load(f) {
     return new Promise(function (res) {

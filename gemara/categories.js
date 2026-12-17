@@ -34,9 +34,12 @@
   };
 
   GM.MODES = {
+    // צורת הדף: 7 המהלכים של הרב (ברירת המחדל למשימות חדשות). ראו gm-page.js (GM.PAGE_TYPES).
+    page:   { label: 'צורת הדף (נושא, שלב, מהלך)', ids: ['dechiya', 'kushya', 'shelah', 'reayah', 'tirutz', 'teshuva', 'meimra'] },
     simple: { label: 'פשוט (6 סוגים)', ids: ['open', 'question', 'difficulty', 'answer', 'proof', 'conclusion'] },
     full:   { label: 'מלא (10 סוגים)', ids: ['open', 'complete', 'inquiry', 'difficulty', 'contradiction', 'rejection', 'explain', 'okimta', 'support', 'conclusion'] }
   };
+  GM.DEFAULT_MODE = 'page';
 
   // רמזי מילות מפתח (ניתנים לעריכה). המורה מחליט בסוגיה אם להציג.
   GM.HINTS = [
