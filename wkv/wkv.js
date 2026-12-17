@@ -898,8 +898,8 @@
         const nb = nbw(pt);
         (sp.dash + m[2]).split(/(\s+)/).forEach(w => {
           if (!w) return;
-          if (/^\s+$/.test(w)) s += R('\u00a0', Object.assign({ u: true }, o));
-          else s += R(' '.repeat(Math.max(1, Math.round(measure(w, false, pt * 96 / 72, fam) / nb))), Object.assign({ u: true }, o));
+          if (/^\s+$/.test(w)) s += R('\u00a0\u200b', Object.assign({ u: true }, o));
+          else s += R(blk(Math.max(1, Math.round(measure(w, false, pt * 96 / 72, fam) / nb))), Object.assign({ u: true }, o));
         });
         if (m[3]) s += R(m[3], o);
       });
@@ -917,11 +917,13 @@
     const px = pt * 96 / 72, nb = measureBody(' ', px, true) || 4, o = { sz: pt * 2, b: true };
     let runs = R(lbl + ' ', o);
     String(title).split(/\s+/).filter(Boolean).forEach((w, i) => {
-      if (i) runs += R('\u00a0', Object.assign({ u: true }, o));
-      runs += R(' '.repeat(Math.max(1, Math.round(measureBody(w, px, true) / nb))), Object.assign({ u: true }, o));
+      if (i) runs += R('\u00a0\u200b', Object.assign({ u: true }, o));
+      runs += R(blk(Math.max(1, Math.round(measureBody(w, px, true) / nb))), Object.assign({ u: true }, o));
     });
     return runs;
   }
+  // קו תשובה: רווחים קשיחים (בלי חורים) עם רווח ברוחב אפס כל 3 תווים, כדי ש-Word יוכל לשבור את הקו בסוף שורה ולא יגרור אליו את המילה שלפניו
+  function blk(n) { let s = ''; for (let i = 1; i <= n; i++) s += '\u00a0' + (i % 3 === 0 && i < n ? '\u200b' : ''); return s; }
   function sqRun(k) { return R(k ? ' ' + k + ' ' : '   ', { b: true, sz: 22, bdr: true }); }
   const SECT_COMMON = (cols, type) =>
     // סדר לפי הסכמה של OOXML: הפניות לכותרות קודם, אחר כך type, ואז pgSz (סדר שגוי גורם לוורד להתלונן על תוכן לא קריא)
