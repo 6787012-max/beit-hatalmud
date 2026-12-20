@@ -94,13 +94,18 @@ function getStream(sid) {
 
 // ---------- טעינת מודל (עם מטמון Cache Storage: הורדה פעם אחת) ----------
 
-async function getBytes(reqId, base, name, index, count) {
+// onChunk (לא חובה): מקבל את אורך כל חתיכה במקום הודעת התקדמות נפרדת (משמש לחלקים במקביל).
+async function getBytes(reqId, base, name, index, count, onChunk) {
   const url = base + name;
   let cache = null;
   try {
     cache = await caches.open(CACHE_NAME);
     const hit = await cache.match(url);
-    if (hit) return await hit.arrayBuffer();
+    if (hit) {
+      const buf = await hit.arrayBuffer();
+      if (onChunk) onChunk(buf.byteLength);
+      return buf;
+    }
   } catch (e) {
     cache = null; // אין Cache Storage: ממשיכים בלי מטמון
   }
@@ -115,7 +120,8 @@ async function getBytes(reqId, base, name, index, count) {
     if (done) break;
     parts.push(value);
     loaded += value.length;
-    self.postMessage({ type: 'progress', reqId, file: name, loaded, total, index, count });
+    if (onChunk) onChunk(value.length);
+    else self.postMessage({ type: 'progress', reqId, file: name, loaded, total, index, count });
   }
   const blob = new Blob(parts);
   if (cache) {
@@ -128,14 +134,40 @@ async function getBytes(reqId, base, name, index, count) {
   return await blob.arrayBuffer();
 }
 
+// ה-encoder: אם ב-model.json יש encoderParts, מורידים את החלקים במקביל ומחברים אותם (אותם בייטים כמו הקובץ המקורי).
+// אחרת: קובץ אחד כמו קודם. ההתקדמות מדווחת כסכום כל החלקים.
+async function loadEncoder(reqId, base, meta, N) {
+  const ep = meta.encoderParts;
+  if (!ep) return getBytes(reqId, base, meta.files.encoder, 4, N);
+  const names = [];
+  for (let i = 0; i < ep.count; i++) names.push(ep.prefix + String(i).padStart(2, '0'));
+  let done = 0;
+  const onChunk = function (n) {
+    done += n;
+    self.postMessage({ type: 'progress', reqId, file: ep.prefix, loaded: done, total: ep.bytes, index: 4, count: N });
+  };
+  const chunks = await Promise.all(names.map((n) => getBytes(reqId, base, n, 4, N, onChunk)));
+  const out = new Uint8Array(ep.bytes);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(new Uint8Array(c), off);
+    off += c.byteLength;
+  }
+  if (off !== ep.bytes) throw new Error('גודל ה-encoder לא תקין');
+  return out.buffer;
+}
+
 async function loadModel(reqId, modelBase) {
   const base = modelBase.endsWith('/') ? modelBase : modelBase + '/';
-  const meta = JSON.parse(new TextDecoder().decode(await getBytes(reqId, base, 'model.json', 0, 4)));
+  // סדר ההורדה: קטנים קודם (tokens), כך שחסימה של הקובץ הזה נכשלת מיד ולא אחרי הורדת ה-encoder.
+  // ה-encoder נטען בחלקים במקביל (מדידה: 7 חלקים במקביל ~3 פעמים מהר יותר מקובץ אחד).
+  const N = 5; // מספר שלבי ההתקדמות: 0 model.json, 1 tokens, 2 decoder, 3 joiner, 4 encoder
+  const meta = JSON.parse(new TextDecoder().decode(await getBytes(reqId, base, 'model.json', 0, N)));
   if (meta.format !== 'mtasr-model-v1') throw new Error('פורמט מודל לא נתמך: ' + meta.format);
-  const tokensBytes = await getBytes(reqId, base, meta.files.tokens, 1, 4);
-  const encBytes = await getBytes(reqId, base, meta.files.encoder, 2, 4);
-  const decBytes = await getBytes(reqId, base, meta.files.decoder, 3, 4);
-  const joiBytes = await getBytes(reqId, base, meta.files.joiner, 4, 4);
+  const tokensBytes = await getBytes(reqId, base, meta.files.tokens, 1, N);
+  const decBytes = await getBytes(reqId, base, meta.files.decoder, 2, N);
+  const joiBytes = await getBytes(reqId, base, meta.files.joiner, 3, N);
+  const encBytes = await loadEncoder(reqId, base, meta, N);
   for (const [key, bytes] of [['encoder', encBytes], ['decoder', decBytes], ['joiner', joiBytes], ['tokens', tokensBytes]]) {
     if (meta.sizes[key] !== bytes.byteLength) throw new Error('גודל הקובץ ' + key + ' לא תקין');
   }

@@ -242,5 +242,5 @@ Deno.serve(async (req) => {
   // תמלול שמכיל אותיות שאינן עבריות (למשל ערבית או לטינית) כנראה לא מדויק: מסמנים כדי שהתלמיד והמורה יראו אזהרה
   const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(transcript);
 
-  return json({ transcript, audioStored, foreign_script });
+  return json({ transcript, audioStored, foreign_script, model: usedModel });
 });

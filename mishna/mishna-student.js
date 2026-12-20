@@ -55,6 +55,7 @@
     if (!ASR || !ASR.supported || !ASR.supported()) { eng.state = 'unsupported'; refreshBanner(); return; }
     if (eng.state === 'loading' || eng.state === 'ready') return;
     eng.state = 'loading';
+    eng.t0 = Date.now();
     refreshBanner();
     ASR.load(function (p) {
       var frac = p && p.total ? p.loaded / p.total : 0;
@@ -70,6 +71,15 @@
       eng.state = 'failed';
       finishWaiters();
     });
+  }
+  // זמן משוער שנותר להורדת המנוע, לפי מה שכבר ירד. בלי מידע מספיק: הודעה כללית.
+  function etaText() {
+    if (eng.state !== 'loading') return '';
+    if (!eng.t0 || eng.pct < 3) return 'מחשב זמן משוער...';
+    var elapsed = (Date.now() - eng.t0) / 1000;
+    var left = Math.max(0, elapsed * (100 - eng.pct) / eng.pct);
+    if (left < 60) return 'זמן משוער שנותר: פחות מדקה';
+    return 'זמן משוער שנותר: כ-' + Math.ceil(left / 60) + ' דקות';
   }
   function finishWaiters() {
     var w = eng.waiters; eng.waiters = []; eng.onTick = null;
@@ -87,14 +97,16 @@
       '<p class="mt-muted">ההורדה חד פעמית, כ-72 מגה. אחרי זה המנוע נשמר במכשיר ונטען מיד.</p>' +
       '<div class="mt-bar-track"><div class="mt-bar-fill" id="waitBar" style="width:' + eng.pct + '%"></div></div>' +
       '<p class="mt-hint" id="waitPct">' + eng.pct + '%</p>' +
-      '<p class="mt-muted">ברגע שיהיה מוכן, ההמשך יתחיל לבד.</p>' +
+      '<p class="mt-hint" id="waitEta">' + etaText() + '</p>' +
+      '<p class="mt-muted">ברגע שיהיה מוכן, ההמשך יתחיל לבד. אפשר גם להמשיך עכשיו עם תמלול בשרת (לוקח מעט יותר זמן אחרי "סיימתי").</p>' +
       (allowServer
         ? '<div class="mt-btn-row"><button id="useServer" class="mt-btn" type="button">המשך עם תמלול בשרת</button></div>'
         : '') + '</section>';
     eng.onTick = function () {
-      var b = $('#waitBar'), p = $('#waitPct');
+      var b = $('#waitBar'), p = $('#waitPct'), e = $('#waitEta');
       if (b) b.style.width = eng.pct + '%';
       if (p) p.textContent = eng.pct + '%';
+      if (e) e.textContent = etaText();
     };
     var us = $('#useServer');
     if (us) us.addEventListener('click', function () {
