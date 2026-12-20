@@ -1,5 +1,8 @@
 // mishna-pron.js — נקודת החיבור להגייה במבחן "משנה בעל פה". שמרני בכוונה:
-//   pronEq(expectedNorm, gotNorm) → {eq, why}: האם שתי מילים מנורמלות נחשבות שוות בגלל הגייה מקובלת (מהטבלה בלבד).
+//   pronEq(expectedNorm, gotNorm, expectedRaw) → {eq, why}: האם שתי מילים נחשבות שוות בגלל הגייה מקובלת.
+//      סדר הבדיקה: (1) היפוך משמעות מהרשימה האסורה = לא שווה לעולם. (2) טבלת זוגות (mishna-pron-data.js).
+//      (3) כללי הגייה (למטה), שמופעלים על הנוסח המנוקד (expectedRaw) כדי לדעת איזו אות היא רפה או דגושה.
+//      בלי נוסח מנוקד לא מפעילים כללים, רק את הטבלה.
 //   mergeSplit(expTokens, gotTokens) → רשימת מילים מתומללת שמיושרת לנוסח: מילים שהמנוע חיבר ("קושני" ← "קו שני")
 //      או פיצל ("קו שני" ← "קושני"). מילה נכנסת לחיבור/פיצול רק אם היא לא מופיעה בנוסח בעצמה.
 // הטבלה עצמה ב-mishna-pron-data.js. mishna-core.js קורא לכאן רק אם הקובץ נטען.
@@ -18,10 +21,99 @@
     EQUIV[p[1] + '|' + p[0]] = true;
   });
 
-  function pronEq(exp, got) {
+  // ---------- היפוך משמעות: לעולם לא נבלע ----------
+  // זוגות מנורמלים שההגייה לא יכולה להחליף ביניהם. הרשימה נשארת שמרנית: לכל זוג כזה משמעות אחרת במשנה.
+  var DENY = {};
+  [
+    ['חייב', 'פטור'], ['טמא', 'טהור'], ['אסור', 'מותר'], ['אומר', 'אמר'], ['נתן', 'נותן'],
+    ['שתי', 'שני'], ['שתים', 'שנים'], ['שלוש', 'שש'], ['זכר', 'נקבה'], ['היא', 'הוא'],
+    ['יש', 'אין'], ['כשר', 'פסול'], ['טהור', 'טמאה'], ['מטמא', 'מטהר'], ['מטהר', 'מטמא'],
+    ['לפנים', 'לאחר'], ['קודם', 'אחר'], ['עולה', 'יורד'], ['רבי', 'חכמים'], ['שמא', 'שמה'],
+    ['אם', 'אף'], ['לא', 'כן'], ['מן', 'עד'], ['נפל', 'נפלה'], ['חייבים', 'פטורים'],
+    ['מותרת', 'אסורה'], ['מתנה', 'נתינה']
+  ].forEach(function (p) {
+    DENY[p[0] + '|' + p[1]] = true;
+    DENY[p[1] + '|' + p[0]] = true;
+  });
+
+  // ---------- כללי הגייה: מה נבדק ומה הסיבה ----------
+  // כל כלל מחזיר נוסח חלופי אחד (או יותר) לנוסח המנוקד, וההשוואה היא שוויון מלא מול מה שנאמר.
+  // פירוט הסיבה נשמר בשדה why (בעברית), כדי שהמורה יראה למה מילה נחשבה נכונה.
+  var FINALS = { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' };
+  var RULE_WHY = {
+    TAV: 'הגייה אשכנזית: ת רפה (בלי דגש) נאמרת כ-ס',
+    BET: 'הגייה אשכנזית: ב רפה נאמרת כ-ו (v)',
+    CHET: 'אותו צליל: ח וכ רפה (ח/כ)',
+    TET: 'אותו צליל: ט וּת דגושה (ט/ת)',
+    KOF: 'אותו צליל: ק וכ דגושה (ק/כ)',
+    YIM: 'לשון משנה: סיומת ים/ין (אומרים/אומרין)'
+  };
+
+  // אותיות לפי סדר הופעה בנוסח המנוקד: {ch (סופית מאוחדת), dagesh, rafe}
+  function letterInfo(raw) {
+    var out = [];
+    var s = String(raw == null ? '' : raw).normalize('NFC');
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (c >= '\u05D0' && c <= '\u05EA') {
+        var info = { ch: FINALS[c] || c, dagesh: false };
+        var j = i + 1;
+        while (j < s.length && s.charCodeAt(j) >= 0x0591 && s.charCodeAt(j) <= 0x05C7) {
+          if (s.charCodeAt(j) === 0x05BC) info.dagesh = true;
+          j++;
+        }
+        out.push(info);
+      }
+    }
+    return out;
+  }
+
+  // מחזיר רשימת {form, why} לנוסח מנוקד: כל כלל בנפרד, וגם כל הכללים יחד.
+  function ruleVariants(expNorm, expRaw) {
+    var L = letterInfo(expRaw);
+    var out = [];
+    if (!expNorm || L.length !== expNorm.length) return out;   // אם הספירה לא תואמת, לא מפעילים כללים
+    var chars = expNorm.split('');
+    var rules = [
+      { key: 'TAV', hit: function (x) { return x.ch === 'ת' && !x.dagesh; }, to: 'ס' },
+      { key: 'BET', hit: function (x) { return x.ch === 'ב' && !x.dagesh; }, to: 'ו' },
+      { key: 'CHET', hit: function (x) { return x.ch === 'ח'; }, to: 'כ' },
+      { key: 'CHET', hit: function (x) { return x.ch === 'כ' && !x.dagesh; }, to: 'ח' },
+      { key: 'TET', hit: function (x) { return x.ch === 'ט'; }, to: 'ת' },
+      { key: 'TET', hit: function (x) { return x.ch === 'ת' && x.dagesh; }, to: 'ט' },
+      { key: 'KOF', hit: function (x) { return x.ch === 'ק'; }, to: 'כ' },
+      { key: 'KOF', hit: function (x) { return x.ch === 'כ' && x.dagesh; }, to: 'ק' }
+    ];
+    var all = chars.slice();
+    var any = [];
+    rules.forEach(function (r) {
+      var v = chars.slice(), hits = 0;
+      for (var k = 0; k < L.length; k++) {
+        if (r.hit(L[k])) { v[k] = r.to; hits++; all[k] = r.to; }
+      }
+      if (hits) { out.push({ form: v.join(''), why: RULE_WHY[r.key] }); any.push(r.key); }
+    });
+    if (any.length > 1) out.push({ form: all.join(''), why: any.map(function (k) { return RULE_WHY[k]; }).join('; ') });
+    // ים/ין בסוף מילה (לשון משנה)
+    if (expNorm.length >= 4) {
+      var end = expNorm.slice(-2);
+      if (end === 'ים') out.push({ form: expNorm.slice(0, -2) + 'ין', why: RULE_WHY.YIM });
+      if (end === 'ין') out.push({ form: expNorm.slice(0, -2) + 'ים', why: RULE_WHY.YIM });
+    }
+    return out;
+  }
+
+  function pronEq(exp, got, expRaw) {
     if (exp === got) return { eq: true, why: 'זהה' };
     if (!exp || !got) return { eq: false, why: '' };
-    if (EQUIV[exp + '|' + got]) return { eq: true, why: 'הגייה מקובלת' };
+    if (DENY[exp + '|' + got]) return { eq: false, why: '' };
+    if (EQUIV[exp + '|' + got]) return { eq: true, why: 'הגייה מקובלת (טבלה)' };
+    if (expRaw) {
+      var vs = ruleVariants(exp, expRaw);
+      for (var i = 0; i < vs.length; i++) {
+        if (vs[i].form === got) return { eq: true, why: vs[i].why };
+      }
+    }
     return { eq: false, why: '' };
   }
 
@@ -65,7 +157,8 @@
     return Math.min(a.conf, b.conf);
   }
 
-  var P = { pronEq: pronEq, mergeSplit: mergeSplit };
+  var P = { pronEq: pronEq, mergeSplit: mergeSplit, ruleVariants: ruleVariants, letterInfo: letterInfo,
+            RULE_WHY: RULE_WHY, DENY: DENY };
   if (typeof module !== 'undefined' && module.exports) module.exports = P;
   else { root.MT = root.MT || {}; root.MT.pron = P; }
 })(typeof window !== 'undefined' ? window : globalThis);

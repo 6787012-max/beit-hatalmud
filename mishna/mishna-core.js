@@ -126,6 +126,12 @@
     var P = pron();
     return !!(P && P.pronEq && P.pronEq(a, b).eq);
   }
+  // שוויון בין שני טוקנים: כמו wordEq, אבל כללי ההגייה מקבלים גם את הנוסח המנוקד של המילה הצפויה (raw)
+  function wordEqTok(e, g) {
+    if (spellingEq(e.n, g.n)) return true;
+    var P = pron();
+    return !!(P && P.pronEq && P.pronEq(e.n, g.n, e.raw).eq);
+  }
 
   // מרחק אותיות בין שתי מילים (לצורך "דומה")
   function isSimilar(expected, got) {
@@ -163,7 +169,10 @@
     // מילים שחוברו או פוצלו (לדוגמה "קו שני" מול "קושני") מיושרות לפני היישור
     var P = pron();
     var got = (P && P.mergeSplit) ? P.mergeSplit(exp, got0) : got0;
-    var al = align(exp.map(function (t) { return t.n; }), got.map(function (t) { return t.n; }), wordEq, subCost);
+    // היישור עובד על אינדקסים, כדי שכללי ההגייה יקבלו גם את הנוסח המנוקד (raw) של המילה המקורית
+    var al = align(exp.map(function (t, k) { return k; }), got.map(function (t, k) { return k; }),
+      function (x, y) { return wordEqTok(exp[x], got[y]); },
+      function (x, y) { return subCost(exp[x].n, got[y].n); });
     var ops = al.ops;
 
     var display = [], eqN = 0, subN = 0, delN = 0, insN = 0, unsureN = 0, pronN = 0;
