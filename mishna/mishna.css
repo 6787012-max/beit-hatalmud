@@ -98,3 +98,53 @@ button,input,select,textarea{font:inherit;color:inherit}
 .mt-close{float:inline-end}
 audio{width:100%}
 [hidden]{display:none !important}
+
+/* ---------- תוספות: מנוע התמלול במכשיר, לא ברור, ציר זמן, מפת חום, הדפסה ---------- */
+.mt-eng{border-radius:12px;padding:10px 14px;margin:10px 0;font-size:15px;border:1px solid var(--line);background:var(--bg)}
+.mt-eng small{display:block;color:var(--muted);margin-top:4px}
+.mt-eng-ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.mt-eng-warn{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.mt-eng-load b{display:block;margin-bottom:6px}
+.mt-bar-track{height:12px;background:var(--line);border-radius:999px;overflow:hidden;margin:8px 0}
+.mt-bar-fill{height:100%;background:var(--primary);border-radius:999px;transition:width .3s}
+.mt-btn-sm{min-height:36px;padding:4px 12px;font-size:15px;margin-inline-start:6px}
+.mt-inline{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.mt-pron{border-bottom:2px dotted var(--primary-light)}
+.mt-unsure{color:var(--muted);border:1.5px dashed var(--muted);border-radius:6px;padding:0 3px}
+.mt-flags li{margin:8px 0}
+
+/* ציר זמן: כל מילה כפתור קטן, לחיצה משמיעה מאותו רגע */
+.mt-tl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;line-height:1.8}
+.mt-tl-w{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:4px 10px;min-height:36px;cursor:pointer;font-size:17px;color:var(--ink)}
+.mt-tl-w:hover{border-color:var(--primary)}
+.mt-tl-low{border-style:dashed;color:var(--muted)}
+.mt-tl-pause{font-size:13px;color:var(--warn);background:var(--warn-soft);border-radius:999px;padding:2px 10px}
+
+/* מפת חום על נוסח המשנה */
+.mt-heat{font-family:var(--page-font);font-size:21px;line-height:2.2;background:var(--accent-soft);border-radius:12px;padding:12px 14px;margin-top:10px}
+.mt-heat-w{border-radius:6px;padding:1px 4px;color:var(--ink)}
+
+/* הדפסה: בלי כפתורים ובלי חלון הדפדפן */
+@media print{
+  .mt-bar,.mt-noprint,.mt-btn,.mt-iconbtn,audio,.mt-overlay{display:none !important}
+  html,body{background:#fff;color:#000;font-size:13px}
+  .mt-panel{box-shadow:none;border:1px solid #bbb;break-inside:avoid}
+  .mt-wrap{max-width:none;padding:0}
+  a{color:#000;text-decoration:none}
+}
+
+/* מצב הדגמה: תווית קטנה בכותרת, כדי שברור שזה לא מבחן אמיתי */
+.mt-demo-tag{font-size:13px;background:var(--accent);color:#fff;border-radius:999px;padding:2px 10px;vertical-align:middle}
+
+/* נייד (390px) וטאבלט: בלי גלישה אופקית מחוץ למסך */
+html,body{overflow-x:hidden}
+.mt-wrap img,.mt-wrap svg{max-width:100%}
+.mt-table{min-width:520px}
+@media (max-width:560px){
+  .mt-wrap{padding:12px 10px 40px}
+  .mt-panel{padding:14px}
+  .mt-circle{width:112px;height:112px;font-size:38px}
+  .mt-res-text,.mt-heat{font-size:19px}
+  .mt-tl-w{font-size:16px}
+}
+body.dark .mt-heat-w{color:#fff}

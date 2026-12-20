@@ -1,7 +1,7 @@
 // mishna-store.js — שכבת הנתונים של "משנה בעל פה". הקריאות לרשת הן:
 // (1) RPC ציבוריים לתלמיד (mt_get_task / mt_start_attempt / mt_finish_attempt) דרך Supabase,
-// (2) פונקציית התמלול mishna-eval (בלי JWT: האימות הוא הכרטיס של הניסיון),
-// (3) לצוות בלבד: טבלאות mt_* דרך RLS (רק מחובר עם תפקיד צוות).
+// (2) פונקציית התמלול mishna-eval (בלי JWT: האימות הוא הכרטיס של הניסיון). store_only = שמירת הקלטה בלי תמלול,
+// (3) לצוות בלבד: טבלאות mt_* דרך RLS (רק מחובר עם תפקיד צוות). שליפה קלה לרשימה: בלי התוצאה המלאה.
 (function () {
   'use strict';
   var C = window.CV3 || {};
@@ -18,11 +18,14 @@
     mt_ticket_invalid: 'הניסיון פג או כבר נשמר. התחל מבחן חדש.',
     mt_ai_failed: 'התמלול לא הצליח כרגע (השירות עמוס או לא זמין). ההקלטה שמורה במכשיר, ואפשר לנסות שוב בלי להקליט מחדש.',
     mt_cap: 'מכסת התמלול להיום נוצלה. נסה מחר או פנה לרב.',
-    mt_too_short: 'ההקלטה קצרה מדי. נסה לקרוא את כל המשנה.'
+    mt_too_short: 'ההקלטה קצרה מדי. נסה לקרוא את כל המשנה.',
+    db_update_pending: 'האפשרות הזו עדיין לא פעילה בשרת. נסה שוב אחרי עדכון השרת.'
   };
 
   function classify(e) {
     var m = String((e && (e.message || e.error_description || e.msg)) || e || '');
+    var code = e && e.code;
+    if (code === 'PGRST202' || /Could not find the function|function .* does not exist/i.test(m)) return mkErr('db_update_pending', TEXT.db_update_pending);
     var k = m.match(/mt_[a-z_]+/);
     if (k) return mkErr(k[0], TEXT[k[0]] || m);
     if (/fetch|network|load failed|failed to|timeout|aborted/i.test(m)) return mkErr('network', m);
@@ -59,15 +62,22 @@
   S.finish = function (ticket, result, focus) {
     return rpc('mt_finish_attempt', { p_ticket: ticket, p_result: result, p_focus: focus | 0 });
   };
+  // ערעור תלמיד ("אמרתי נכון"). נשמר כערעור בלבד, לא משנה ציון. דורש עדכון מסד (ראו mishna/PENDING-DB-appeals.sql).
+  S.addAppeal = function (ticket, index, note) {
+    return rpc('mt_add_appeal', { p_ticket: ticket, p_index: index | 0, p_note: String(note || '').slice(0, 200) });
+  };
   // תמלול: POST ל-Edge Function. מחזיר {transcript, audioStored} או זורק שגיאה עם kind מהשרת.
-  S.evaluate = async function (ticket, wavB64) {
+  // opts.storeOnly: שמירת ההקלטה בלבד (התמלול נעשה במכשיר). בלי Gemini ובלי מכסה.
+  S.evaluate = async function (ticket, wavB64, opts) {
     if (!C.SUPABASE_URL) throw mkErr('network', 'no url');
+    var body = { ticket: ticket, audio: wavB64 };
+    if (opts && opts.storeOnly) body.store_only = true;
     var r;
     try {
       r = await fetch(C.SUPABASE_URL + '/functions/v1/mishna-eval', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY || '', Authorization: 'Bearer ' + (C.SUPABASE_ANON_KEY || '') },
-        body: JSON.stringify({ ticket: ticket, audio: wavB64 })
+        body: JSON.stringify(body)
       });
     } catch (e) { throw classify(e); }
     var data = null;
@@ -96,9 +106,29 @@
   S.listTests = function () {
     return table(sb().from('mt_tests').select(TEST_FIELDS).order('created_at', { ascending: false }));
   };
-  S.listAttempts = function (testId) {
-    return table(sb().from('mt_attempts').select('id,test_id,student_name,class_name,status,started_at,finished_at,focus_lost,result')
-      .eq('test_id', testId).order('started_at', { ascending: true }));
+  // רשימת הגשות קלה: רק השדות והמדדים (בלי result המלא). עמודים של PAGE שורות.
+  var LIGHT = 'id,test_id,student_name,class_name,status,started_at,focus_lost,' +
+    'score:result->overall,wordAcc:result->stats->wordAccuracy,letterAcc:result->stats->letterAccuracy,' +
+    'pace:result->analysis->wpmNet,hes:result->hesitationCount,engine:result->engine,unsure:result->stats->unsureWords';
+  S.PAGE = 200;
+  S.listAttemptsPage = function (testId, from) {
+    return table(sb().from('mt_attempts').select(LIGHT).eq('test_id', testId)
+      .order('started_at', { ascending: true }).range(from, from + S.PAGE - 1));
+  };
+  // הגשה מלאה (לפתיחה בודדת בלבד)
+  S.getAttempt = async function (id) {
+    var d = await table(sb().from('mt_attempts').select('id,test_id,student_name,class_name,status,started_at,focus_lost,result').eq('id', id).limit(1));
+    return d[0] || null;
+  };
+  // דפי הצגה (display) של הגשות שהושלמו: לחישוב מפת החום. בעמודים קטנים.
+  S.listDisplays = function (testId, from, size) {
+    return table(sb().from('mt_attempts').select('id,display:result->display').eq('test_id', testId).eq('status', 'done')
+      .order('started_at', { ascending: true }).range(from, from + size - 1));
+  };
+  // אישור רב של מילה שגויה (או לא ברורה): משנה את הציון. דורש עדכון מסד (ראו mishna/PENDING-DB-appeals.sql).
+  // patch: הציון והתצוגה המחושבים מחדש אצל הלקוח (overall, textScore, stats, display, ...), כדי שרשימת התלמידים תתעדכן.
+  S.setApprovals = function (attemptId, approved, patch) {
+    return rpc('mt_set_approvals', { p_attempt: attemptId, p_approved: approved, p_patch: patch || {} });
   };
   S.saveTest = function (row) {
     if (row.id) return table(sb().from('mt_tests').update(row).eq('id', row.id).select(TEST_FIELDS).single());

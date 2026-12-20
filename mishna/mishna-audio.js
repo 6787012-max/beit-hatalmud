@@ -33,6 +33,7 @@
     this.chunks = [];
     this.startedAt = 0;
     this.timer = null;
+    this.onSamples = null;   // function(Float32Array, rate): זרם דגימות למנוע (אופציונלי)
   }
 
   Recorder.prototype.start = function () {
@@ -44,6 +45,19 @@
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 2048;               // ~42 מ"ש ב-48kHz: מספיק לגובה צליל של 75 הרץ ומעלה
     src.connect(this.analyser);                 // לא מחברים ליציאה: לא שומעים את עצמנו
+    // זרם דגימות למנוע התמלול בדפדפן (אופציונלי). מחוברים ליציאה דרך הגבר 0, כדי שהדפדפן יפעיל את העיבוד, בלי קול.
+    if (this.onSamples && this.ctx.createScriptProcessor) {
+      var self0 = this;
+      this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.proc.onaudioprocess = function (e) {
+        try { self0.onSamples(new Float32Array(e.inputBuffer.getChannelData(0)), self0.sr); } catch (_) {}
+      };
+      src.connect(this.proc);
+      var mute = this.ctx.createGain();
+      mute.gain.value = 0;
+      this.proc.connect(mute);
+      mute.connect(this.ctx.destination);
+    }
     this.buf = new Float32Array(this.analyser.fftSize);
     var mime = pickMime();
     this.mime = mime;
@@ -89,6 +103,7 @@
 
   Recorder.prototype.dispose = function () {
     clearInterval(this.timer);
+    try { this.proc && this.proc.disconnect(); this.proc && (this.proc.onaudioprocess = null); } catch (_) {}
     try { this.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
     try { this.ctx && this.ctx.close(); } catch (_) {}
   };

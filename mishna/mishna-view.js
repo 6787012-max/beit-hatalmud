@@ -1,5 +1,6 @@
-// mishna-view.js — פונקציות תצוגה משותפות לתלמיד ולמורה: טקסט צבוע, משוב בעברית, גרף עוצמה וגובה צליל.
-// כך התלמיד והרב רואים בדיוק אותו דבר. מחזיר HTML מוכן (מוגן ב-esc).
+// mishna-view.js — פונקציות תצוגה משותפות לתלמיד ולמורה: טקסט צבוע, משוב בעברית, גרף עוצמה וגובה צליל,
+// ציר זמן אינטראקטיבי (לחיצה על מילה משמיעה מאותו רגע), ומפת חום על נוסח המשנה.
+// כך התלמיד והרב רואים בדיקת אותו דבר. מחזיר HTML מוכן (מוגן ב-esc).
 (function () {
   'use strict';
   var MT = window.MT;
@@ -18,7 +19,9 @@
     res.skips.forEach(function (k) { out.push('דילגת על קטע: "' + k.words + '".'); });
     if (res.repeats && res.repeats.length) out.push('חזרת על: ' + res.repeats.slice(0, 5).map(function (r) { return '"' + r.word + '"'; }).join(', ') + '.');
     if (s.wrongWords) out.push(s.wrongWords + ' מילים נאמרו אחרת מהנוסח.');
+    if (s.unsureWords) out.push(s.unsureWords + ' מילים לא ברורות לזיהוי. כדאי להקשיב להן. הן לא נספרות כטעות.');
     if (s.extraWords) out.push('הוספת ' + s.extraWords + ' מילים שלא בנוסח.');
+    if (s.pronWords) out.push(s.pronWords + ' מילים נאמרו בהגייה מקובלת, ולא נספרו כטעות.');
     if (an && !an.empty) {
       if (an.longPauseCount) {
         out.push(an.longPauseCount + ' הפסקות ארוכות (מעל שנייה וחצי). ' +
@@ -37,12 +40,19 @@
     return out;
   }
 
-  // טקסט צבוע: ירוק נכון, אדום חסר (או אות שגויה), כתום שגוי עם מה שנאמר, כחול נוסף
+  // טקסט צבוע: ירוק נכון, אדום חסר (או אות שגויה), כתום שגוי עם מה שנאמר, כחול נוסף, מקווקו לא ברור
   function renderText(display) {
     return (display || []).map(function (d) {
-      if (d.k === 'ok') return '<span class="mt-ok">' + esc(d.text) + '</span>';
+      if (d.k === 'ok') {
+        if (d.pron) return '<span class="mt-ok mt-pron" title="הגייה מקובלת: אמרת ' + esc(d.got) + '">' + esc(d.text) + '</span>';
+        return '<span class="mt-ok">' + esc(d.text) + '</span>';
+      }
       if (d.k === 'miss') return '<span class="mt-miss">' + esc(d.text) + '</span>';
       if (d.k === 'extra') return '<span class="mt-extra" title="נוסף">' + esc(d.text) + '</span>';
+      if (d.k === 'unsure') {
+        return '<span class="mt-unsure" title="לא ברור, כדאי להקשיב">' + esc(d.text) +
+          ' <small>(לא ברור)</small></span>';
+      }
       var inner;
       if (d.similar && d.letters) {
         inner = d.letters.map(function (o) {
@@ -60,7 +70,36 @@
 
   function legendHtml() {
     return '<div class="mt-legend"><span class="mt-ok">ירוק: נכון</span><span class="mt-miss">אדום: חסר או אות שגויה</span>' +
-      '<span class="mt-wrong">כתום: נאמר אחרת</span><span class="mt-extra">כחול: נוסף</span></div>';
+      '<span class="mt-wrong">כתום: נאמר אחרת</span><span class="mt-extra">כחול: נוסף</span>' +
+      '<span class="mt-unsure">מקווקו: לא ברור, כדאי להקשיב (לא נספר כטעות)</span></div>';
+  }
+
+  // ציר זמן: כל מילה שנאמרה, לפי הזמן שלה. לחיצה משמיעה את ההקלטה מאותו רגע (data-t).
+  // words: [w, start, end, conf] (הפורמט השמור). timing: {hesitations: [{beforeWord, sec}]}
+  function timelineHtml(words, timing) {
+    if (!words || !words.length) return '<p class="mt-muted">אין זמני מילים להקלטה הזו (התמלול נעשה בשרת).</p>';
+    var hes = {};
+    ((timing && timing.hesitations) || []).forEach(function (h) { hes[h.beforeWord] = h.sec; });
+    var low = (MT && MT.UNSURE_CONF) || 0.6;
+    var html = words.map(function (w, i) {
+      var pause = hes[i] ? '<span class="mt-tl-pause" title="הפסקה לפני המילה">הפסקה ' + hes[i] + ' שנ׳</span>' : '';
+      var cls = 'mt-tl-w' + (w[3] != null && w[3] < low ? ' mt-tl-low' : '');
+      return pause + '<button type="button" class="' + cls + '" data-t="' + w[1] + '" title="השמע מכאן">' + esc(w[0]) + '</button>';
+    }).join(' ');
+    return '<div class="mt-tl" dir="rtl">' + html + '</div>';
+  }
+
+  // מפת חום על נוסח המשנה: כמה מההגשות טעו במילה (counts[i] = מספר הטעויות במילה i, n = מספר ההגשות)
+  function heatHtml(bodyText, counts, n) {
+    var toks = MT.tokens(bodyText || '');
+    if (!toks.length) return '<p class="mt-muted">אין נוסח להצגה.</p>';
+    return '<div class="mt-heat" dir="rtl">' + toks.map(function (t, i) {
+      var c = counts[i] || 0;
+      var f = n ? c / n : 0;
+      var a = Math.min(0.85, f * 1.4);
+      return '<span class="mt-heat-w" style="background:rgba(192,57,43,' + a.toFixed(2) + ')" title="' +
+        Math.round(f * 100) + '% מההגשות">' + esc(t.raw) + '</span>';
+    }).join(' ') + '</div>';
   }
 
   // גרף עוצמה (dB) וגובה צליל (נקודות) לאורך ההקלטה
@@ -95,5 +134,8 @@
       (n > 1 ? '<polyline points="' + pts + '" fill="none" stroke="var(--primary)" stroke-width="2"/>' : '') + dots + '</svg>';
   }
 
-  window.MTV = { esc: esc, feedbackLines: feedbackLines, renderText: renderText, legendHtml: legendHtml, graphSvg: graphSvg, progressSvg: progressSvg };
+  window.MTV = {
+    esc: esc, feedbackLines: feedbackLines, renderText: renderText, legendHtml: legendHtml,
+    graphSvg: graphSvg, progressSvg: progressSvg, timelineHtml: timelineHtml, heatHtml: heatHtml
+  };
 })();

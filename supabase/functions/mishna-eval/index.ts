@@ -181,10 +181,13 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return fail('method', 405, 'POST בלבד');
 
-  let payload: { ticket?: string; audio?: string };
+  let payload: { ticket?: string; audio?: string; store_only?: boolean };
   try { payload = await req.json(); } catch { return fail('bad_json', 400, 'גוף בקשה לא תקין'); }
   const ticket = String(payload.ticket || '');
   const audio = String(payload.audio || '');
+  // store_only: הלקוח תמלל במכשיר (מנוע הדפדפן), ורוצה רק לשמור עותק להשמעה לרב.
+  // אותו אימות כרטיס ואותן מגבלות, אבל בלי קריאה ל-Gemini ובלי לספור במכסה.
+  const storeOnly = payload.store_only === true;
   if (!/^[0-9a-f]{64}$/.test(ticket)) return fail('mt_ticket_invalid', 401, 'הכרטיס לא תקין');
   if (!audio || audio.length > MAX_B64) return fail('mt_bad_input', 400, 'ההקלטה חסרה או גדולה מדי');
 
@@ -206,14 +209,18 @@ Deno.serve(async (req) => {
   if (wav.samples.length / wav.rate > MAX_SECONDS) return fail('mt_bad_input', 400, 'ההקלטה ארוכה מדי');
   if (wav.samples.length < wav.rate * 0.5) return fail('mt_too_short', 400, 'ההקלטה קצרה מדי');
 
-  // 3. מכסה
-  const cap = await checkUsageCap();
-  if (!cap.ok) return fail('mt_cap', 429, cap.reason || 'מכסה');
+  // 3. מכסה (לא במצב store_only: שם לא פונים ל-Gemini)
+  if (!storeOnly) {
+    const cap = await checkUsageCap();
+    if (!cap.ok) return fail('mt_cap', 429, cap.reason || 'מכסה');
+  }
 
-  // 4. תמלול
+  // 4. תמלול (לא במצב store_only)
   let transcript = '';
-  try { transcript = await transcribe(audio); }
-  catch { return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע'); }
+  if (!storeOnly) {
+    try { transcript = await transcribe(audio); }
+    catch { return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע'); }
+  }
 
   // 5. עותק להשמעה למורה (לא חוסם את התמלול אם נכשל)
   let audioStored = false;
@@ -229,6 +236,8 @@ Deno.serve(async (req) => {
     });
     audioStored = r.ok;
   } catch { audioStored = false; }
+
+  if (storeOnly) return json({ transcript: '', audioStored, foreign_script: false, storeOnly: true });
 
   // תמלול שמכיל אותיות שאינן עבריות (למשל ערבית או לטינית) כנראה לא מדויק: מסמנים כדי שהתלמיד והמורה יראו אזהרה
   const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(transcript);

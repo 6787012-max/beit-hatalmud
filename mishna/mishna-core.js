@@ -1,10 +1,26 @@
 // mishna-core.js — פונקציות טהורות (בלי דפדפן, בלי רשת) למבחן "משנה בעל פה".
 // מה יש כאן: נרמול עברית, יישור מילה-במילה (Levenshtein), השוואת אותיות במילה שהוחלפה,
-// זיהוי דילוג וחזרה, ציון, וניתוח קול (עוצמה, שקט, גובה צליל לפי YIN, קצב).
+// זיהוי דילוג וחזרה, ציון, תזמון מילים (היסוסים, זמן דיבור), תיקון ידני של הרב, וניתוח קול (עוצמה, שקט, גובה צליל לפי YIN, קצב).
 // הכול רץ גם בדפדפן (window.MT) וגם ב-node (module.exports) — לבדיקות יחידה.
+// הגייה: אם mishna-pron.js נטען (בדפדפן: window.MT.pron; ב-node: require), ההשוואה משתמשת בו. בלעדיו — בדיוק כמו קודם.
 (function (root) {
   'use strict';
   var M = {};
+
+  // ---------- נקודת חיבור להגייה (אופציונלי) ----------
+  var PRON_NODE = null;
+  if (typeof module !== 'undefined' && module.exports) {
+    try { PRON_NODE = require('./mishna-pron.js'); } catch (e) { PRON_NODE = null; }
+  }
+  function pron() {
+    if (PRON_NODE) return PRON_NODE;
+    if (typeof window !== 'undefined' && window.MT && window.MT.pron) return window.MT.pron;
+    return null;
+  }
+
+  // סף ביטחון: מילה שגויה שהמנוע בטוח בה פחות מזה מסומנת "לא ברור, כדאי להקשיב" ולא נספרת כטעות ודאית.
+  // הערך הוא הערכה ראשונית (ממוצע הסתברות הטוקנים במילה, בין 0 ל-1). ניתן לשנות לכל קריאה דרך opts.confThreshold.
+  var UNSURE_CONF = 0.6;
 
   // ---------- נרמול עברית ----------
   // מסירים ניקוד וטעמים (U+0591-U+05C7), מחליפים מקף עברי במרווח, מטפלים ב"ר'" כ"רבי",
@@ -34,6 +50,18 @@
       if (!r) return;
       var n = normWord(r);
       if (n) out.push({ raw: r.replace(/[.,;:!?׃]+$/g, ''), n: n });
+    });
+    return out;
+  }
+
+  // מילים מהמנוע בדפדפן ({w, start, end, conf}) → אותו מבנה של tokens, עם הזמנים והביטחון
+  function tokensFromWords(words) {
+    var out = [];
+    (words || []).forEach(function (x) {
+      var raw = String((x && x.w) || '').trim();
+      var n = normWord(prepText(raw));
+      if (!n) return;
+      out.push({ raw: raw.replace(/[.,;:!?׃]+$/g, ''), n: n, conf: x.conf, start: x.start, end: x.end });
     });
     return out;
   }
@@ -92,6 +120,13 @@
     return !SPELL_DENY[[a, b].sort().join('|')];
   }
 
+  // שוויון מלא לצורך היישור: כתיב, או הגייה מקובלת מהטבלה (אם יש נקודת חיבור)
+  function wordEq(a, b) {
+    if (spellingEq(a, b)) return true;
+    var P = pron();
+    return !!(P && P.pronEq && P.pronEq(a, b).eq);
+  }
+
   // מרחק אותיות בין שתי מילים (לצורך "דומה")
   function isSimilar(expected, got) {
     var d = letterDiff(expected, got).dist;
@@ -109,41 +144,64 @@
   }
 
   // ---------- השוואה מלאה: טקסט מקורי מול תמלול ----------
+  // diffTexts(expectedText, transcriptText, opts)
+  //   opts.words: מילים מהמנוע בדפדפן [{w,start,end,conf}] (אם יש, הן מחליפות את טקסט התמלול ומאפשרות "לא ברור")
+  //   opts.confThreshold: סף ביטחון ל"לא ברור" (ברירת מחדל UNSURE_CONF)
   // מחזיר:
-  //  display: רשימה לתצוגה לפי הסדר: {k:'ok'|'miss'|'wrong'|'extra', text, got?, letters?}
+  //  display: רשימה לפי הסדר: {i, ei, k:'ok'|'miss'|'wrong'|'extra'|'unsure', text, got?, letters?, pron?, lc, el}
   //  stats: ספירות ואחוזים; skips: דילוגות של 3 מילים ומעלה; repeats: חזרות
-  function diffTexts(expectedText, transcriptText) {
+  function diffTexts(expectedText, transcriptText, opts) {
+    opts = opts || {};
     var exp = tokens(expectedText);
-    var got = tokens(transcriptText);
-    var al = align(exp.map(function (t) { return t.n; }), got.map(function (t) { return t.n; }), spellingEq, subCost);
+    var got = Array.isArray(opts.words) ? tokensFromWords(opts.words) : tokens(transcriptText);
+    return diffTokens(exp, got, opts);
+  }
+
+  function diffTokens(exp, got0, opts) {
+    var thr = opts.confThreshold != null ? opts.confThreshold : UNSURE_CONF;
+    var spokenN = got0.length;
+    // מילים שחוברו או פוצלו (לדוגמה "קו שני" מול "קושני") מיושרות לפני היישור
+    var P = pron();
+    var got = (P && P.mergeSplit) ? P.mergeSplit(exp, got0) : got0;
+    var al = align(exp.map(function (t) { return t.n; }), got.map(function (t) { return t.n; }), wordEq, subCost);
     var ops = al.ops;
 
-    var display = [], eqN = 0, subN = 0, delN = 0, insN = 0;
+    var display = [], eqN = 0, subN = 0, delN = 0, insN = 0, unsureN = 0, pronN = 0;
     var letterTotal = 0, letterCorrect = 0;
     exp.forEach(function (t) { letterTotal += t.n.length; });
 
+    function push(item) { item.i = display.length; display.push(item); }
+
     ops.forEach(function (o) {
       if (o.t === 'eq') {
-        eqN++; letterCorrect += exp[o.ei].n.length;
-        display.push({ k: 'ok', text: exp[o.ei].raw });
+        var e0 = exp[o.ei], g0 = got[o.gi];
+        eqN++; letterCorrect += e0.n.length;
+        var viaPron = !!g0.merged || (e0.n !== g0.n && !spellingEq(e0.n, g0.n));
+        if (viaPron) pronN++;
+        push({ k: 'ok', ei: o.ei, text: e0.raw, pron: viaPron || undefined, got: viaPron ? g0.raw : undefined,
+               lc: e0.n.length, el: e0.n.length });
       } else if (o.t === 'sub') {
-        subN++;
-        var e = exp[o.ei].n, g = got[o.gi].n;
-        var ld = letterDiff(e, g);
-        // האותיות הנכונות במילה = אורך המילה פחות מספר הפעולות שנדרשו (לא פחות מאפס)
-        letterCorrect += Math.max(0, e.length - ld.dist);
-        // "דומה": מרחק אותיות קטן יחסית לאורך המילה
-        var similar = isSimilar(e, g);
-        display.push({
-          k: 'wrong', text: exp[o.ei].raw, got: got[o.gi].raw,
-          similar: similar, letters: similar ? ld.ops : null
-        });
+        var e = exp[o.ei].n, g = got[o.gi];
+        var ld = letterDiff(e, g.n);
+        var lcSub = Math.max(0, e.length - ld.dist);   // האותיות הנכונות במילה = אורך פחות מספר הפעולות
+        var similar = isSimilar(e, g.n);
+        var uncertain = g.conf != null && g.conf < thr;
+        if (uncertain) {
+          // לא ודאי: לא מורידה ציון מלא, ונספרת בנפרד
+          unsureN++; letterCorrect += e.length;
+          push({ k: 'unsure', ei: o.ei, text: exp[o.ei].raw, got: g.raw, similar: similar,
+                 letters: similar ? ld.ops : null, conf: Math.round(g.conf * 100) / 100, lc: e.length, el: e.length });
+        } else {
+          subN++; letterCorrect += lcSub;
+          push({ k: 'wrong', ei: o.ei, text: exp[o.ei].raw, got: g.raw, similar: similar,
+                 letters: similar ? ld.ops : null, lc: lcSub, el: e.length });
+        }
       } else if (o.t === 'del') {
         delN++;
-        display.push({ k: 'miss', text: exp[o.ei].raw });
+        push({ k: 'miss', ei: o.ei, text: exp[o.ei].raw, lc: 0, el: exp[o.ei].n.length });
       } else if (o.t === 'ins') {
         insN++;
-        display.push({ k: 'extra', text: got[o.gi].raw });
+        push({ k: 'extra', ei: null, text: got[o.gi].raw, lc: 0, el: 0 });
       }
     });
 
@@ -188,7 +246,7 @@
       }
     }
 
-    var wordErrors = delN + subN + insN;
+    var wordErrors = delN + subN + insN;          // "לא ברור" לא נספר כשגיאה
     var wordAcc = Math.max(0, 1 - wordErrors / Math.max(1, exp.length));
     var letterAcc = letterTotal ? Math.min(1, letterCorrect / letterTotal) : 0;
     var textScore = Math.round(100 * (0.7 * wordAcc + 0.3 * letterAcc));
@@ -198,13 +256,88 @@
       skips: skips,
       repeats: repeats,
       stats: {
-        expectedWords: exp.length, spokenWords: got.length,
+        expectedWords: exp.length, spokenWords: spokenN,
         correctWords: eqN, wrongWords: subN, missingWords: delN, extraWords: insN,
+        unsureWords: unsureN, pronWords: pronN,
         expectedLetters: letterTotal, correctLetters: letterCorrect,
         wordAccuracy: Math.round(wordAcc * 1000) / 10,
         letterAccuracy: Math.round(letterAcc * 1000) / 10,
         textScore: textScore
       }
+    };
+  }
+
+  // החלת אישורים של הרב על תוצאה קיימת: מילים שאושרו נחשבות נכונות, והציון מחושב מחדש.
+  // res: תוצאה שנשמרה (display, stats, analysis). ov: {approved: [i, ...]} (לפי display[].i).
+  // אם יש ov.approved ריק, מחזירים את אותה תוצאה. הערעורים של התלמיד לא נכללים כאן (לא משנים ציון).
+  function applyOverrides(res, ov) {
+    ov = ov || {};
+    var approved = {};
+    (ov.approved || []).forEach(function (i) { approved[i] = true; });
+    var display = (res.display || []).map(function (d) {
+      if (approved[d.i] && (d.k === 'wrong' || d.k === 'unsure' || d.k === 'miss')) {
+        // מילה שאושרה נספרת במלואה: כל האותיות שלה נכונות
+        return Object.assign({}, d, { k: 'ok', approved: true, got: d.got, lc: d.el != null ? d.el : d.lc });
+      }
+      return d;
+    });
+    var base = res.stats || {};
+    var c = { ok: 0, wrong: 0, miss: 0, extra: 0, unsure: 0, lc: 0 };
+    display.forEach(function (d) {
+      if (d.k === 'ok') c.ok++;
+      else if (d.k === 'wrong') c.wrong++;
+      else if (d.k === 'miss') c.miss++;
+      else if (d.k === 'extra') c.extra++;
+      else if (d.k === 'unsure') c.unsure++;
+      c.lc += d.lc || 0;
+    });
+    var expectedWords = base.expectedWords || 0;
+    var expectedLetters = base.expectedLetters || 0;
+    var wordAcc = Math.max(0, 1 - (c.miss + c.wrong + c.extra) / Math.max(1, expectedWords));
+    var letterAcc = expectedLetters ? Math.min(1, c.lc / expectedLetters) : 0;
+    var textScore = Math.round(100 * (0.7 * wordAcc + 0.3 * letterAcc));
+    var stats = Object.assign({}, base, {
+      correctWords: c.ok, wrongWords: c.wrong, missingWords: c.miss, extraWords: c.extra, unsureWords: c.unsure,
+      correctLetters: c.lc,
+      wordAccuracy: Math.round(wordAcc * 1000) / 10,
+      letterAccuracy: Math.round(letterAcc * 1000) / 10,
+      textScore: textScore
+    });
+    var sc = scoreAttempt(textScore, res.analysis);
+    return Object.assign({}, res, {
+      display: display, stats: stats, textScore: textScore,
+      overall: sc.overall, paceScore: sc.paceScore, volumeScore: sc.volumeScore,
+      approvals: (ov.approved || []).slice()
+    });
+  }
+
+  // ---------- תזמון מילים (מהמנוע בדפדפן) ----------
+  // words: [{w, start, end, conf}] בשניות מתחילת ההקלטה.
+  // מחזיר: זמן כולל (מהמילה הראשונה עד האחרונה), זמן דיבור (כולל הפסקות קצרות), הפסקות/היסוסים
+  // (רווח של hesitationSec ומעלה בין מילה למילה), וקצב נטו.
+  function wordTiming(words, opts) {
+    opts = opts || {};
+    var hes = opts.hesitationSec || 0.6;
+    var ws = (words || []).filter(function (w) { return w && isFinite(w.start) && isFinite(w.end); });
+    if (ws.length < 2) return { empty: true, hesitations: [], totalSec: 0, speakingSec: 0, wpmNet: null };
+    var first = ws[0].start, last = ws[ws.length - 1].end;
+    var total = Math.max(0, last - first);
+    var hesitations = [], gapSum = 0;
+    for (var i = 1; i < ws.length; i++) {
+      var gap = ws[i].start - ws[i - 1].end;
+      if (gap >= hes) {
+        gapSum += gap;
+        hesitations.push({ beforeWord: i, word: ws[i].w, atSec: r1(ws[i].start - first), sec: r1(gap) });
+      }
+    }
+    var speaking = Math.max(0, total - gapSum);
+    return {
+      empty: false,
+      totalSec: r1(total),
+      speakingSec: r1(speaking),
+      pauseSec: r1(gapSum),
+      wpmNet: speaking > 0 ? Math.round(ws.length / (speaking / 60)) : null,
+      hesitations: hesitations
     };
   }
 
@@ -405,11 +538,15 @@
   M.prepText = prepText;
   M.normWord = normWord;
   M.tokens = tokens;
+  M.tokensFromWords = tokensFromWords;
   M.align = align;
   M.spellingEq = spellingEq;
   M.isSimilar = isSimilar;
   M.letterDiff = letterDiff;
   M.diffTexts = diffTexts;
+  M.applyOverrides = applyOverrides;
+  M.wordTiming = wordTiming;
+  M.UNSURE_CONF = UNSURE_CONF;
   M.frameDb = frameDb;
   M.yinPitch = yinPitch;
   M.analyzeRecording = analyzeRecording;
