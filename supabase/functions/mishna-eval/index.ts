@@ -132,12 +132,28 @@ async function checkUsageCap(): Promise<{ ok: boolean; reason?: string }> {
   } catch { return { ok: true }; }
 }
 
+// מודל השפה לפעמים חוזר על משפט שלם שכבר נאמר (לולאה), במיוחד אחרי שקט. משפט עם 3 מילים ומעלה שכבר הופיע: מוסרים את החזרה.
+// חזרות של מילים בודדות או של משפט קצר נשארות (תלמיד שחוזר על עצמו נשאר בתמלול).
+function dropRepeatedSentences(t: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of t.split(/(?<=[.!?:;])\s+/)) {
+    const key = part.replace(/[^\u05D0-\u05EA\s]/g, '').replace(/\s+/g, ' ').trim();
+    if (key && key.split(' ').length >= 3) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out.push(part);
+  }
+  return out.join(' ');
+}
+
 async function transcribe(wavB64: string): Promise<string> {
   const key = Deno.env.get('GEMINI_KEY') || '';
   if (!/^(AIza[\w-]{20,}|AQ\.[\w-]{20,})$/.test(key)) throw new Error('gemini key missing');
   const body = {
     contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'audio/wav', data: wavB64 } }] }],
-    generationConfig: { temperature: 0 },
+    generationConfig: { temperature: 0, maxOutputTokens: 1024 },
   };
   // ניסיון חוזר רק על שגיאות זמניות (עומס, שגיאת שרת, רשת): המתנה 1.5 ואז 4 שניות על המודל הראשי.
   // אם עדיין עמוס, עוברים למודלי גיבוי (המתנה אחת של 1.5 שניות לכל אחד).
@@ -218,7 +234,7 @@ Deno.serve(async (req) => {
   // 4. תמלול (לא במצב store_only)
   let transcript = '';
   if (!storeOnly) {
-    try { transcript = await transcribe(audio); }
+    try { transcript = dropRepeatedSentences(await transcribe(audio)); }
     catch { return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע'); }
   }
 
