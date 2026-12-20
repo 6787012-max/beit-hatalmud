@@ -61,9 +61,12 @@
 
   var streamSeq = 0;
 
-  function createStream(sampleRate) {
+  // createStream(16000) נשאר תואם לאחור. createStream({sampleRate, expected}) מוסיף נוסח צפוי לאימות.
+  function createStream(opts) {
+    var o = typeof opts === 'number' ? { sampleRate: opts } : (opts || {});
+    var sr = o.sampleRate || 16000;
+    var expectedDefault = o.expected != null ? o.expected : null;
     var sid = 'st' + (++streamSeq) + '_' + Date.now().toString(36);
-    var sr = sampleRate || 16000;
     var ready = requireLoaded().then(function () {
       return call('stream.create', { sid: sid, sr: sr });
     });
@@ -76,10 +79,24 @@
           return call('stream.accept', { sid: sid, sr: rate || sr, samples: copy }, [copy.buffer]);
         });
       },
-      /** סוף הקלטה: מחזיר את התמלול המלא. */
-      finish: function () {
+      /**
+       * סוף הקלטה: מחזיר את התמלול החופשי {text, words, audioSec, computeMs}.
+       * אם יש נוסח צפוי (opts.expected או createStream({expected})): מוסיף biased = {biasedText, biasedWords, ...}.
+       * opts.keep=true: שומר את פלטי ה-encoder לקריאות rescore נוספות (ואז צריך close()).
+       */
+      finish: function (opts) {
+        var fo = opts || {};
+        var expected = fo.expected != null ? fo.expected : expectedDefault;
         return ready.then(function () {
-          return call('stream.finish', { sid: sid });
+          return call('stream.finish', { sid: sid, expected: expected, params: fo.params || null, keep: !!fo.keep });
+        });
+      },
+      /** הרצה חוזרת של האימות מול נוסח אחר, על פלטי ה-encoder השמורים (דורש finish עם keep). */
+      rescore: function (expected, params) {
+        return ready.then(function () {
+          return call('stream.rescore', { sid: sid, expected: expected, params: params || null }).then(function (r) {
+            return r.biased;
+          });
         });
       },
       /** טקסט עד עכשיו (בלי לסיים). */
@@ -88,7 +105,7 @@
           return call('stream.partial', { sid: sid });
         });
       },
-      /** משחרר את ה-stream בלי לקבל תוצאה. */
+      /** משחרר את ה-stream. */
       close: function () {
         return ready.then(function () {
           return call('stream.close', { sid: sid });
@@ -121,11 +138,17 @@
       return loadPromise;
     },
     createStream: createStream,
+    /** פירוק נוסח לטוקנים של המודל (לבדיקה). */
+    tokenize: function (text) {
+      return requireLoaded().then(function () {
+        return call('tokenize', { text: text }).then(function (r) { return r.ids; });
+      });
+    },
     /** תמלול של מערך דגימות שלם בקריאה אחת. */
-    transcribe: function (samples, sampleRate) {
-      var s = createStream(sampleRate || 16000);
+    transcribe: function (samples, sampleRate, opts) {
+      var s = createStream({ sampleRate: sampleRate || 16000 });
       return s.accept(samples, sampleRate || 16000).then(function () {
-        return s.finish();
+        return s.finish(opts || {});
       });
     },
   };

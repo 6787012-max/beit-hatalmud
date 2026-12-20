@@ -96,14 +96,22 @@
     if (any.length > 1) out.push({ form: all.join(''), why: any.map(function (k) { return RULE_WHY[k]; }).join('; ') });
     // ים/ין בסוף מילה (לשון משנה)
     if (expNorm.length >= 4) {
+      // expNorm כבר מנורמל (ם→מ, ן→נ), ולכן הסיומות נבדקות בצורה המנורמלת: ימ /ינ
       var end = expNorm.slice(-2);
-      if (end === 'ים') out.push({ form: expNorm.slice(0, -2) + 'ין', why: RULE_WHY.YIM });
-      if (end === 'ין') out.push({ form: expNorm.slice(0, -2) + 'ים', why: RULE_WHY.YIM });
+      if (end === 'ימ') out.push({ form: expNorm.slice(0, -2) + 'ינ', why: RULE_WHY.YIM });
+      if (end === 'ינ') out.push({ form: expNorm.slice(0, -2) + 'ימ', why: RULE_WHY.YIM });
     }
     return out;
   }
 
+  // נרמול אותיות סופיות (ך ם ן ף ץ → כ מ נ פ צ), כדי שההשוואה לא תלויה במי שקרא לפונקציה
+  function finNorm(s) {
+    return String(s || '').replace(/[ךםןףץ]/g, function (c) { return { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' }[c]; });
+  }
+
   function pronEq(exp, got, expRaw) {
+    exp = finNorm(exp);
+    got = finNorm(got);
     if (exp === got) return { eq: true, why: 'זהה' };
     if (!exp || !got) return { eq: false, why: '' };
     if (DENY[exp + '|' + got]) return { eq: false, why: '' };

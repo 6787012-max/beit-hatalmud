@@ -188,7 +188,7 @@
         var viaPron = !!g0.merged || (e0.n !== g0.n && !spellingEq(e0.n, g0.n));
         if (viaPron) pronN++;
         push({ k: 'ok', ei: o.ei, text: e0.raw, pron: viaPron || undefined, got: viaPron ? g0.raw : undefined,
-               lc: e0.n.length, el: e0.n.length });
+               lc: e0.n.length, el: e0.n.length, conf: g0.conf != null ? g0.conf : undefined });
       } else if (o.t === 'sub') {
         var e = exp[o.ei].n, g = got[o.gi];
         var ld = letterDiff(e, g.n);
@@ -274,6 +274,59 @@
         textScore: textScore
       }
     };
+  }
+
+  // ---------- אימות מול הנוסח הצפוי ----------
+  // diffVerified(expectedText, freeWords, biasedWords, opts)
+  //   freeWords: התמלול החופשי (greedy). biasedWords: התמלול המוטה לנוסח (ראו MTASR, finish({expected})).
+  //   מילה שהחופשי סימן (wrong / miss / unsure) נספרת כנכונה, אם המוטה מקבלת אותה ברמת ביטחון גולמי ≥ הסף.
+  //   why="אומת מול הקול". התמלול החופשי והמוטה נשמרים (freeDisplay / biasedDisplay / biasedText) לרב.
+  //   בלי biasedWords: זהה ל-diffTexts.
+  function diffVerified(expectedText, freeWords, biasedWords, opts) {
+    opts = opts || {};
+    var free = diffTexts(expectedText, '', Object.assign({}, opts, { words: freeWords || [] }));
+    if (!biasedWords) return free;
+    var bias = diffTexts(expectedText, '', Object.assign({}, opts, { words: biasedWords }));
+    var thrV = opts.confThreshold != null ? opts.confThreshold : UNSURE_CONF;
+    var byEi = {};
+    bias.display.forEach(function (d) { if (d.ei != null) byEi[d.ei] = d; });
+    var freeDisplay = free.display.map(function (d) { return Object.assign({}, d); });
+    var verified = 0;
+    free.display.forEach(function (d) {
+      if (d.ei == null || (d.k !== 'wrong' && d.k !== 'miss' && d.k !== 'unsure')) return;
+      var b = byEi[d.ei];
+      if (!b || b.k !== 'ok') return;
+      // גם מילה שההטיה "הכריעה" בה חייבת להיות מעל הסף הגולמי: הטיה לבדה לא מספיקה
+      if (b.conf != null && b.conf < thrV) return;
+      d.freeK = d.k;
+      d.k = 'ok';
+      d.verified = true;
+      d.why = 'אומת מול הקול';
+      d.biasedGot = b.got || b.text;
+      d.lc = d.el;
+      verified++;
+    });
+    free.freeDisplay = freeDisplay;
+    free.biasedDisplay = bias.display;
+    free.biasedText = biasedWords.map(function (w) { return w.w; }).join(' ');
+    free.verified = verified;
+    // ספירות וציון מחושבים מחדש לפי התצוגה המאומתת (אותה נוסחה כמו ב-diffTokens)
+    var c = { ok: 0, wrong: 0, miss: 0, extra: 0, unsure: 0, lc: 0 };
+    free.display.forEach(function (d) {
+      c[d.k] = (c[d.k] || 0) + 1;
+      c.lc += d.lc || 0;
+    });
+    var expectedWords = free.stats.expectedWords;
+    var wordAcc = Math.max(0, 1 - (c.wrong + c.miss + c.extra) / Math.max(1, expectedWords));
+    var letterTotal = free.stats.expectedLetters;
+    var letterAcc = letterTotal ? Math.min(1, c.lc / letterTotal) : 0;
+    free.stats = Object.assign({}, free.stats, {
+      correctWords: c.ok, wrongWords: c.wrong, missingWords: c.miss, extraWords: c.extra, unsureWords: c.unsure,
+      correctLetters: c.lc, verifiedWords: verified,
+      wordAccuracy: Math.round(wordAcc * 1000) / 10, letterAccuracy: Math.round(letterAcc * 1000) / 10,
+      textScore: Math.round(100 * (0.7 * wordAcc + 0.3 * letterAcc))
+    });
+    return free;
   }
 
   // החלת אישורים של הרב על תוצאה קיימת: מילים שאושרו נחשבות נכונות, והציון מחושב מחדש.
@@ -553,6 +606,7 @@
   M.isSimilar = isSimilar;
   M.letterDiff = letterDiff;
   M.diffTexts = diffTexts;
+  M.diffVerified = diffVerified;
   M.applyOverrides = applyOverrides;
   M.wordTiming = wordTiming;
   M.UNSURE_CONF = UNSURE_CONF;

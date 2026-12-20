@@ -115,12 +115,33 @@ EV_JS = r'''
       await st.finish();
       return { latencyMs: performance.now() - end, maxLagMs: maxLag, clipSec: s.length / 16000 };
     },
-    // השוואה: MT.diffTexts על כל פריט. conf של כל מילה מתאים לפי הסדר (מילים ריקות מדולגות, כמו במנוע ההשוואה)
+    // תמלול שמשאיר את ה-stream פתוח (לאימות מול נוסח ב-rescore)
+    keep: {},
+    transcribeKeep: async function (url) {
+      var s = await fetchClip(url);
+      var st = MTASR.createStream({ sampleRate: 16000 });
+      await st.accept(s, 16000);
+      var r = await st.finish({ keep: true });
+      EV.keep[url] = st;
+      return { text: r.text, words: r.words, audioSec: r.audioSec, computeMs: r.computeMs };
+    },
+    // אימות מול נוסח צפוי על פלטי ה-encoder השמורים (בלי הרצת המודל שוב)
+    rescore: async function (url, expected, params) {
+      var b = await EV.keep[url].rescore(expected, params);
+      return { biasedText: b.biasedText, biasedWords: b.biasedWords, biasMs: b.biasMs, stats: b.stats };
+    },
+    closeAll: async function () {
+      var urls = Object.keys(EV.keep);
+      for (var i = 0; i < urls.length; i++) await EV.keep[urls[i]].close();
+      EV.keep = {};
+    },
+    // השוואה: MT.diffTexts על כל פריט (או MT.diffVerified כשיש מילים מוטות). conf של כל מילה מתאים לפי הסדר (מילים ריקות מדולגות, כמו במנוע ההשוואה)
     diff: function (job) {
       var P = (window.MT && window.MT.pron) || null;
       return job.items.map(function (it) {
         var words = it.words || [];
-        var r = MT.diffTexts(it.ref, '', { words: words, confThreshold: job.thr });
+        var r = it.biased ? MT.diffVerified(it.ref, words, it.biased, { confThreshold: job.thr })
+                          : MT.diffTexts(it.ref, '', { words: words, confThreshold: job.thr });
         var gotNE = words.filter(function (w) { return nrm(w.w).length > 0; });
         var g = 0, mism = 0;
         var disp = r.display.map(function (d) {
@@ -320,6 +341,8 @@ PAGES['/__asr.html'] = ('text/html; charset=utf-8', html_page(['/mishna/asr/mtas
 PAGES['/__nopron.html'] = ('text/html; charset=utf-8', html_page(['/mishna/mishna-core.js', '/__ev.js']))
 PAGES['/__pron.html'] = ('text/html; charset=utf-8', html_page(
     ['/mishna/mishna-pron-data.js', '/mishna/mishna-pron.js', '/mishna/mishna-core.js', '/__ev.js']))
+PAGES['/__expected.html'] = ('text/html; charset=utf-8', html_page(
+    ['/mishna/mishna-pron-data.js', '/mishna/mishna-pron.js', '/mishna/mishna-core.js', '/mishna/asr/mtasr.js', '/__ev.js']))
 PAGES['/__ev.js'] = ('text/javascript; charset=utf-8', EV_JS)
 
 

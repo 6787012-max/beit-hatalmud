@@ -25,6 +25,24 @@ FILES = {
 DTYPE = {'tensor(float)': 'float32', 'tensor(int64)': 'int64'}
 
 
+def piece_scores():
+    import sentencepiece as spm
+    sp = spm.SentencePieceProcessor(model_file=SRC + '/bpe.model')
+    sym = {}
+    with open(SRC + '/tokens.txt', encoding='utf-8') as f:
+        for line in f:
+            s_, i_ = line.rstrip('\n').rsplit(' ', 1)
+            sym[int(i_)] = s_
+    out = []
+    for i in range(len(sym)):
+        if i < 3:
+            out.append(None)
+            continue
+        assert sym[i] == sp.id_to_piece(i), 'מזהה לא תואם: %d' % i
+        out.append(float(sp.get_score(i)))
+    return out
+
+
 def build_meta(out_dir):
     so = ort.SessionOptions()
     so.intra_op_num_threads = 1
@@ -72,6 +90,9 @@ def build_meta(out_dir):
         'sizes': {k: os.path.getsize(os.path.join(SRC_SHERPA, v)) if k != 'tokens' else os.path.getsize(os.path.join(SRC, v))
                   for k, v in FILES.items()},
         'license': 'CC-BY-4.0',
+        # ציוני הפיסות של sentencepiece (מודל unigram: log-prob) לפי מזהה הטוקן (null למזהים 0-2).
+        # מאפשר פירוק נוסח לטוקנים ב-JS בדיוק כמו sentencepiece (Viterbi)
+        'piece_scores': piece_scores(),
     }
     with open(os.path.join(out_dir, 'model.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)

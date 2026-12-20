@@ -112,6 +112,20 @@
       };
     },
 
+    /** פירוק נוסח לטוקנים (לבדיקה מול sentencepiece). */
+    tokenize: function (text) {
+      return MTASR.tokenize(text);
+    },
+
+    /** תמלול עם נוסח צפוי. keep=true שומר את פלטי ה-encoder ל-rescore. */
+    transcribeExpected: async function (name, expected, params, keep) {
+      var w = await fetchWav(name);
+      var s = MTASR.createStream({ sampleRate: w.sampleRate });
+      await s.accept(w.samples, w.sampleRate);
+      var r = await s.finish({ expected: expected, params: params || null, keep: !!keep });
+      return { free: { text: r.text, words: r.words, computeMs: r.computeMs, audioSec: r.audioSec }, biased: r.biased, stream: null };
+    },
+
     /** תמלול ללא בדיקת נתונים: מחזיר רק טקסט, לבדיקת קצב דגימה שונה (למשל 48kHz). */
     transcribeSamples: async function (name) {
       return T.transcribe(name);

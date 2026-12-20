@@ -61,3 +61,10 @@ ok('זהה', () => {
 });
 
 console.log('pron-rules: all ' + n + ' passed');
+
+ok('ים ↔ ין עם נוסח שכבר מנורמל ועם נוסח עם סופיות (נשבעין ← נשבעים)', () => {
+  const a = P.pronEq('נשבעינ', 'נשבעימ', 'נִשְׁבָּעִין');
+  assert.strictEqual(a.eq, true, a.why);
+  const b = P.pronEq('נשבעין', 'נשבעים', 'נִשְׁבָּעִין');
+  assert.strictEqual(b.eq, true, b.why);
+});
