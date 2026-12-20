@@ -1,9 +1,16 @@
--- PENDING-DB-appeals.sql — טרם הורץ! לא להריץ בלי בדיקה ואישור.
--- נדרש לשני דברים בלבד, בלי לשנות טבלאות או סכמה:
---   1. mt_add_appeal: תלמיד (בלי חשבון, בכרטיס) מסמן "אמרתי נכון" על מילה. נשמר כערעור בלבד, לא משנה ציון.
---   2. mt_set_approvals: הרב מאשר מילה כנכונה. הציון החדש מחושב בלקוח ונשמר בתוצאה, כדי שרשימת התלמידים תתעדכן.
--- בלי שני אלה, המסך עובד, אבל הכפתורים מציגים "האפשרות עדיין לא פעילה בשרת".
--- הרצה: דרך Management API כמו שאר המיגרציות של המשנה, אחרי בדיקה.
+-- migration_mishna_appeals.sql — ערעור תלמיד ("אמרתי נכון") ואישור רב למשנה בעל פה.
+-- הורץ במסד ב-20/12/2026 (הגרסה הזו, אחרי בדיקת אבטחה). נוסח קודם: mishna/PENDING-DB-appeals.sql (הוסר).
+-- בלי שינוי טבלאות או סכמה. שתי פונקציות חדשות בלבד.
+--
+-- בדיקת האבטחה שנעשתה לפני ההרצה:
+--   * שתיהן security definer עם search_path = public.
+--   * mt_add_appeal: תלמיד בלי חשבון, רק עם כרטיס תקף (hash של הכרטיס חייב להתאים), רק על הגשה שהסתיימה,
+--     עד 30 ערעורים להגשה, הערה עד 200 תווים, אינדקס בטווח. לא משנה ציון ולא מילים.
+--   * mt_set_approvals: רק משתמש צוות פעיל (my_role() לא null). מגבלות: שהגשה תהיה done, אישורים = מערך מספרים עד 500.
+--     תוקן לפני ההרצה: הפאצ' מסונן לרשימה לבנה של 6 שדות ציון/תצוגה בלבד, כך שאי אפשר לדרוס דרכו
+--     words / timing / transcript / analysis / appeals / engine וכו'.
+--   * הרשאות: mt_add_appeal ל-anon ול-authenticated; mt_set_approvals רק ל-authenticated (לא ל-anon).
+--   * ידוע ולא נסגר: כל צוות פעיל (כל תפקיד) יכול לאשר מילים בהגשה של אחר. זה לפי ההחלטה ("תפקיד צוות").
 
 -- ===== 1. ערעור תלמיד (אנונימי, דרך הכרטיס) =====
 create or replace function public.mt_add_appeal(p_ticket text, p_index int, p_note text) returns jsonb
@@ -41,10 +48,17 @@ begin
   if p_approved is null or jsonb_typeof(p_approved) <> 'array' or jsonb_array_length(p_approved) > 500 then
     raise exception 'mt_bad_input';
   end if;
-  -- רק השדות שהלקוח מחשב מחדש מותרים בעדכון (לא את ההגשה, לא את הזמנים ולא את האודיו)
+  if exists (select 1 from jsonb_array_elements(p_approved) e where jsonb_typeof(e) <> 'number') then
+    raise exception 'mt_bad_input';
+  end if;
   if p_patch is null or jsonb_typeof(p_patch) <> 'object' then raise exception 'mt_bad_input'; end if;
+  -- רשימה לבנה: רק השדות שהלקוח מחשב מחדש (mishna-teacher.js). כל השאר מתעלם.
   update public.mt_attempts
-     set result = (result || (p_patch - 'appeals' - 'words' - 'timing' - 'transcript' - 'analysis'))
+     set result = (result || coalesce((
+                    select jsonb_object_agg(e.k, e.v)
+                      from jsonb_each(p_patch) as e(k, v)
+                     where e.k in ('overall', 'textScore', 'paceScore', 'volumeScore', 'stats', 'display')
+                  ), '{}'::jsonb))
                   || jsonb_build_object('approvals', p_approved)
    where id = p_attempt and status = 'done' and result is not null;
   if not found then raise exception 'mt_not_found'; end if;
