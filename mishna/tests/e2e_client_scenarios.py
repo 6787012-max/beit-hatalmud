@@ -259,6 +259,19 @@ def sc_decode(p, port):
     br.close()
 
 
+def sc_lost_reply(p, port):
+    b = B()
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.evaluate('''() => { let n = 0; MTS.finish = function () { n++; window.__fin = n;
+      const e = new Error('x'); e.kind = n === 1 ? 'network' : 'mt_ticket_invalid'; return Promise.reject(e); }; }''')
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(3000); page.click('#stop')
+    page.wait_for_selector('.mt-score', timeout=30000)
+    check('תשובת השמירה אבדה: התוצאה מוצגת ולא "הניסיון פג"', page.evaluate('window.__fin') == 2, page.evaluate('window.__fin'))
+    br.close()
+
+
 def sc_empty(p, port):
     b = B(lambda n, body: ('ok', {'transcript': '', 'words': [], 'audioStored': True, 'foreign_script': False, 'model': 'zipformer', 'computeMs': 100}))
     br, page, errors = launch(p, b)
@@ -332,7 +345,7 @@ def sc_no_words(p, port):
     br.close()
 
 
-SCEN = {'decode': sc_decode, 'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
+SCEN = {'lost_reply': sc_lost_reply, 'decode': sc_decode, 'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
         'silence': sc_silence, 'reload': sc_reload, 'empty': sc_empty, 'engine_loading': sc_engine_loading, 'no_words': sc_no_words}
 
 

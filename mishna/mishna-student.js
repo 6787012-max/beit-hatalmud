@@ -659,8 +659,15 @@
 
   // שמירת התוצאה אצל הרב (עם ניסיונות חוזרים). אחרי הצלחה: מוחקים את ההקלטה המקומית ומציגים תוצאה.
   function saveResult() {
+    var lostReply = false;
     return retrying(function () {
-      return withTimeout(MTS.finish(st.ticket, st.pendingResult, st.focus), MTS.EVAL_TIMEOUT_MS, 'timeout');
+      return withTimeout(MTS.finish(st.ticket, st.pendingResult, st.focus), MTS.EVAL_TIMEOUT_MS, 'timeout').catch(function (e) {
+        // שמירה קודמת של אותה תוצאה הגיעה לשרת ורק התשובה אבדה: הכרטיס כבר נסגר, והתוצאה שמורה. מציגים אותה.
+        var expired = st.expiresAt && Date.parse(st.expiresAt) < Date.now();
+        if (e && e.kind === 'mt_ticket_invalid' && lostReply && !expired) return null;
+        if (e && (e.kind === 'timeout' || e.kind === 'network')) lostReply = true;
+        throw e;
+      });
     }, 'שומר את התוצאה...').then(function () {
       st.pendingResult = null;
       if (MTS.pending) MTS.pending.clear();
