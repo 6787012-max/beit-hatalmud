@@ -257,7 +257,8 @@
     ov.querySelector('h3').textContent = title;
     document.body.appendChild(ov);
     const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
-    const onKey = e => { if (e.key === 'Escape') close(); };
+    // Esc סוגר רק את החלון העליון, לא את כל החלונות הפתוחים
+    const onKey = e => { if (e.key !== 'Escape') return; const all = document.querySelectorAll('.mds-ov'); if (all[all.length - 1] === ov) { e.stopImmediatePropagation(); close(); } };
     document.addEventListener('keydown', onKey, true);
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     ov.querySelector('.modal-x').addEventListener('click', close);
@@ -650,6 +651,7 @@
   // ───────── תגובות מהורים למייל הכדורים (migration_meds_replies) ─────────
   // הנתונים מההורים הם לא מהימנים: כל טקסט עובר esc, ובלי innerHTML לטקסט שלהם.
   const REP_PREVIEW = 300;
+  const REP_SELECT = '*,med_parent_mail_log(subject,is_test,recipients,gmail_thread_ids)';
   async function repPost(payload) {
     const gasUrl = window.CV3 && window.CV3.GAS_URL;
     if (!gasUrl) throw new Error('כתובת השרת לא הוגדרה');
@@ -675,6 +677,14 @@
     if (e && e === f) return 'אבא';
     if (e && e === m) return 'אמא';
     return 'כתובת אחרת';
+  }
+  // מייל משותף (שרשור אחד לשני ההורים): המענה יוצא גם להורה השני בעותק. אותו כלל נאכף בשרת.
+  function repCcOf(row) {
+    const lg = row.med_parent_mail_log || {};
+    const rec = lg.recipients || [];
+    if (rec.length < 2 || (lg.gmail_thread_ids || []).length !== 1) return [];
+    const e = String(row.from_email || '').toLowerCase();
+    return rec.filter(a => String(a).toLowerCase() !== e);
   }
   function repTextHtml(text) {
     const t = String(text || '');
@@ -712,7 +722,7 @@
   // מענה מהלשונית: הכתובת נקבעת בשרת (רק באותו שרשור). כאן רק הטקסט ומזהה התגובה.
   async function sendRepReply(row, text) {
     if (!text) { window.UI.toast('כתבו טקסט למענה', 'err'); return false; }
-    const ok = await window.UI.confirm('לשלוח את המענה?\nיצא אל: ' + row.from_email + '\n\n' + text.slice(0, 300));
+    const ok = await window.UI.confirm(esc('לשלוח את המענה?\nיצא אל: ' + [row.from_email].concat(repCcOf(row)).join(', ') + '\n\n' + text.slice(0, 300)));
     if (!ok) return false;
     const j = await repPost({ action: 'medsReply', log_id: row.log_id, reply_id: row.id, body: text });
     window.UI.toast('המענה נשלח אל ' + (j.to || row.from_email));
@@ -722,7 +732,7 @@
   async function render(page) {
     style();
     page.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button>' +
-      '<h2>כדורים</h2><div class="head-actions"><button class="btn-ghost sm" id="mdsRev"><i class="bi bi-journal-text"></i> פגישות מעקב</button><button class="btn-ghost sm" id="mdsImport"><i class="bi bi-clipboard"></i> הדבקה מאקסל</button>' +
+      '<h2>כדורים</h2><div class="head-actions"><button class="btn-ghost sm" id="mdsMails"><i class="bi bi-envelope"></i> מיילים להורים</button><button class="btn-ghost sm" id="mdsRev"><i class="bi bi-journal-text"></i> פגישות מעקב</button><button class="btn-ghost sm" id="mdsImport"><i class="bi bi-clipboard"></i> הדבקה מאקסל</button>' +
       '<button class="btn-ghost sm" id="mdsXls"><i class="bi bi-download"></i> ייצוא לאקסל</button></div></div>' +
       '<div class="demo-note" style="margin:0 2px 10px"><i class="bi bi-shield-lock"></i> מידע רפואי — גישה למנהל ולמי שמורשה לנהל כדורים. כל שינוי נרשם ביומן.</div>' +
       '<div id="mdsReplies"></div>' +
@@ -832,7 +842,7 @@
       const box = $('#mdsReplies'); if (!box) return;
       if (!live()) { box.innerHTML = ''; return; }
       try {
-        const r = await window.sb.from('med_parent_replies').select('*,med_parent_mail_log(subject,is_test)')
+        const r = await window.sb.from('med_parent_replies').select(REP_SELECT)
           .order('received_at', { ascending: false }).limit(200);
         if (r.error) throw new Error(r.error.message);
         repList = r.data || [];
@@ -864,19 +874,99 @@
         if (kind === 'more') { repShowAll = true; drawRepliesBox(); return; }
         const item = btn.closest('[data-rep-id]'); if (!item) return;
         const x = (repList || []).find(r => String(r.id) === item.dataset.repId); if (!x) return;
-        const comp = item.querySelector('.mds-rep-compose');
-        if (kind === 'read') { await markRepRead(x); return; }
-        if (kind === 'reply') { comp.hidden = !comp.hidden; if (!comp.hidden) comp.querySelector('textarea').focus(); return; }
-        if (kind === 'cancel') { comp.hidden = true; return; }
-        if (kind === 'thread') { openThreadModal(x.log_id); return; }
-        if (kind === 'send') {
-          const ta = comp.querySelector('textarea'); const text = ta.value.trim();
-          btn.disabled = true;
-          try { if (await sendRepReply(x, text)) { ta.value = ''; await refreshReplies(); } }
-          catch (err) { window.UI.toast(err.message || 'המענה נכשל', 'err'); }
-          finally { btn.disabled = false; }
+        await repItemAct(kind, btn, item, x, refreshReplies);
+      });
+    }
+    // הכפתורים שעל תגובה של הורה: משותף לתיבה שבראש הלשונית ולפאנל המיילים
+    async function repItemAct(kind, btn, item, x, afterSend) {
+      const comp = item.querySelector('.mds-rep-compose');
+      if (kind === 'read') { await markRepRead(x); return; }
+      if (kind === 'reply') { comp.hidden = !comp.hidden; if (!comp.hidden) comp.querySelector('textarea').focus(); return; }
+      if (kind === 'cancel') { comp.hidden = true; return; }
+      if (kind === 'thread') { openThreadModal(x.log_id); return; }
+      if (kind === 'send') {
+        const ta = comp.querySelector('textarea'); const text = ta.value.trim();
+        btn.disabled = true;
+        try { if (await sendRepReply(x, text)) { ta.value = ''; await afterSend(); } }
+        catch (err) { window.UI.toast(err.message || 'המענה נכשל', 'err'); }
+        finally { btn.disabled = false; }
+      }
+    }
+
+    // ───────── פאנל "מיילים להורים": כל מה שנשלח וכל מה שהתקבל, מכל התלמידים ─────────
+    const MAIL_MAX = 500;
+    const MAIL_ST = { sent: 'נשלח', partial: 'נשלח חלקית', failed: 'השליחה נכשלה', sending: 'לא הושלם' };
+    async function openMailPanel() {
+      const { ov, body } = makeOverlay('מיילים להורים');
+      ov.querySelector('.mds-card').style.width = 'min(920px,100%)';
+      if (!live()) { body.innerHTML = '<div class="mds-rep-empty">במצב הדגמה אין יומן מיילים.</div>'; return; }
+      let outs = [], ins = [], view = 'all', find = '', tests = false, err = '', loaded = false;
+      body.innerHTML = '<div class="mds-filters" id="mpChips"></div>' +
+        '<div class="mds-filters"><input type="search" class="inp mb0" id="mpQ" placeholder="חיפוש תלמיד, כתובת או טקסט…">' +
+        '<label style="display:inline-flex;gap:6px;align-items:center;font-size:14px"><input type="checkbox" id="mpTests"> להציג גם מיילי בדיקה</label>' +
+        '<button class="btn-ghost sm" id="mpRefresh"><i class="bi bi-arrow-clockwise"></i> רענון</button></div>' +
+        '<div class="count-line" id="mpCount"></div><div id="mpList"><div class="mds-rep-empty">טוען…</div></div>';
+      const $p = s => body.querySelector(s);
+      const isTestIn = x => !!(x.med_parent_mail_log || {}).is_test;
+      function outHtml(x) {
+        const n = (x.recipients || []).length;
+        return '<div class="mds-rep-item out"><div class="mds-rep-meta"><b>' + (x.reply_to_log_id ? 'מענה שנשלח' : 'נשלח') + '</b> · <b>' + esc(sName(x.student_id) || 'תלמיד שאינו ברשימה') + '</b> · ' +
+          esc(fmtTs(x.created_at)) + (x.is_test ? ' <span class="mds-rep-test">בדיקה</span>' : '') +
+          (x.urgent ? ' · <b style="color:#b91c1c">דחוף</b>' : '') +
+          (x.status === 'sent' ? '' : ' · <b style="color:#b91c1c">' + esc(MAIL_ST[x.status] || x.status || '') + '</b>') +
+          '<br>אל: <span dir="ltr">' + esc((x.recipients || []).join(', ')) + '</span>' +
+          (n > 1 && (x.gmail_thread_ids || []).length === 1 ? ' (מייל אחד משותף)' : '') + '</div>' +
+          '<div class="mds-rep-subj"><b>' + esc(x.subject) + '</b></div>' + repTextHtml(x.body) +
+          '<div class="mds-rep-acts"><button class="btn-ghost sm" data-mp-thread="' + (x.reply_to_log_id || x.id) + '">השרשור המלא</button></div></div>';
+      }
+      function drawPanel() {
+        if (!body.isConnected || !loaded) return;
+        if (err) { $p('#mpList').innerHTML = '<div class="mds-rep-empty">המיילים לא נטענו: ' + esc(err) + '</div>'; return; }
+        const o = outs.filter(x => tests || !x.is_test), i = ins.filter(x => tests || !isTestIn(x));
+        const unread = i.filter(x => !x.is_read);
+        $p('#mpChips').innerHTML = [['all', 'הכול', o.length + i.length], ['out', 'נשלחו', o.length], ['in', 'התקבלו', i.length], ['new', 'לא נקראו', unread.length]]
+          .map(c => '<button class="mds-chip' + (view === c[0] ? ' on' : '') + '" data-mp-view="' + c[0] + '">' + c[1] + ' (' + c[2] + ')</button>').join('');
+        let items = [];
+        if (view === 'all' || view === 'out') items = items.concat(o.map(x => ({ t: x.created_at, x, out: true })));
+        if (view !== 'out') items = items.concat((view === 'new' ? unread : i).map(x => ({ t: x.received_at, x, out: false })));
+        if (find) items = items.filter(it => [sName(it.x.student_id), it.x.subject, it.x.body, it.x.body_text, it.x.from_email, it.x.from_name,
+          (it.x.recipients || []).join(' '), (it.x.med_parent_mail_log || {}).subject].join(' ').toLowerCase().includes(find));
+        items.sort((a, b) => new Date(b.t) - new Date(a.t));
+        $p('#mpCount').textContent = 'מוצגים ' + items.length + ' מיילים, מהחדש לישן' +
+          (outs.length >= MAIL_MAX || ins.length >= MAIL_MAX ? ' (נטענו רק ' + MAIL_MAX + ' האחרונים מכל סוג)' : '');
+        $p('#mpList').innerHTML = items.length ? items.map(it => it.out ? outHtml(it.x) : repItemHtml(it.x)).join('')
+          : '<div class="mds-rep-empty">אין מיילים להצגה</div>';
+      }
+      async function loadPanel() {
+        try {
+          const [a, b] = await Promise.all([
+            window.sb.from('med_parent_mail_log').select('*').order('created_at', { ascending: false }).limit(MAIL_MAX),
+            window.sb.from('med_parent_replies').select(REP_SELECT).order('received_at', { ascending: false }).limit(MAIL_MAX),
+          ]);
+          if (a.error) throw new Error(a.error.message);
+          if (b.error) throw new Error(b.error.message);
+          outs = a.data || []; ins = b.data || []; err = '';
+        } catch (e) { err = e.message || 'שגיאה'; }
+        loaded = true; drawPanel();
+      }
+      const refreshPanel = async () => { await refreshReplies(); await loadPanel(); };
+      $p('#mpQ').addEventListener('input', e => { find = (e.target.value || '').trim().toLowerCase(); drawPanel(); });
+      $p('#mpTests').addEventListener('change', e => { tests = e.target.checked; drawPanel(); });
+      body.addEventListener('click', async e => {
+        const v = e.target.closest('[data-mp-view]'); if (v) { view = v.dataset.mpView; drawPanel(); return; }
+        const th = e.target.closest('[data-mp-thread]'); if (th) { openThreadModal(Number(th.dataset.mpThread)); return; }
+        const rf = e.target.closest('#mpRefresh');
+        if (rf) { rf.disabled = true; try { await refreshPanel(); } finally { rf.disabled = false; } return; }
+        const btn = e.target.closest('[data-rep]'); if (!btn) return;
+        const item = btn.closest('[data-rep-id]'); if (!item) return;
+        const x = ins.find(r => String(r.id) === item.dataset.repId); if (!x) return;
+        await repItemAct(btn.dataset.rep, btn, item, x, refreshPanel);
+        if (btn.dataset.rep === 'read') {
+          const y = (repList || []).find(r => r.id === x.id); if (y && x.is_read) { y.is_read = true; drawRepliesBox(); }
+          drawPanel();
         }
       });
+      await loadPanel();
     }
 
     // רשימת שמות תרופות להשלמה: ייחודיים, לפי שכיחות
@@ -1159,7 +1249,7 @@
     }
 
     function startEdit(td) {
-      if (td.querySelector('input, textarea')) return;
+      if (td.querySelector('input, textarea, select')) return;   // בלי select כאן, הלחיצה שפותחת את הרשימה בנתה אותה מחדש וסגרה אותה
       const m = D.meds.find(x => x.id == td.dataset.id); if (!m) return;
       if (td.dataset.ed === 'notes') return editNotes(m);
       const k = td.dataset.ed, oldV = m[k] == null ? '' : String(m[k]);
@@ -1185,7 +1275,10 @@
       }
       // בלי לסמן הכול: הסמן בסוף, ואפשר ללחוץ באמצע הטקסט ולשנות שם
       inp.focus(); if (inp.setSelectionRange) { const L = inp.value.length; inp.setSelectionRange(L, L); }
-      const oneLine = () => inp.tagName === 'INPUT' || inp.tagName === 'SELECT' || (!inp.value.includes('\n') && inp.scrollHeight <= 40);
+      // הרשימה נפתחת מיד בלחיצה הראשונה (דפדפן בלי תמיכה: לחיצה נוספת פותחת)
+      if (inp.tagName === 'SELECT' && inp.showPicker) { try { inp.showPicker(); } catch (_) { /* אין הרשאת פתיחה אוטומטית */ } }
+      // ברשימת בחירה החצים בוחרים ערך, ולא עוברים שורה
+      const oneLine = () => inp.tagName === 'INPUT' || (inp.tagName !== 'SELECT' && !inp.value.includes('\n') && inp.scrollHeight <= 40);
       let done = false;
       const finish = async (ok, dir) => {
         if (done) return; done = true;
@@ -1525,7 +1618,7 @@
           (a[key] ? '<b dir="ltr">' + esc(a[key]) + '</b>' : '<span style="color:#94a3b8">אין כתובת</span>') + '</label>';
         body.innerHTML =
           '<div class="mds-sec"><h4>עדכון להורים במייל</h4>' +
-          '<p style="font-size:12px;color:#64748b;margin:0 0 8px">המייל יוצא מחשבון המכינה, ונשמר עותק בתיבת המכינה. הכתובות נקבעות מרשומת התלמיד.</p>' +
+          '<p style="font-size:12px;color:#64748b;margin:0 0 8px">המייל יוצא מחשבון המכינה, ונשמר עותק בתיבת המכינה. הכתובות נקבעות מרשומת התלמיד. כשבוחרים את שני ההורים יוצא מייל אחד משותף, ושניהם רואים זה את כתובתו של זה.</p>' +
           '<div style="margin-bottom:8px"><span style="font-size:12px;color:#64748b">למי לשלוח:</span><div class="mds-row">' +
             addrLine('father', 'אבא') + addrLine('mother', 'אמא') + '</div>' +
             '<div class="mds-row" style="margin-top:6px"><button class="btn-ghost sm" data-act="pm-savepref">לשמור כברירת מחדל לתלמיד הזה</button></div>' +
@@ -1633,7 +1726,7 @@
         if (!test) {
           if (!to.length) { window.UI.toast('בחרו לפחות נמען אחד (אבא ו/או אמא)', 'err'); return; }
           const addrs = to.map(k => a[k]).join(', ');
-          const ok = await window.UI.confirm('לשלוח את המייל להורים?\nיישלח אל: ' + addrs + '\nנושא: ' + subject);
+          const ok = await window.UI.confirm(esc('לשלוח את המייל להורים?\n' + (to.length > 1 ? 'מייל אחד משותף אל: ' : 'יישלח אל: ') + addrs + '\nנושא: ' + subject));
           if (!ok) return;
         }
         const gasUrl = window.CV3 && window.CV3.GAS_URL;
@@ -1655,7 +1748,7 @@
           });
           const j = await r.json();
           if (j.error) throw new Error(j.error);
-          const msg = (test ? 'הבדיקה נשלחה. ' : '') + 'נשלחו: ' + j.sent + ', נכשלו: ' + j.failed +
+          const msg = (test ? 'הבדיקה נשלחה. ' : '') + (j.joint && !j.failed ? 'נשלח מייל אחד לשני ההורים' : 'נשלחו: ' + j.sent + ', נכשלו: ' + j.failed) +
             (j.status_saved === false ? ' (סטטוס היומן לא עודכן)' : '') + ((j.errors && j.errors.length) ? ' · ' + j.errors.join(' · ') : '');
           if (status) status.textContent = msg;
           window.UI.toast(msg, j.failed || j.status_saved === false ? 'err' : undefined);
@@ -1865,6 +1958,7 @@
       });
     }
     $('#mdsRev').addEventListener('click', openReview);
+    $('#mdsMails').addEventListener('click', () => { if (D) openMailPanel(); });
 
     // ───────── אירועים ─────────
     page.addEventListener('change', async e => {
@@ -1921,7 +2015,7 @@
       const open = t.closest('[data-open]');
       if (open) { openStudent(Number(open.dataset.open)); return; }
       const cell = t.closest('.mds-ed');
-      if (cell && !t.closest('input, textarea')) startEdit(cell);
+      if (cell && !t.closest('input, textarea, select')) startEdit(cell);
     });
     $('#mdsCls').addEventListener('change', e => { cls = e.target.value; draw(); });
     $('#mdsQ').addEventListener('input', e => { q = (e.target.value || '').trim(); draw(); });

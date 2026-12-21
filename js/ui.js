@@ -54,10 +54,12 @@
   function confirm(msg) {
     return new Promise(resolve => {
       let done = false; const ans = v => { if (!done) { done = true; resolve(v); } };
-      modal({
-        title: 'אישור', bodyHTML: '<p style="margin:4px 0">' + msg + '</p>',
+      const m = modal({
+        title: 'אישור', bodyHTML: '<p style="margin:4px 0;white-space:pre-line">' + msg + '</p>',
         saveLabel: 'אישור', onSave: () => { ans(true); return true; }, onClose: () => ans(false),
       });
+      // תמיד מעל כל חלון פתוח (חלון הכדורים הוא 260, תמונות 270). ההודעות הקופצות (300) נשארות מעל.
+      if (m && m.el && m.el.parentNode) m.el.parentNode.style.zIndex = '290';
     });
   }
 
