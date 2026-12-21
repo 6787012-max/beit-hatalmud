@@ -15,6 +15,7 @@
   var RPC_TIMEOUT_MS = 30000;           // קריאות רגילות לשרת (כניסה, פתיחת ניסיון, שמירת תוצאה)
   var RETRY_DELAYS = [2000, 5000, 10000]; // ניסיונות חוזרים אוטומטיים אחרי כשל זמני בתמלול או בשמירה
   var SILENT_DB = -66, SILENT_MIN_FRAMES = 3;  // פחות מ-3 מסגרות (150 מ"ש) מעל -66dB = המיקרופון לא קלט קול. נמוך בכוונה: מיקרופון חלש עדיין נשלח, והשרת מחליט
+  var CUT_SEC = 3;                      // הקלטה שקצרה מהשעון ביותר מ-3 שניות (ומ-20%) = נקטעה
   var HINT_DB = -55;                    // הרמז בזמן ההקלטה בלבד (לא חוסם)
   var NOVOICE_HINT_SEC = 4;             // בזמן הקלטה: 4 שניות בלי קול → רמז
 
@@ -510,6 +511,13 @@
     $('#retake').addEventListener('click', retake);
     $('#home').addEventListener('click', function () { releaseStream(); renderEnter(''); });
   }
+  function showCut(gotSec, wallSec, fin, stopAt) {
+    showRetake('חלק מההקלטה חסר', 'נקלטו רק ' + Math.round(gotSec) + ' שניות מתוך ' + Math.round(wallSec) + '. בדרך כלל זה קורה כשהמכשיר עמוס. סגור תוכנות אחרות והקלט שוב.');
+    var row = $('#retake').parentNode, b = document.createElement('button');
+    b.id = 'useAnyway'; b.type = 'button'; b.className = 'mt-btn'; b.textContent = 'המשך בכל זאת';
+    row.insertBefore(b, $('#home'));
+    b.addEventListener('click', function () { savePending(); processAudio(fin, stopAt); });
+  }
   function showSilent() {
     showRetake('המיקרופון לא קלט קול', 'לא נשמע קול בהקלטה. בדוק שהמיקרופון לא מכוסה ולא מושתק, וקרא את המשנה בקול קרוב אליו.');
   }
@@ -524,6 +532,7 @@
     leaveFullscreen();
     var stopAt = performance.now();
     var rec = st.rec;
+    var wallSec = rec.elapsed();
     // מפסיקים להזרים למנוע, ומבקשים ממנו את התוצאה (עם תקרה של 20 שניות)
     rec.onSamples = null;
     var asr = st.asr; st.asr = null;
@@ -542,6 +551,8 @@
       st.durationSec = out.durationSec;
       rec.dispose(); st.rec = null; st.stream = null;
       if (isSilent(out.frames)) return showSilent();
+      // ההקלטה קצרה בהרבה מהזמן שעבר בפועל (מחשב עמוס, מיקרופון שהתנתק): לא נותנים ציון על מילים שלא הוקלטו
+      if (st.practiceText == null && wallSec - out.durationSec > Math.max(CUT_SEC, wallSec * 0.2)) return showCut(out.durationSec, wallSec, fin, stopAt);
       savePending();
       if (st.practiceText != null) return processPractice(fin, stopAt);
       return processAudio(fin, stopAt);
