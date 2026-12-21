@@ -472,6 +472,19 @@
   .mds-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line,#e5e7eb)}
   .mds-head h3{margin:0;font-size:18px}
   .mds-body{padding:16px 18px}
+  .mds-ov .mds-rvtbl thead,.mds-ov .mds-rvhist thead{position:static}
+  .mds-tbl.mds-rvtbl td{vertical-align:top;overflow-wrap:anywhere}
+  .mds-rvtbl .mds-rvta{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;max-height:none;overflow:hidden;resize:none;line-height:1.55}
+  .mds-rvtbl .mds-rvmeta{white-space:normal}
+  .mds-rvtbl .btn-ghost{width:100%;padding-inline:4px;white-space:normal}
+  .mds-rvhist td{white-space:pre-line;overflow-wrap:anywhere;vertical-align:top}
+  @media screen and (max-width:900px){
+    .mds-rvtbl,.mds-rvtbl tbody,.mds-rvtbl tr,.mds-rvtbl td{display:block;width:100%}
+    .mds-rvtbl thead,.mds-rvtbl colgroup{display:none}
+    .mds-tbl.mds-rvtbl td{height:auto;border-bottom:0;padding:3px 2px}
+    .mds-rvtbl tr{border-bottom:2px solid var(--line,#cbd5e1);padding:8px 0}
+    .mds-rvtbl .btn-ghost{width:auto}
+  }
   .mds-banner{background:#fef9c3;border-radius:8px;padding:8px 10px;font-size:13px;margin-bottom:12px}
   .mds-sec{margin:0 0 18px;padding-bottom:14px;border-bottom:1px dashed var(--line,#e5e7eb)}
   .mds-sec h4{margin:0 0 8px;font-size:15px;color:var(--primary,#003048)}
@@ -495,7 +508,7 @@
 .mds-fri{text-align:center}
 .mds-fri input{width:16px;height:16px;cursor:pointer}
 .mds-rvbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-.mds-rvtbl textarea.mds-rvta{width:100%;min-width:240px;resize:vertical;font-family:inherit;line-height:1.5}
+.mds-rvtbl textarea.mds-rvta{width:100%;min-width:0;resize:none;font-family:inherit;line-height:1.5}
 .mds-rvst{font-size:12px;color:#64748b;display:block}
 .mds-rvmeta{font-size:12px;color:#64748b;white-space:nowrap}
 .mds-rvmeds{font-size:13px;min-width:160px}
@@ -1848,7 +1861,7 @@
       } catch (e) { window.UI.toast('טעינת פגישות המעקב נכשלה: ' + e.message, 'err'); return; }
 
       const { ov, body, close } = makeOverlay('פגישות מעקב');
-      ov.querySelector('.mds-card').style.maxWidth = 'min(1200px, 96vw)';
+      ov.querySelector('.mds-card').style.width = 'min(1300px, 96vw)';
       body.innerHTML =
         '<div class="mds-rvbar"><button class="btn-ghost sm" data-rv="print"><i class="bi bi-printer"></i> הדפסה</button>' +
         '<label><input type="checkbox" data-rv="only"> רק עם הערות</label></div>' +
@@ -1856,7 +1869,7 @@
         '<textarea class="inp mb0" id="mdsRvGen" rows="3" style="width:100%;font-family:inherit"></textarea>' +
         '<div class="mds-row"><button class="btn-primary sm" data-rv="gensave">שמירה</button>' +
         '<button class="btn-ghost sm" data-rv="genhist">היסטוריה</button><span class="mds-rvmeta" id="mdsRvGenMeta"></span></div></div>' +
-        '<div id="mdsRvPrint"><table class="mds-tbl mds-rvtbl"><thead><tr><th>שיעור</th><th>תלמיד</th><th>מצב הכדורים הנוכחי</th>' +
+        '<div id="mdsRvPrint"><table class="mds-tbl mds-rvtbl"><colgroup><col style="width:7%"><col style="width:11%"><col style="width:15%"><col style="width:41%"><col style="width:10%"><col style="width:8%"><col style="width:8%"></colgroup><thead><tr><th>שיעור</th><th>תלמיד</th><th>מצב הכדורים הנוכחי</th>' +
         '<th>הערות</th><th>עודכן</th><th></th><th></th></tr></thead><tbody id="mdsRvBody"></tbody></table></div>';
 
       const byId = {}; D.classes.forEach(c => byId[c.id] = c.name);
@@ -1887,11 +1900,17 @@
         const list = studs.filter(s => !only || (notesBy[s.id] && notesBy[s.id].note));
         body.querySelector('#mdsRvBody').innerHTML = list.length ? list.map(rowHtml).join('') :
           '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:16px">אין תלמידים מתאימים</td></tr>';
-        body.querySelectorAll('textarea[data-rvnote]').forEach(t => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 160) + 'px'; });
+        fitAll();
       };
-      paint();
+      // כל ההערה גלויה: הגובה לפי הטקסט, בלי תקרה
+      const fit = t => { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 4) + 'px'; };
+      const fitAll = () => body.querySelectorAll('textarea[data-rvnote], #mdsRvGen').forEach(fit);
       const gen0 = body.querySelector('#mdsRvGen');
       gen0.value = gen && gen.note ? gen.note : '';
+      gen0.addEventListener('input', () => fit(gen0));
+      paint(); requestAnimationFrame(() => { if (body.isConnected) fitAll(); });   // שוב אחרי שפס הגלילה הופיע
+      const onRs = () => { if (!body.isConnected) { window.removeEventListener('resize', onRs); return; } fitAll(); };
+      window.addEventListener('resize', onRs);
       if (gen && gen.updated_at) body.querySelector('#mdsRvGenMeta').textContent = (gen.updated_by_name || '') + ' · ' + fmtTs(gen.updated_at);
 
       const setSt = (sid, t) => { const el = body.querySelector('[data-rvsaved="' + sid + '"]'); if (el) el.textContent = t; };
@@ -1913,7 +1932,7 @@
           clearTimeout(timers[sid]);
           timers[sid] = setTimeout(() => saveNote(sid, ta.value), 800);
           setSt(sid, 'ממתין לשמירה…');
-          ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 160) + 'px';
+          fit(ta);
         }
       });
       body.addEventListener('change', e => { if (e.target.matches('[data-rv="only"]')) paint(); });
@@ -1923,7 +1942,7 @@
         if (r.error) { window.UI.toast(r.error.message, 'err'); return; }
         const rows = r.data || [];
         const h = makeOverlay(title);
-        h.body.innerHTML = rows.length ? '<table class="mds-tbl"><thead><tr><th>מתי</th><th>מי</th><th>ההערה לפני השינוי</th></tr></thead><tbody>' +
+        h.body.innerHTML = rows.length ? '<table class="mds-tbl mds-rvhist"><colgroup><col style="width:20%"><col style="width:18%"><col></colgroup><thead><tr><th>מתי</th><th>מי</th><th>ההערה לפני השינוי</th></tr></thead><tbody>' +
           rows.map(x => '<tr><td>' + esc(fmtTs(x.changed_at)) + '</td><td>' + esc(x.changed_by_name || '') + '</td><td>' + esc(x.note || '—') + '</td></tr>').join('') +
           '</tbody></table>' : '<p class="mds-hint">אין היסטוריה</p>';
       }
