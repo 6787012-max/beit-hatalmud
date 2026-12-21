@@ -1123,10 +1123,10 @@
     return out;
   }
   const MIRROR = { '(': ')', ')': '(', '[': ']', ']': '[' };
-  async function buildPdf(mode, progress) {
+  async function buildPdf(mode, progress, custom, title) {
     const host = document.createElement('div'); host.className = 'wkv-root wkv-out wkv-measure mode-' + mode; document.body.appendChild(host);
     try {
-      const { pages } = buildPages(mode, false); host.replaceChildren(...pages);
+      const { pages } = custom || buildPages(mode, false); host.replaceChildren(...pages);
       const css = (fontInstalled('David') && fontInstalled('Guttman Yad') ? '' : await embeddedFonts()) + pageCss();
       const codes = new Map(), enc = new TextEncoder(), chunks = [], offs = []; let len = 0;
       const put = d => { const u = typeof d === 'string' ? enc.encode(d) : d; chunks.push(u); len += u.length; };
@@ -1152,7 +1152,7 @@
         obj(id + 2, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.32 841.92]/Resources<</XObject<</I ${id} 0 R>>/Font<</F 3 0 R>>>>/Contents ${id + 1} 0 R>>`);
         kids.push(id + 2 + ' 0 R');
       }
-      const list = Array.from(codes.keys()).slice(0, 255), T = fileBase() + ' - ' + modeName(mode);
+      const list = Array.from(codes.keys()).slice(0, 255), T = title || (fileBase() + ' - ' + modeName(mode));
       obj(1, '<</Type/Catalog/Pages 2 0 R/Lang(he-IL)/ViewerPreferences<</Direction/R2L>>>>');
       obj(2, `<</Type/Pages/Count ${kids.length}/Kids[${kids.join(' ')}]>>`);
       obj(3, `<</Type/Font/Subtype/Type3/FontBBox[0 0 500 800]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar ${list.length}/Widths[${list.map(() => 500).join(' ')}]/Encoding<</Type/Encoding/Differences[1 ${list.map((x, i) => '/g' + (i + 1)).join(' ')}]>>/CharProcs<<${list.map((x, i) => `/g${i + 1} 4 0 R`).join(' ')}>>/Resources<<>>/ToUnicode 5 0 R>>`);
@@ -1212,7 +1212,7 @@
 
   const X = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const BODY_FONT = 'David', SUM_FONT = 'Guttman Yad', HEAD_FONT = 'Guttman Mantova', SHORT_FONT = 'Times New Roman';
-  const PAGE_W = 11906, PAGE_M = 700, CW = PAGE_W - 2 * PAGE_M;   // רוחב אזור הטקסט בטוויפים
+  const PAGE_W = 11906, PAGE_M = 1440, CW = PAGE_W - 2 * PAGE_M;   // רוחב אזור הטקסט בטוויפים
   const mm2tw = mm => Math.round(mm * 1440 / 25.4);
   // יישור: ב-RTL "start" הוא הצד הימני ו-"end" הצד השמאלי
   const JC = { r: 'start', c: 'center', l: 'end', j: 'both' };
@@ -1234,6 +1234,7 @@
     let x = '';
     if (o.keepNext) x += '<w:keepNext/>';
     if (o.keepLines) x += '<w:keepLines/>';
+    if (o.pbb) x += '<w:pageBreakBefore/>';
     if (o.bdr) {
       const sz = o.bdrSz || 8, sp = o.bdrSp == null ? 2 : o.bdrSp;
       x += '<w:pBdr>' + ['top', 'left', 'bottom', 'right'].map(s => `<w:${s} w:val="${o.bdr}" w:sz="${sz}" w:space="${sp}" w:color="000000"/>`).join('') + '</w:pBdr>';
@@ -1288,10 +1289,11 @@
       return R('\u00a0'.repeat(n), Object.assign({ u: true, cs: Math.round((px - n * nb) * 15 / n) }, o));
     }).join('');
   }
-  function sqRun(k) { return R(k ? ' ' + k + ' ' : '\u00a0'.repeat(5), { b: true, sz: 20, bdr: true }); }
+  function sqRun(k) { return R(k ? '\u00a0\u00a0' + k + '\u00a0\u00a0' : '\u00a0'.repeat(6), { b: true, sz: 24, bdr: true }); }
+  let HID = 'rIdH';
   const SECT_COMMON = (cols, type) =>
     // סדר לפי הסכמה של OOXML: הפניות לכותרות קודם, אחר כך type, ואז pgSz (סדר שגוי גורם לוורד להתלונן על תוכן לא קריא)
-    `<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>${type ? `<w:type w:val="${type}"/>` : ''}` +
+    `<w:sectPr><w:headerReference w:type="default" r:id="${HID}"/><w:footerReference w:type="default" r:id="rIdF"/>${type ? `<w:type w:val="${type}"/>` : ''}` +
     `<w:pgSz w:w="${PAGE_W}" w:h="16838"/><w:pgMar w:top="1250" w:right="${PAGE_M}" w:bottom="1750" w:left="${PAGE_M}" w:header="450" w:footer="350" w:gutter="0"/>` +
     `${cols}<w:bidi/><w:rtlGutter/></w:sectPr>`;
   const COLS1 = '<w:cols w:space="708"/>', COLS2 = '<w:cols w:num="2" w:space="500"/>';
@@ -1299,7 +1301,7 @@
     const runs = lineRuns(ln);
     if (ln.hd) return P(runs.map(r => R(r.t, { b: true, sz: (r.sz || ln.sz || DEF_PT.head) * 2 })).join(''), Object.assign({ jc: jcOf(ln.al, 'c'), keepNext: true, before: 60, after: 60 }, extra || {}));
     const body = runs.map(r => R(r.t, { b: r.b, sz: (r.sz || ln.sz || DEF_PT.line) * 2 })).join('');
-    return P(sqRun(open ? '' : fixK(ln.k)) + '<w:r><w:tab/></w:r>' + body, Object.assign({ keepLines: true, after: 60, ind: [400, 0], hang: 400, jc: jcOf(ln.al, 'j') }, extra || {}));
+    return P(sqRun(open ? '' : fixK(ln.k)) + '<w:r><w:tab/></w:r>' + body, Object.assign({ keepLines: true, after: 60, ind: [480, 0], hang: 480, jc: jcOf(ln.al, 'j') }, extra || {}));
   }
   function mishnaParas() {
     if (!S.hasMishna) return [];   // בלי משנה: התיבה לא מופיעה בוורד
@@ -1342,7 +1344,7 @@
     });
     return x + '</w:tbl>';
   }
-  function buildDocument(open) {
+  function buildBody(open) {
     const parts = [];
     (S.top || []).forEach(ln => parts.push(linePara(ln, open)));
     mishnaParas().forEach(p => parts.push(p));
@@ -1357,7 +1359,7 @@
       const lbl = heNum(si + 1) + ']';
       const tsz = (st.tsz || DEF_PT.stitle);
       const hRuns = open ? openHeadRuns(lbl, st.title, tsz) : R(lbl + ' ' + st.title, { sz: tsz * 2, b: true });
-      parts.push(P(hRuns, { jc: jcOf(st.tal, 'c'), keepNext: true, bdr: 'single', bdrSz: 12, bdrSp: 2, before: 120, after: 80, ind: [60, 60], outline: 1 }));
+      parts.push(P(hRuns, { jc: jcOf(st.tal, open ? 'r' : 'c'), keepNext: true, bdr: 'single', bdrSz: 12, bdrSp: 2, before: 120, after: 80, ind: [60, 60], outline: 1 }));
       const normal = [];
       st.sums.forEach(sm => { if (isShort(sm)) shorts.push(sm); else normal.push(sm); });
       const emitSums = n => normal.filter(sm => slotOf(st, sm) === n).forEach(sm => {
@@ -1391,7 +1393,12 @@
       parts.push(P('', { line: 20, exact: true, sect: SECT_COMMON(COLS2, 'continuous') }), P('', { line: 20, exact: true }));
       final = SECT_COMMON(COLS1, 'continuous');
     }
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${parts.join('')}${final}</w:body></w:document>`;
+    return { parts, final };
+  }
+  const NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  function buildDocument(open) {
+    const { parts, final } = buildBody(open);
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NSW}><w:body>${parts.join('')}${final}</w:body></w:document>`;
   }
   // כותרת העמוד לפי הקובץ של הרב: וקשרתם מעל טור א' (מימין), וכתבתם מעל טור ב' (משמאל), ובאמצע פרק ונושא (10, כתב עילי)
   function buildHeader() {
@@ -1437,8 +1444,138 @@
     download(fileBase() + (open ? ' - פתוח.docx' : ' - סגור.docx'), buildDocx(open));
     toast(open ? 'הופק קובץ וורד פתוח (לתלמיד).' : 'הופק קובץ וורד סגור (עם תשובות).');
   }
+
+  /* ---------- חוברת אחת מכל הסוגיות: מפתח עניינים ומספרי עמודים רצופים (PDF ווורד, סגור ופתוח) ---------- */
+  const TOC_ROWS = 30;   // שורות בעמוד מפתח אחד (כותרת פרק נספרת כשורה)
+  async function loadAllSheets() {
+    const r = await Store.list();
+    if (!r.ok) throw new Error(r.error || 'לא הצלחתי לטעון את הרשימה');
+    const seen = new Set(), pick = [];
+    r.data.forEach(x => {
+      if (/\(העתק\)/.test(x.title || '')) return;   // עותקים שנוצרו בשכפול לא נכנסים לחוברת
+      const p = parseTitle(x.title), key = p.ch < 900 ? p.ch + '|' + p.no : x.id;
+      if (seen.has(key)) return;
+      seen.add(key); pick.push(x);
+    });
+    const out = [];
+    for (const x of pick) {
+      const g = await Store.get(x.id);
+      if (g.ok && g.data) out.push(normalize(JSON.parse(JSON.stringify(g.data))));
+    }
+    if (!out.length) throw new Error('אין עדיין סוגיות שמורות');
+    return out;
+  }
+  // שורות המפתח, חלוקה לעמודי מפתח ומספרי העמודים. items: [{ d, np }]
+  function tocLayout(items) {
+    const rows = []; let lastCh = null;
+    items.forEach((it, i) => {
+      const d = it.d;
+      if (d.chapter && d.chapter !== lastCh) { lastCh = d.chapter; rows.push({ c: d.chapter }); }
+      rows.push({ t: `נושא ${topicNum(d.number)} – ${d.title}`, it, bm: 'wkvt' + (i + 1) });
+    });
+    const chunks = []; let cur = [];
+    rows.forEach(r => {
+      if (cur.length >= TOC_ROWS) { const tail = cur[cur.length - 1].c != null ? [cur.pop()] : []; chunks.push(cur); cur = tail; }
+      cur.push(r);
+    });
+    if (cur.length) chunks.push(cur);
+    let p = chunks.length + 1;
+    rows.forEach(r => { if (r.it) { r.p = p; p += r.it.np; } });
+    return { chunks, total: p - 1 };
+  }
+  function tocPageEl(rows, first) {
+    const el = document.createElement('div'); el.className = 'sheet pg toc';
+    el.innerHTML = `<div class="toc-t"${first ? '' : ' style="margin-top:40pt"'}>${first ? 'מפתח עניינים' : 'מפתח עניינים (המשך)'}</div>` +
+      rows.map(r => r.c != null ? `<div class="toc-c">${esc(r.c)}</div>` : `<div class="toc-r"><span class="tt">${esc(r.t)}</span><span class="td"></span><span class="tn">${r.p}</span></div>`).join('');
+    return el;
+  }
+  async function bookletPages(mode) {
+    const all = await loadAllSheets(), S0 = S, items = [];
+    try {
+      all.forEach(d => { S = d; items.push({ d, pages: buildPages(mode, false).pages }); });
+    } finally { S = S0; }
+    items.forEach(it => { it.np = it.pages.length; });
+    const lay = tocLayout(items), toc = lay.chunks.map((c, i) => tocPageEl(c, !i));
+    let n = lay.chunks.length;
+    items.forEach(it => it.pages.forEach(pg => { n++; const g = pg.querySelector('.pgnum'); if (g) g.textContent = n; }));
+    return { pages: toc.concat(...items.map(it => it.pages)), count: items.length };
+  }
+  let bookBusy = false;
+  async function exportBookletPdf(mode, btn) {
+    if (bookBusy) { toast('החוברת הקודמת עוד בהכנה, רגע אחד.'); return; }
+    bookBusy = true; if (btn) btn.classList.add('dis');
+    try {
+      toast('אוסף את כל הסוגיות לחוברת...', 600000); await nextPaint();
+      const bp = await bookletPages(mode);
+      const nm = 'וקשרתם וכתבתם - חוברת - ' + modeName(mode);
+      const b = await buildPdf(mode, (i, n) => toast(`מכין את החוברת: עמוד ${i} מתוך ${n}`, 600000), bp, nm);
+      download(nm + '.pdf', b);
+      toast(`חוברת ה-PDF ה${modeName(mode)} ירדה לתיקיית ההורדות (${bp.count} סוגיות, ${bp.pages.length} עמודים).`, 9000);
+    } catch (e) {
+      console.warn('[wkv] booklet pdf', e);
+      toast('לא הצלחתי להכין את החוברת: ' + (e && e.message ? e.message : e), 9000);
+    } finally { bookBusy = false; if (btn) btn.classList.remove('dis'); }
+  }
+  function pageRef(bm, n) {
+    const fr = rPr({ sz: 24 });
+    return `<w:r>${fr}<w:fldChar w:fldCharType="begin"/></w:r><w:r>${fr}<w:instrText xml:space="preserve"> PAGEREF ${bm} \\h </w:instrText></w:r><w:r>${fr}<w:fldChar w:fldCharType="separate"/></w:r><w:r>${fr}<w:t>${n}</w:t></w:r><w:r>${fr}<w:fldChar w:fldCharType="end"/></w:r>`;
+  }
+  function tocTbl(rows) {
+    const w2 = 1100, w1 = CW - w2, dot = '<w:bottom w:val="dotted" w:sz="4" w:space="0" w:color="888888"/>';
+    const body = rows.map(r => {
+      if (r.c != null) return `<w:tr><w:tc><w:tcPr><w:tcW w:w="${CW}" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr>${P(R(r.c, { b: true, sz: 26 }), { jc: 'start', before: 160, after: 20, keepNext: true })}</w:tc></w:tr>`;
+      return `<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${w1}" w:type="dxa"/><w:tcBorders>${dot}</w:tcBorders></w:tcPr>${P(R(r.t, { sz: 24 }), { jc: 'start', before: 30, after: 30, ind: [200, 0] })}</w:tc>` +
+        `<w:tc><w:tcPr><w:tcW w:w="${w2}" w:type="dxa"/><w:tcBorders>${dot}</w:tcBorders></w:tcPr>${P(pageRef(r.bm, r.p), { jc: 'end', before: 30, after: 30 })}</w:tc></w:tr>`;
+    }).join('');
+    return `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="${CW}" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${w1}"/><w:gridCol w:w="${w2}"/></w:tblGrid>${body}</w:tbl>`;
+  }
+  async function buildBookletDocx(open) {
+    const mode = open ? 'open' : 'closed', all = await loadAllSheets(), S0 = S, HID0 = HID;
+    try {
+      const items = all.map(d => { S = d; return { d, np: buildPages(mode, false).pages.length }; });
+      const lay = tocLayout(items), parts = [], hdrs = [];
+      lay.chunks.forEach((c, i) => {
+        parts.push(P(R(i ? 'מפתח עניינים (המשך)' : 'מפתח עניינים', { font: HEAD_FONT, sz: 40 }), { jc: 'center', before: i ? 0 : 400, after: 300, pbb: !!i }));
+        parts.push(tocTbl(c));
+      });
+      const tocSect = `<w:sectPr><w:pgSz w:w="${PAGE_W}" w:h="16838"/><w:pgMar w:top="1250" w:right="${PAGE_M}" w:bottom="1750" w:left="${PAGE_M}" w:header="450" w:footer="350" w:gutter="0"/><w:cols w:space="708"/><w:bidi/><w:rtlGutter/></w:sectPr>`;
+      parts.push(P('', { line: 20, exact: true, sect: tocSect }));
+      let final = '';
+      items.forEach((it, i) => {
+        S = it.d; HID = 'rIdH' + (i + 1);
+        hdrs.push(buildHeader());
+        const b = buildBody(open);
+        const ti = b.parts.findIndex(x => x.indexOf('<w:outlineLvl w:val="0"/>') > -1);
+        if (ti > -1) b.parts[ti] = b.parts[ti].replace('</w:pPr>', `</w:pPr><w:bookmarkStart w:id="${i + 1}" w:name="wkvt${i + 1}"/>`).replace(/<\/w:p>$/, `<w:bookmarkEnd w:id="${i + 1}"/></w:p>`);
+        b.parts.forEach(x => parts.push(x));
+        if (i < items.length - 1) parts.push(P('', { line: 20, exact: true, sect: b.final })); else final = b.final;
+      });
+      const hct = hdrs.map((_, i) => `<Override PartName="/word/header${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`).join('');
+      const hrel = hdrs.map((_, i) => `<Relationship Id="rIdH${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header${i + 1}.xml"/>`).join('');
+      const files = [
+        { name: '[Content_Types].xml', data: CT.replace(/<Override PartName="\/word\/header1\.xml"[^>]*\/>/, hct) }, { name: '_rels/.rels', data: RELS },
+        { name: 'word/document.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NSW}><w:body>${parts.join('')}${final}</w:body></w:document>` },
+        { name: 'word/_rels/document.xml.rels', data: DOCRELS.replace(/<Relationship Id="rIdH"[^>]*\/>/, hrel) },
+        { name: 'word/styles.xml', data: STYLES }, { name: 'word/settings.xml', data: SETTINGS }, { name: 'word/footer1.xml', data: buildFooter() }
+      ].concat(hdrs.map((h, i) => ({ name: `word/header${i + 1}.xml`, data: h })));
+      return { blob: zipStore(files), count: items.length, pages: lay.total };
+    } finally { S = S0; HID = HID0; }
+  }
+  async function exportBookletWord(open, btn) {
+    if (bookBusy) { toast('החוברת הקודמת עוד בהכנה, רגע אחד.'); return; }
+    bookBusy = true; if (btn) btn.classList.add('dis');
+    try {
+      toast('אוסף את כל הסוגיות לחוברת...', 600000); await nextPaint();
+      const r = await buildBookletDocx(open);
+      download('וקשרתם וכתבתם - חוברת - ' + modeName(open ? 'open' : 'closed') + '.docx', r.blob);
+      toast(`חוברת הוורד ה${open ? 'פתוחה' : 'סגורה'} ירדה לתיקיית ההורדות (${r.count} סוגיות, בערך ${r.pages} עמודים).`, 9000);
+    } catch (e) {
+      console.warn('[wkv] booklet word', e);
+      toast('לא הצלחתי להכין את החוברת: ' + (e && e.message ? e.message : e), 9000);
+    } finally { bookBusy = false; if (btn) btn.classList.remove('dis'); }
+  }
   // לבדיקות: מחזיר את ה-XML של הוורד
-  window.__wkvDocx = { pages: buildPages, pdf: buildPdf, build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
+  window.__wkvDocx = { booklet: bookletPages, bookletDocx: buildBookletDocx, pages: buildPages, pdf: buildPdf, build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
 
   /* ---------- ייבוא מוורד (קובץ הרב עם התשובות) ---------- */
   const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -2107,10 +2244,18 @@
         <label class="wk-btn">פתיחת גיבוי<input id="wkLoadList" type="file" accept=".json" hidden></label>
         <label class="wk-btn">ייבוא מוורד<input id="wkImportList" type="file" accept=".docx" hidden></label>
       </div>
+      <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
+        <b style="flex:1">חוברת אחת מכל הסוגיות, עם מפתח עניינים ומספרי עמודים רצופים</b>
+        <button id="wkBkPdfC">PDF סגור</button><button id="wkBkPdfO">PDF פתוח</button><button id="wkBkWdC">וורד סגור</button><button id="wkBkWdO">וורד פתוח</button>
+      </div>
       <div class="wk-sub">הסוגיות מסודרות לפי פרק ונושא. לוחצים על "פתח" כדי לערוך סוגיה, או על "סוגיה חדשה" כדי לפתוח דף חדש.</div>
       <div class="wk-card" id="wkCards"><div class="wk-empty">טוען...</div></div>
     </div></div>`;
     $('#wkNew').onclick = () => newFromList();
+    $('#wkBkPdfC').onclick = e => exportBookletPdf('closed', e.currentTarget);
+    $('#wkBkPdfO').onclick = e => exportBookletPdf('open', e.currentTarget);
+    $('#wkBkWdC').onclick = e => exportBookletWord(false, e.currentTarget);
+    $('#wkBkWdO').onclick = e => exportBookletWord(true, e.currentTarget);
     $('#wkLoadList').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openJsonFile(f); };
     $('#wkImportList').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importFromList(f); };
     const r = await Store.list();
