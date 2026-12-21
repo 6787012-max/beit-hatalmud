@@ -99,7 +99,12 @@
       s.sums.forEach(sm => {
         sm.html = sanitizeSum(String(sm.html || ''));
         if (!sm.kind) sm.kind = /^סיכום\s+קצר/.test(sm.name || '') ? 'short' : 'sum';
-        if (sm.kind === 'short') sm.name = 'סיכום קצר';
+        if (sm.kind === 'short') { const nm = String(sm.name || '').trim(); sm.name = /^סיכום\s+קצר/.test(nm) ? nm : 'סיכום קצר'; }   // שם עם המשך ("סיכום קצר – ...") נשמר כמו שהוא
+        if (sm.tbl) {
+          const t = sm.tbl;
+          if (!t || !Array.isArray(t.grid) || !Array.isArray(t.rows) || !t.rows.length) delete sm.tbl;
+          else t.rows.forEach(rw => (rw.cells || []).forEach(c => { if (!c.vc) c.html = sanitizeSum(String(c.html || '')); }));
+        }
       });
     });
     return d;
@@ -426,6 +431,10 @@
       const tw = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT);
       let n; while ((n = tw.nextNode())) if (!n.parentElement.closest('b')) targets.push([n, false]);
     });
+    root.querySelectorAll('.stbl td[data-a="1"]').forEach(td => {
+      const tw = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let n;
+      while ((n = tw.nextNode())) targets.push([n, true]);
+    });
     root.querySelectorAll('h2.sh .otitle').forEach(el => { if (el.firstChild && el.firstChild.nodeType === 3) targets.push([el.firstChild, true]); });
     targets.map(([n, w]) => blankTextNode(n, w)).filter(Boolean).forEach(blankApply);   // קודם מודדים הכול, ואז מחליפים
   }
@@ -463,10 +472,27 @@
     const body = S.mishna.map(l => '<div>' + esc(l) + '</div>').join('');
     return `<div class="mishna" data-pos="${pos}" style="width:${w}mm">${handles}<div class="mh">מתני׳</div><div class="mt" data-f="mishna" data-ph="כתבו כאן את המשנה"${alAttr(S.mal)}${ce}${szAttr(S.msz, DEF_PT.mishna)}>${body}</div></div>`;
   }
+  // סיכום קצר שהוא טבלה (כמו בקובץ של הרב): tbl = { w, grid (טוויפ), rows: [{ cells: [{ span, rs, vc, fill, sz, al, u, a, html }] }] }
+  // a = תא תשובה (בפתוח מוחלף בקו). vc = המשך של תא ממוזג מלמעלה.
+  function tblHtml(sm, ce) {
+    const t = sm.tbl, pt = n => (n / 20).toFixed(2) + 'pt';
+    let h = `<table class="stbl" style="width:${pt(t.w || t.grid.reduce((a, b) => a + b, 0))}"><colgroup>${t.grid.map(g => `<col style="width:${pt(g)}">`).join('')}</colgroup><tbody>`;
+    t.rows.forEach((row, ri) => {
+      h += '<tr>';
+      row.cells.forEach((c, ci) => {
+        if (c.vc) return;
+        h += `<td${c.span > 1 ? ` colspan="${c.span}"` : ''}${c.rs > 1 ? ` rowspan="${c.rs}"` : ''}${c.a ? ' data-a="1"' : ''} data-ri="${ri}" data-ci="${ci}" data-f="cell"${ce}` +
+          ` style="${c.fill ? 'background:#' + esc(c.fill) + ';' : ''}text-align:${c.al === 'r' ? 'right' : 'center'};font-size:${+c.sz || 12}pt${c.u ? ';text-decoration:underline' : ''}">${c.html || ''}</td>`;
+      });
+      h += '</tr>';
+    });
+    return h + '</tbody></table>';
+  }
   function sumHtml(sm, xi, si, open, ce, showCtl) {
     const html = open ? parasHtml(openSumParas(sm.html)) : sm.html;
     const ctl = showCtl ? `<span class="lctl" style="left:-26px;top:0"><button data-act="delsum" title="${DEL_TIP.sum}">✕</button></span>` : '';
-    if (isShort(sm)) return `<div class="shortbox" data-si="${si}" data-xi="${xi}"><div class="stl">סיכום קצר</div><div class="sumtext short-t" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
+    if (isShort(sm) && sm.tbl) return `<div class="shortbox stbox" data-si="${si}" data-xi="${xi}">${tblHtml(sm, ce)}${ctl}</div>`;
+    if (isShort(sm)) return `<div class="shortbox" data-si="${si}" data-xi="${xi}"><div class="stl">${esc(sm.name)}</div><div class="sumtext short-t" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
     return `<div class="sumbox" data-xi="${xi}"><span class="sn">${esc(sm.name)}:</span><div class="sumtext" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
   }
   const slotOf = (st, sm) => (sm.at == null || sm.at > st.lines.length) ? st.lines.length : sm.at;
@@ -548,7 +574,7 @@
           pagesA.push({ full: first, c: [[at, x], [x, atoms.length]], shorts: fits });
           if (shortH && !fits) {
             const avail = H - h;
-            if (shortH <= BODY_H + 1 && avail < 150 * PT) pagesA.push({ c: [], shorts: true });
+            if (shorts.querySelector('.stbl') || (shortH <= BODY_H + 1 && avail < 150 * PT)) pagesA.push({ c: [], shorts: true });   // טבלה לא נשברת: בעמוד משלה
             else {
               // נשאר הרבה מקום בעמוד, או שהסיכום הקצר ארוך מעמוד שלם: הוא מתחיל כאן וממשיך לעמוד הבא, פסקה אחר פסקה
               flowShort = true;
@@ -710,6 +736,7 @@
     else if (f === 'mishna') S.mishna = el.innerText.split('\n').map(x => x.trim()).filter(Boolean);
     else if (f === 'stitle') S.stages[c.si].title = clean(el.textContent);
     else if (f === 'line') { const ln = lineList(c.r, c.si)[c.li]; if (ln) setLineFromHtml(ln, el.innerHTML); }
+    else if (f === 'cell') { const sm = S.stages[c.si].sums[c.xi], rw = sm && sm.tbl && sm.tbl.rows[+el.dataset.ri], cl = rw && rw.cells[+el.dataset.ci]; if (cl) cl.html = sanitizeSum(el.innerHTML); }
     else if (f === 'sum') S.stages[c.si].sums[c.xi].html = sanitizeSum(sameFields(el).map(x => x.innerHTML).join(''));
     // אותו שדה מופיע גם בכותרת העמוד: מעדכנים את ההעתקים האחרים
     if (FIELD_COPIES[f]) ROOT.querySelectorAll('#wkSheet [data-f="' + f + '"]').forEach(o => {
@@ -1053,7 +1080,7 @@
   }
   const deflate = async u8 => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
   async function drawPage(el, mode, css) {
-    const H0 = 1122.56, H = Math.max(H0, el.offsetHeight > H0 + 3 ? el.offsetHeight : H0), W = 793.76, VW = W * H / H0, k = PDF_DPI / 96, PW = Math.round(W * k), PH = Math.round(H0 * k);   // עמוד שגבוה מ-A4 (נדיר) מוקטן כדי שלא ייחתך
+    const H0 = 1122.56, H = Math.max(H0, el.offsetHeight > H0 + 3 ? el.offsetHeight : H0), W = 793.76, VW = W * H / H0, color = !!el.querySelector('.stbl td[style*="background"]'), k = (color ? Math.min(PDF_DPI, 300) : PDF_DPI) / 96, PW = Math.round(W * k), PH = Math.round(H0 * k);   // עמוד שגבוה מ-A4 (נדיר) מוקטן כדי שלא ייחתך
     const wrap = document.createElement('div'); wrap.className = 'wkv-root wkv-out wkv-raster mode-' + mode; wrap.appendChild(el.cloneNode(true));
     const xml = new XMLSerializer().serializeToString(wrap);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PW}" height="${PH}" viewBox="0 0 ${VW} ${H}"><foreignObject x="${(VW - W) / 2}" y="0" width="${W}" height="${H}"><style xmlns="http://www.w3.org/1999/xhtml">${esc(css)}</style>${xml}</foreignObject></svg>`;
@@ -1062,15 +1089,22 @@
     try { await img.decode(); } catch (e) { }
     const cv = document.createElement('canvas'); cv.width = PW; cv.height = PH;
     const g = cv.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, PW, PH); g.drawImage(img, 0, 0, PW, PH);
-    const px = g.getImageData(0, 0, PW, PH).data, row = Math.ceil(PW / 2), out = new Uint8Array(row * PH);
-    let ink = 0;
-    for (let y = 0, i = 0; y < PH; y++) for (let x = 0; x < PW; x++, i += 4) {
-      const v = (px[i] * 77 + px[i + 1] * 151 + px[i + 2] * 28) >> 12; if (v < 8) ink++;
-      out[y * row + (x >> 1)] |= x & 1 ? v : v << 4;
+    const px = g.getImageData(0, 0, PW, PH).data;
+    let ink = 0, out;
+    if (color) {
+      // עמוד עם טבלה צבעונית: צבע מלא (כמו בקובץ של הרב)
+      out = new Uint8Array(PW * PH * 3);
+      for (let i = 0, o = 0; i < px.length; i += 4, o += 3) { out[o] = px[i]; out[o + 1] = px[i + 1]; out[o + 2] = px[i + 2]; if (px[i + 1] < 120) ink++; }
+    } else {
+      const row = Math.ceil(PW / 2); out = new Uint8Array(row * PH);
+      for (let y = 0, i = 0; y < PH; y++) for (let x = 0; x < PW; x++, i += 4) {
+        const v = (px[i] * 77 + px[i + 1] * 151 + px[i + 2] * 28) >> 12; if (v < 8) ink++;
+        out[y * row + (x >> 1)] |= x & 1 ? v : v << 4;
+      }
     }
     cv.width = cv.height = 1;
     if (ink < 500) throw new Error('העמוד יצא ריק');
-    return { w: PW, h: PH, data: await deflate(out) };
+    return { w: PW, h: PH, rgb: color, data: await deflate(out) };
   }
   // המילים והמקום שלהן בעמוד, לשכבת הטקסט
   function pageWords(el) {
@@ -1105,7 +1139,7 @@
       for (let i = 0; i < pages.length; i++) {
         if (progress) progress(i + 1, pages.length);
         const im = await drawPage(pages[i], mode, css), id = 10 + i * 3;
-        obj(id, `/Type/XObject/Subtype/Image/Width ${im.w}/Height ${im.h}/ColorSpace/DeviceGray/BitsPerComponent 4/Filter/FlateDecode`, im.data);
+        obj(id, `/Type/XObject/Subtype/Image/Width ${im.w}/Height ${im.h}/ColorSpace/${im.rgb ? 'DeviceRGB' : 'DeviceGray'}/BitsPerComponent ${im.rgb ? 8 : 4}/Filter/FlateDecode`, im.data);
         let c = 'q 595.32 0 0 841.92 0 0 cm /I Do Q\nBT 3 Tr\n';
         pageWords(pages[i]).forEach(w => {
           // בעברית התווים נכתבים לפי הסדר שבו הם נראים (משמאל לימין), וכך קוראי PDF מחזירים אותם לסדר הנכון
@@ -1279,6 +1313,35 @@
     S.mishna.forEach(l => out.push(P(R(l, { sz, font: SHORT_FONT }), Object.assign({ keepLines: true, jc: jcOf(S.mal, 'j') }, mb))));
     return out;
   }
+  // טבלת סיכום קצר לוורד: אותה רשת, מיזוגים וצבעים. בפתוח תאי התשובה הופכים לקו באורך הטקסט.
+  function tblXml(sm, open) {
+    const t = sm.tbl, bd = n => `<w:${n} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`;
+    let x = `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="${t.w || t.grid.reduce((a, b) => a + b, 0)}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(bd).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${t.grid.map(g => `<w:gridCol w:w="${g}"/>`).join('')}</w:tblGrid>`;
+    t.rows.forEach((row, ri) => {
+      x += '<w:tr><w:trPr><w:cantSplit/></w:trPr>';
+      let col = 0;
+      row.cells.forEach(c => {
+        const span = c.span || 1, w = t.grid.slice(col, col + span).reduce((a, b) => a + b, 0); col += span;
+        let pr = `<w:tcW w:w="${w}" w:type="dxa"/>` + (span > 1 ? `<w:gridSpan w:val="${span}"/>` : '') + (c.vc ? '<w:vMerge/>' : c.rs > 1 ? '<w:vMerge w:val="restart"/>' : '') +
+          (c.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${c.fill}"/>` : '') + '<w:vAlign w:val="center"/>';
+        let body = '';
+        const pt = +c.sz || 12, fam = SHORT_FONT_FAMILY, nbw = measure(' ', false, pt * 96 / 72, fam) || 3;
+        const paras = c.vc ? [] : parseRuns(c.html || '');
+        if (!paras.length) paras.push({ al: '', runs: [] });
+        paras.forEach(p => {
+          let s = '';
+          p.runs.forEach(r => {
+            const o = { font: SHORT_FONT, sz: pt * 2, b: r.b, u: !!c.u };
+            s += (open && c.a) ? blankRuns(r.t, Object.assign({}, o, { u: true }), w => measure(w, r.b, pt * 96 / 72, fam), nbw) : R(r.t, o);
+          });
+          body += P(s, { jc: c.al === 'r' ? 'start' : 'center', keepNext: ri < t.rows.length - 1, keepLines: true });
+        });
+        x += `<w:tc><w:tcPr>${pr}</w:tcPr>${body}</w:tc>`;
+      });
+      x += '</w:tr>';
+    });
+    return x + '</w:tbl>';
+  }
   function buildDocument(open) {
     const parts = [];
     (S.top || []).forEach(ln => parts.push(linePara(ln, open)));
@@ -1316,8 +1379,9 @@
       const bx = { bdr: 'single', bdrSz: 12, bdrSp: 4, ind: [side, side], line: 240 };
       const flowShort = buildPages(open ? 'open' : 'closed', false).flowShort;   // נשבר בין עמודים רק כשגם במסך הוא נשבר
       shorts.forEach((sm, q) => {
+        if (sm.tbl) { parts.push(tblXml(sm, open)); parts.push(P('', { line: 120 })); return; }
         const paras = sumParas(sm.html, open, true);
-        parts.push(P(R('סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center', before: 120 }, bx)));
+        parts.push(P(R(sm.name || 'סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center', before: 120 }, bx)));
         paras.forEach((p, i) => parts.push(P(R(heNum(i + 1) + '. ', { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + p.s, Object.assign({ keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') }, bx))));
         if (q < shorts.length - 1) parts.push(P('', { after: 120, line: 120 }));
       });
@@ -1729,7 +1793,7 @@
     if (!needEdit()) return;
     const rng = inSheet() ? getSelection().getRangeAt(0) : LASTRANGE;
     const n = rng && rng.startContainer, el = n && (n.nodeType === 1 ? n : n.parentElement);
-    if (!el || !el.closest('.lt, .sumtext')) { toast('סמנו טקסט בתוך שורת גמרא או תיבת סיכום כדי להדגיש אותו. בסיכום: מודגש = קבוע, רגיל = תשובה.', 4600); return; }
+    if (!el || !el.closest('.lt, .sumtext, .stbl td')) { toast('סמנו טקסט בתוך שורת גמרא או תיבת סיכום כדי להדגיש אותו. בסיכום: מודגש = קבוע, רגיל = תשובה.', 4600); return; }
     restoreSel(rng);
     document.execCommand('bold');
   }
@@ -1863,7 +1927,7 @@
     else if (el.closest('.mishna')) kind = 'mishna'; else if (el.closest('h1.topic, .range, .phead')) kind = 'topic';
     ACT = { kind, r: c.r, si: c.si, li: c.li, xi: c.xi };
     const bb = $('#wkBold');
-    if (bb) { let on = false; try { on = !!el.closest('.lt, .sumtext') && document.queryCommandState('bold'); } catch (e) { } bb.classList.toggle('on', on); }
+    if (bb) { let on = false; try { on = !!el.closest('.lt, .sumtext, .stbl td') && document.queryCommandState('bold'); } catch (e) { } bb.classList.toggle('on', on); }
     const sz = $('#wkSize');
     if (sz && document.activeElement !== sz) { const pt = Math.round(parseFloat(getComputedStyle(el).fontSize) * 72 / 96); sz.value = SIZES.indexOf(pt) >= 0 ? String(pt) : ''; }
     const ab = ROOT.querySelectorAll('[data-al-btn]');

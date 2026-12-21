@@ -294,3 +294,11 @@ body.wkv-pv-open{overflow:hidden}
 .wkv-root .wk-ribbon .rb,.wkv-root .wk-ribbon .rb *{line-height:1.2}
 .wkv-root .rb .rl{max-width:84px}
 @media (min-width:861px) and (max-width:1180px){.wkv-root .wk-body{grid-template-columns:172px minmax(0,1fr)}}
+/* סיכום קצר שהוא טבלה */
+.wkv-root .pg .shortbox.stbox{width:auto;border:0;padding:0;margin:10pt auto 0;position:relative}
+.wkv-root .stbl{border-collapse:collapse;table-layout:fixed;margin:0 auto;font-family:"Times New Roman","Liberation Serif",serif;line-height:1.12;direction:rtl}
+.wkv-root .stbl td{border:.5pt solid #000;padding:1.5pt 3pt;vertical-align:middle;overflow-wrap:break-word;min-height:12pt;background-clip:padding-box}
+.wkv-root .stbl td>div{margin:0;padding:0}
+.wkv-root .stbl td:empty{height:14pt}
+.wkv-root .stbl td:focus{outline:1.5px solid #2b579a;outline-offset:-1.5px}
+.wkv-root .stbl td .bw,.wkv-root .stbl td .ans{font-size:inherit}
