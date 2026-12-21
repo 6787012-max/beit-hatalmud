@@ -44,15 +44,16 @@
 
   function heNum(n) {
     const ones = ['', 'א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט'], tens = ['', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ'];
-    if (n === 15) return 'טו';
-    if (n === 16) return 'טז';
-    return tens[Math.floor(n / 10)] + ones[n % 10];
+    const h = Math.floor(n / 100), r = n % 100, hs = ['', 'ק', 'ר', 'ש', 'ת'][h] || '';
+    if (r === 15) return hs + 'טו';
+    if (r === 16) return hs + 'טז';
+    return hs + tens[Math.floor(r / 10)] + ones[r % 10];
   }
 
   function toast(msg, ms) {
     const t = document.createElement('div'); t.className = 'wk-toast'; t.textContent = msg;
     document.querySelectorAll('.wk-toast').forEach(x => x.remove());
-    ROOT && ROOT.appendChild(t) ; t.style.display = 'block';
+    (PV ? PV.bg : ROOT).appendChild(t); t.style.display = 'block';
     setTimeout(() => t.remove(), ms || 2600);
   }
 
@@ -387,9 +388,9 @@
     const lead = /^\s*/.exec(pre)[0];
     return { lead, dash: pre.slice(lead.length) };
   }
-  /* פתוח: הדף נבנה בדיוק כמו ב"סגור" (כולל טקסט התשובה), מודדים כל קטע שורה של כל תשובה (Range.getClientRects)
-     ומחליפים אותו ב-span ריק ברוחב שנמדד עם קו תחתון. אחרי ההחלפה טקסט התשובה כבר לא קיים בדף.
-     המקף שלפני התשובה נכלל בקו (לא מוצג). פסיק ונקודה שאחרי התשובה נשארים כטקסט במקומם, כמו ב"סגור". */
+  /* פתוח: הדף נבנה בדיוק כמו ב"סגור", מודדים כל מילה של התשובה (Range) ומחליפים אותה ב-span ריק באותו רוחב.
+     הרווחים שבין המילים נשארים רגילים, ולכן השורות נשברות ומתיישרות בדיוק כמו ב"סגור". הקו הוא הגבול התחתון של העטיפה.
+     אחרי ההחלפה טקסט התשובה כבר לא קיים בדף. המקף שלפני התשובה נכלל בקו; פסיק ונקודה שאחריה נשארים. */
   function blankTextNode(node, whole) {
     const t = node.nodeValue;
     let pre = '', core = t, post = '';
@@ -397,29 +398,27 @@
       const m = PUNCT.exec(t); pre = m[1]; core = m[2]; post = m[3];
       if (core.trim()) { const sp = splitPre(pre); pre = sp.lead; core = sp.dash + core; }
     } else { const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(t); pre = m[1]; core = m[2]; post = m[3]; }
-    if (!core.trim()) return;
-    const par = node.parentNode;
-    node.nodeValue = pre;
-    const cn = document.createTextNode(core), pn = document.createTextNode(post);
-    par.insertBefore(cn, node.nextSibling); par.insertBefore(pn, cn.nextSibling);
-    const rg = document.createRange(); rg.selectNodeContents(cn);
-    const rects = Array.from(rg.getClientRects()).filter(r => r.width > 0.5).sort((x, y) => x.top - y.top || x.left - y.left);
-    const lines = [];
-    rects.forEach(r => {
-      const L = lines[lines.length - 1];
-      if (L && Math.abs(r.top - L.top) < r.height / 2) { L.left = Math.min(L.left, r.left); L.right = Math.max(L.right, r.right); }
-      else lines.push({ top: r.top, left: r.left, right: r.right });
+    if (!core.trim()) return null;
+    const rg = document.createRange(), parts = [];
+    let pos = pre.length;
+    core.split(/(\s+)/).filter(Boolean).forEach(w => {
+      if (/^\s+$/.test(w)) parts.push(null);
+      else { rg.setStart(node, pos); rg.setEnd(node, pos + w.length); let wd = 0; Array.from(rg.getClientRects()).forEach(q => { wd += q.width; }); parts.push(wd); }
+      pos += w.length;
     });
-    const frag = document.createDocumentFragment();
-    // ה-span הוא inline בגודל גופן 0 עם ריפוד ברוחב שנמדד, ובתוכו רווח קשיח (U+00A0) שמחבר אותו לפיסוק הצמוד,
-    // כמו שהמילה והפיסוק צמודים ב"סגור" (inline-block היה מאפשר שבירת שורה לפני הפיסוק).
-    lines.forEach((L, i) => {
-      if (i) frag.appendChild(document.createElement('br'));
-      const sp = document.createElement('span'); sp.className = 'bw'; sp.textContent = ' ';
-      sp.style.paddingRight = (L.right - L.left).toFixed(2) + 'px';
-      frag.appendChild(sp);
+    return { node, pre, post, parts };
+  }
+  function blankApply(b) {
+    const frag = document.createDocumentFragment(), an = document.createElement('span'); an.className = 'ans';
+    if (b.pre) frag.appendChild(document.createTextNode(b.pre));
+    b.parts.forEach(w => {
+      if (w === null) { an.appendChild(document.createTextNode(' ')); return; }
+      // span בגודל גופן 0 עם ריפוד ברוחב שנמדד, ובתוכו רווח קשיח: נצמד לפיסוק שאחריו כמו מילה
+      const sp = document.createElement('span'); sp.className = 'bw'; sp.textContent = '\u00a0'; sp.style.paddingRight = w.toFixed(3) + 'px'; an.appendChild(sp);
     });
-    par.replaceChild(frag, cn);
+    frag.appendChild(an);
+    if (b.post) frag.appendChild(document.createTextNode(b.post));
+    b.node.parentNode.replaceChild(frag, b.node);
   }
   function blankAnswers(root) {
     const targets = [];
@@ -428,18 +427,17 @@
       let n; while ((n = tw.nextNode())) if (!n.parentElement.closest('b')) targets.push([n, false]);
     });
     root.querySelectorAll('h2.sh .otitle').forEach(el => { if (el.firstChild && el.firstChild.nodeType === 3) targets.push([el.firstChild, true]); });
-    targets.forEach(([n, w]) => blankTextNode(n, w));
+    targets.map(([n, w]) => blankTextNode(n, w)).filter(Boolean).forEach(blankApply);   // קודם מודדים הכול, ואז מחליפים
   }
-  function fitOpenSums(root) { blankAnswers(root); }
 
   /* ---------- בניית הדף ---------- */
   const alAttr = a => a ? ` data-al="${a}"` : '';
   const szAttr = (pt, def) => (pt && pt !== def) ? ` style="font-size:${pt}pt"` : '';
-  // כותרת העמוד: וקשרתם מעל טור א', וכתבתם מעל טור ב' (מיקום לפי הקובץ של הרב), ובאמצע פרק ונושא. כולם ניתנים לעריכה.
+  // כותרת העמוד, הכול באותה שורה: וקשרתם בקצה הימני, וכתבתם בקצה השמאלי, ובאמצע פרק ונושא. כולם ניתנים לעריכה.
   function headHtml(cls, ce) {
-    return `<div class="${cls}"><span class="sp"></span><div class="w" data-f="hw1"${ce}>${esc(S.hw1 || 'וקשרתם')}</div>` +
-      `<div class="c"><span data-f="chapter"${ce}>${esc(S.chapter)}</span><br>נושא <span data-f="number"${ce}>${esc(topicNum(S.number))}</span> – <span data-f="title"${ce}>${esc(S.title)}</span></div>` +
-      `<div class="w" data-f="hw2"${ce}>${esc(S.hw2 || 'וכתבתם')}</div><span class="sp"></span></div>`;
+    return `<div class="${cls}"><div class="w w1" data-f="hw1"${ce}>${esc(S.hw1 || 'וקשרתם')}</div>` +
+      `<div class="c"><div data-f="chapter"${ce}>${esc(S.chapter)}</div><div>נושא <span data-f="number"${ce}>${esc(topicNum(S.number))}</span> – <span data-f="title"${ce}>${esc(S.title)}</span></div></div>` +
+      `<div class="w w2" data-f="hw2"${ce}>${esc(S.hw2 || 'וכתבתם')}</div></div>`;
   }
   // תיבת המקרא: תיבה קטנה וממורכזת (10 ס"מ) כמו בכותרת התחתונה של הרב. מספר העמוד מתחתיה (בהדפסה: בשוליים התחתונים)
   function footHtml(cls) {
@@ -472,53 +470,222 @@
     return `<div class="sumbox" data-xi="${xi}"><span class="sn">${esc(sm.name)}:</span><div class="sumtext" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
   }
   const slotOf = (st, sm) => (sm.at == null || sm.at > st.lines.length) ? st.lines.length : sm.at;
-  function sheetHtml(open, editable) {
-    const ce = editable ? ' contenteditable="true"' : '';
-    const showCtl = editable && !open;
-    let h = `<div class="sheet-mark">פתוח – לתלמיד</div>`;
-    h += '<table class="ptable"><thead><tr><td>' + headHtml('phead', ce) + '</td></tr></thead><tfoot><tr><td>' + footHtml('pfoot') + '</td></tr></tfoot><tbody><tr><td>';
-    h += regionHtml('top', S.top, open, ce, showCtl);
-    h += mishnaHtml(open, ce, editable);
-    h += regionHtml('mid', S.mid, open, ce, showCtl);
-    h += `<h1 class="topic"${alAttr(S.tal)}${szAttr(S.tsz, DEF_PT.topic)}>נושא <span data-f="number"${ce}>${esc(topicNum(S.number))}</span> – <span data-f="title"${ce}>${esc(S.title)}</span></h1>`;
-    h += `<div class="range" data-f="range"${ce}${alAttr(S.ral)}${szAttr(S.rsz, DEF_PT.range)}>${esc(S.range)}</div>`;
-    h += regionHtml('pre', S.pre, open, ce, showCtl);
-    h += '<div class="cols">';
-    const shorts = [];
+  /* ---------- מנוע העמודים: אותם עמודי A4 במסך, בתצוגה לפני הדפסה, בהדפסה וב-PDF ----------
+     המידות (בנקודות) זהות לקובץ הוורד. היחידה שלא נשברת היא שורה או פסקה אחת; תיבת סיכום ארוכה
+     ממשיכה מטור לטור (עם מסגרת סגורה בכל חלק) ולא קופצת לעמוד הבא. */
+  const PT = 96 / 72, BODY_H = 691.9 * PT;
+  function flowHtml(open, editable) {
+    const ce = editable ? ' contenteditable="true"' : '', showCtl = editable && !open;
+    let full = regionHtml('top', S.top, open, ce, showCtl);
+    full += mishnaHtml(open, ce, editable);
+    full += regionHtml('mid', S.mid, open, ce, showCtl);
+    full += `<h1 class="topic"${alAttr(S.tal)}${szAttr(S.tsz, DEF_PT.topic)}>נושא <span data-f="number"${ce}>${esc(topicNum(S.number))}</span> – <span data-f="title"${ce}>${esc(S.title)}</span></h1>`;
+    full += `<div class="range" data-f="range"${ce}${alAttr(S.ral)}${szAttr(S.rsz, DEF_PT.range)}>${esc(S.range)}</div>`;
+    full += regionHtml('pre', S.pre, open, ce, showCtl);
+    let cols = ''; const shorts = [];
     S.stages.forEach((st, si) => {
-      h += `<section class="stage" data-si="${si}">`;
-      if (showCtl) h += `<div class="ctl"><button data-act="addline" title="מוסיף שורה חדשה בסוף השלב">+ שורה</button><button data-act="addsum" title="מוסיף תיבת סיכום לשלב">+ סיכום</button><button data-act="addstage" title="מוסיף שלב חדש אחרי השלב הזה">+ שלב</button><button data-act="up" title="מזיז את השלב למעלה">↑</button><button data-act="down" title="מזיז את השלב למטה">↓</button><button data-act="delstage" title="${DEL_TIP.stage}">✕</button></div>`;
-      h += `<h2 class="sh"${alAttr(st.tal)}${szAttr(st.tsz, DEF_PT.stitle)}><span class="lbl">${heNum(si + 1)}]</span>` +
+      cols += `<section class="stage" data-si="${si}">`;
+      if (showCtl) cols += `<div class="ctl"><button data-act="addline" title="מוסיף שורה חדשה בסוף השלב">+ שורה</button><button data-act="addsum" title="מוסיף תיבת סיכום לשלב">+ סיכום</button><button data-act="addstage" title="מוסיף שלב חדש אחרי השלב הזה">+ שלב</button><button data-act="up" title="מזיז את השלב למעלה">↑</button><button data-act="down" title="מזיז את השלב למטה">↓</button><button data-act="delstage" title="${DEL_TIP.stage}">✕</button></div>`;
+      cols += `<h2 class="sh"${alAttr(st.tal)}${szAttr(st.tsz, DEF_PT.stitle)}><span class="lbl">${heNum(si + 1)}]</span>` +
         (open ? `<span class="otitle">${esc(st.title)}</span>` : `<span data-f="stitle"${ce}>${esc(st.title)}</span>`) + '</h2>';
       const normal = [];
       st.sums.forEach((sm, xi) => { if (isShort(sm)) shorts.push([sm, xi, si]); else normal.push([sm, xi]); });
       const slot = (n) => normal.filter(([sm]) => slotOf(st, sm) === n).map(([sm, xi]) => sumHtml(sm, xi, si, open, ce, showCtl)).join('');
-      st.lines.forEach((ln, li) => { h += slot(li) + lineHtml(ln, li, open, ce, showCtl); });
-      h += slot(st.lines.length);
-      h += '</section>';
+      st.lines.forEach((ln, li) => { cols += slot(li) + lineHtml(ln, li, open, ce, showCtl); });
+      cols += slot(st.lines.length) + '</section>';
     });
-    h += '</div>';
-    // סיכום קצר: תיבה מרובעת וממורכזת בסוף הדף, אחרי שני הטורים (כמו בקובץ של הרב)
-    if (shorts.length) h += '<div class="shorts">' + shorts.map(([sm, xi, si]) => sumHtml(sm, xi, si, open, ce, showCtl)).join('') + '</div>';
-    h += '</td></tr></tbody></table>';
-    return h;
+    return `<div class="fullw">${full}</div><div class="col">${cols}</div><div class="shorts">${shorts.map(([sm, xi, si]) => sumHtml(sm, xi, si, open, ce, showCtl)).join('')}</div>`;
+  }
+  // מחזיר { pages: [אלמנטים], sig }. sig = החלוקה לטורים, כדי לדעת אם צריך לעמד מחדש אחרי הקלדה.
+  function buildPages(mode, editable) {
+    const open = mode === 'open';
+    const host = document.createElement('div');
+    host.className = 'wkv-root wkv-measure mode-' + mode + (editable ? '' : ' wkv-out');
+    host.innerHTML = '<div class="sheet pg"><div class="pbody">' + flowHtml(open, editable) + '</div></div>';
+    document.body.appendChild(host);
+    try {
+      if (open) blankAnswers(host);
+      const fullw = host.querySelector('.fullw'), flow = host.querySelector('.col'), shorts = host.querySelector('.shorts');
+      const fullH = fullw.getBoundingClientRect().height, shortH = shorts.children.length ? shorts.getBoundingClientRect().height : 0;
+      // אטומים: { el, st (שלב), box (תיבת סיכום), top, bot, keep (לא נפרד מהבא אחריו) }
+      const atoms = [];
+      flow.querySelectorAll('.stage').forEach(st => {
+        Array.from(st.children).forEach(el => {
+          if (el.matches('.ctl')) return;
+          const b = el.getBoundingClientRect();
+          if (el.matches('.sumbox')) {
+            const ps = Array.from(el.querySelectorAll('.sumtext > div'));
+            if (ps.length > 1) {
+              ps.forEach((p, i) => { const q = p.getBoundingClientRect(); atoms.push({ el: p, st, box: el, i, top: i ? q.top : b.top, bot: i === ps.length - 1 ? b.bottom : q.bottom }); });
+              return;
+            }
+          }
+          atoms.push({ el, st, top: b.top, bot: b.bottom, keep: el.matches('h2.sh') });
+        });
+      });
+      // ממלא טור מהאטום from לפי גובה. מחזיר את תחילת הטור הבא
+      const fill = (from, H) => {
+        let j = from;
+        while (j < atoms.length && atoms[j].bot - atoms[from].top <= H + 0.5) j++;
+        if (j === from) j++;                                                       // פסקה שגבוהה מהטור כולו
+        if (j < atoms.length) while (j > from + 1 && atoms[j - 1].keep) j--;       // כותרת לא נשארת לבד בתחתית
+        return Math.min(j, atoms.length);
+      };
+      const span = (a, b) => b > a ? atoms[b - 1].bot - atoms[a].top : 0;
+      const pagesA = []; let at = 0, first = true, shortList = [], flowShort = false;
+      for (;;) {
+        const H = Math.max(60, BODY_H - (first ? fullH : 0));
+        const a1 = fill(at, H), a2 = a1 < atoms.length ? fill(a1, H) : a1;
+        if (a2 >= atoms.length) {
+          // העמוד האחרון: שני טורים מאוזנים, בגובה הקטן ביותר שמכיל הכול
+          let lo = 0, hi = H, x = a1;
+          for (let q = 0; q < 22; q++) {
+            const m = (lo + hi) / 2, y = fill(at, m), z = y < atoms.length ? fill(y, m) : y;
+            if (z >= atoms.length && span(at, y) <= m + 1 && span(y, z) <= m + 1) { hi = m; x = y; } else lo = m;
+          }
+          const h = Math.max(span(at, x), span(x, atoms.length));
+          const fits = shortH > 0 && h + shortH <= H + 1;
+          pagesA.push({ full: first, c: [[at, x], [x, atoms.length]], shorts: fits });
+          if (shortH && !fits) {
+            const avail = H - h;
+            if (shortH <= BODY_H + 1 && avail < 150 * PT) pagesA.push({ c: [], shorts: true });
+            else {
+              // נשאר הרבה מקום בעמוד, או שהסיכום הקצר ארוך מעמוד שלם: הוא מתחיל כאן וממשיך לעמוד הבא, פסקה אחר פסקה
+              flowShort = true;
+              const list = [];
+              shorts.querySelectorAll('.shortbox').forEach(bx => Array.from(bx.querySelectorAll('.sumtext > div')).forEach((p, i) => { const q = p.getBoundingClientRect(); list.push({ bx, i, el: p, top: i ? q.top : bx.getBoundingClientRect().top, bot: q.bottom }); }));
+              for (let a = 0; a < list.length;) {
+                const room = (a ? BODY_H : avail) - 26 * PT;
+                let b2 = a; while (b2 < list.length && list[b2].bot - list[a].top <= room) b2++;
+                if (!a && b2 >= Math.min(2, list.length)) pagesA[pagesA.length - 1].sh = [a, b2];
+                else { if (b2 === a || !a) { b2 = a + 1; while (b2 < list.length && list[b2].bot - list[a].top <= BODY_H - 26 * PT) b2++; } pagesA.push({ c: [], sh: [a, b2] }); }
+                a = b2;
+              }
+              shortList = list;
+            }
+          }
+          break;
+        }
+        pagesA.push({ full: first, c: [[at, a1], [a1, a2]] });
+        at = a2; first = false;
+      }
+      const ce = editable ? ' contenteditable="true"' : '';
+      const pages = pagesA.map((pg, n) => {
+        const el = document.createElement('div'); el.className = 'sheet pg';
+        el.innerHTML = (n ? '' : '<div class="sheet-mark">פתוח – לתלמיד</div>') + headHtml('phead', ce) + '<div class="pbody"></div>' + footHtml('pfoot') + `<div class="pgnum">${n + 1}</div>`;
+        const body = el.querySelector('.pbody');
+        if (pg.full) body.appendChild(fullw);
+        if (pg.c.length) {
+          const cols = document.createElement('div'); cols.className = 'cols';
+          pg.c.forEach(([a, b]) => {
+            const col = document.createElement('div'); col.className = 'col';
+            let sec = null, secOf = null, box = null, boxOf = null;
+            for (let i = a; i < b; i++) {
+              const A = atoms[i];
+              if (A.st !== secOf) {
+                sec = A.st.cloneNode(false); secOf = A.st; boxOf = null; col.appendChild(sec);
+                const c = A.el.matches('h2.sh') && A.st.querySelector(':scope > .ctl'); if (c) sec.appendChild(c);
+              }
+              if (!A.box) { sec.appendChild(A.el); boxOf = null; continue; }
+              if (A.box !== boxOf) {
+                box = A.box.cloneNode(false); boxOf = A.box; sec.appendChild(box);
+                const nm = A.i ? null : A.box.querySelector('.sn'); if (nm) box.appendChild(nm);
+                const tx0 = A.box.querySelector('.sumtext') || A.box._tx; A.box._tx = tx0;
+                box.appendChild(tx0.cloneNode(false));
+                const c = A.i ? null : A.box.querySelector('.lctl'); if (c) box.appendChild(c);
+              }
+              box.querySelector('.sumtext').appendChild(A.el);
+            }
+            cols.appendChild(col);
+          });
+          body.appendChild(cols);
+        }
+        if (pg.shorts) body.appendChild(shorts);
+        if (pg.sh) {
+          const wr = document.createElement('div'); wr.className = 'shorts'; body.appendChild(wr); let box = null, of = null;
+          for (let i = pg.sh[0]; i < pg.sh[1]; i++) {
+            const A = shortList[i];
+            if (A.bx !== of) {
+              of = A.bx; box = of.cloneNode(false); wr.appendChild(box);
+              if (!A.i) box.appendChild(of.querySelector('.stl'));
+              of._tx = of._tx || of.querySelector('.sumtext');
+              const tx = of._tx.cloneNode(false); tx.style.counterReset = 'shc ' + A.i; box.appendChild(tx);
+              const c = A.i ? null : of.querySelector('.lctl'); if (c) box.appendChild(c);
+            }
+            box.querySelector('.sumtext').appendChild(A.el);
+          }
+        }
+        return el;
+      });
+      return { pages, sig: JSON.stringify(pagesA), flowShort };
+    } finally { host.remove(); }
   }
 
+  let PAGESIG = '', repTimer = null;
   function render() {
     const host = $('#wkSheet'), wrap = $('#wkRoot');
     if (!host || !wrap) return;
+    clearTimeout(repTimer); repTimer = null;
     const open = MODE === 'open';
     wrap.classList.toggle('mode-open', open);
     wrap.classList.toggle('mode-closed', !open);
-    host.innerHTML = sheetHtml(open, !open);
+    watchFonts();
+    const bp = buildPages(MODE, !open);
+    PAGESIG = bp.sig; host.replaceChildren(...bp.pages);
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
     ROOT.querySelectorAll('[data-edit]').forEach(b => b.classList.toggle('dis', open));
-    if (open) fitOpenSums(host);
     fillNavStages();
     const dn = $('#wkDocName'); if (dn && S) dn.textContent = recordTitle(S);
     const bn = $('#wkBannerName'); if (bn && S) bn.textContent = recordTitle(S);
     const bm = $('#wkBannerMode'); if (bm) bm.textContent = open ? 'מצב: פתוח לתלמיד (לא עורכים כאן)' : 'מצב: סגור, עם תשובות (כאן עורכים)';
     const mb = $('#wkMishnaOn'); if (mb && S) { mb.classList.toggle('dis', !!S.hasMishna); const mr = $('#wkMishnaOff'); if (mr) mr.classList.toggle('dis', !S.hasMishna); }
+  }
+  /* אחרי הקלדה: אם החלוקה לעמודים השתנתה, מעמדים מחדש ומחזירים את הסמן בדיוק למקומו */
+  // גופן שנטען אחרי שהדף כבר עומד משנה את רוחב המילים: מודדים ומעמדים שוב
+  let fontsWatched = false;
+  function watchFonts() {
+    if (fontsWatched || !document.fonts) return; fontsWatched = true;
+    document.fonts.addEventListener('loadingdone', () => { if (S && view === 'editor') { PAGESIG = ''; if (MODE === 'open') render(); else schedulePages(); } });
+  }
+  function schedulePages() { clearTimeout(repTimer); repTimer = setTimeout(repaginate, 700); }
+  // תיבת סיכום שנחלקה בין טורים היא סיכום אחד: כל החלקים שלה, לפי הסדר
+  function sameFields(el) {
+    if (el.dataset.f !== 'sum') return [el];
+    const c = ctxOf(el);
+    if (el.closest('.shortbox')) return Array.from(ROOT.querySelectorAll(`#wkSheet .shortbox[data-si="${c.si}"][data-xi="${c.xi}"] .sumtext`));
+    return Array.from(ROOT.querySelectorAll(`#wkSheet .stage[data-si="${c.si}"] .sumbox[data-xi="${c.xi}"] .sumtext`));
+  }
+  const sumDivs = parts => { const all = []; parts.forEach(p => Array.from(p.children).forEach(d => all.push(d))); return all; };
+  const twins = (f, c) => Array.from(ROOT.querySelectorAll(`#wkSheet [data-f="${f}"]`)).filter(x => { const q = ctxOf(x); return q.si === c.si && q.li === c.li && q.xi === c.xi && q.r === c.r; });
+  function caretSave() {
+    const s = getSelection(), n = s && s.rangeCount && s.anchorNode, e0 = n && (n.nodeType === 1 ? n : n.parentElement);
+    const el = e0 && e0.closest('#wkSheet [data-f]'); if (!el) return null;
+    if (!s.isCollapsed) return 'busy';
+    const c = ctxOf(el), sum = el.dataset.f === 'sum'; let para = 0, box = el;
+    if (sum) { const all = sumDivs(sameFields(el)); box = all.find(d => d.contains(n)); if (!box) return null; para = all.indexOf(box); }
+    const rg = document.createRange(); rg.selectNodeContents(box); rg.setEnd(s.anchorNode, s.anchorOffset);
+    return { f: el.dataset.f, c, para, off: rg.toString().length, nth: sum ? 0 : twins(el.dataset.f, c).indexOf(el) };
+  }
+  function caretPut(k) {
+    if (!k) return;
+    const same = twins(k.f, k.c); let box = same[Math.max(0, k.nth)] || same[0], ed = box; if (!box) return;
+    if (k.f === 'sum') { const all = sumDivs(same); box = all[Math.min(k.para, all.length - 1)] || box; ed = box.closest('.sumtext') || box; }
+    ed.focus({ preventScroll: true });
+    const rg = document.createRange(), tw = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    let left = k.off, done = false, n, last = null;
+    while ((n = tw.nextNode())) { last = n; if (left <= n.nodeValue.length) { rg.setStart(n, left); done = true; break; } left -= n.nodeValue.length; }
+    if (!done) { if (last) rg.setStart(last, last.nodeValue.length); else rg.setStart(box, 0); }
+    rg.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(rg);
+    const y = rg.getBoundingClientRect(); if (y && y.height && (y.top < 170 || y.bottom > innerHeight - 20)) ed.scrollIntoView({ block: 'center' });
+  }
+  function repaginate() {
+    repTimer = null;
+    if (!S || view !== 'editor' || MODE === 'open' || !$('#wkSheet')) return;
+    const k = caretSave(); if (k === 'busy') { schedulePages(); return; }   // יש טקסט מסומן: לא נוגעים
+    const b = buildPages(MODE, true);
+    if (b.sig === PAGESIG) return;
+    PAGESIG = b.sig; $('#wkSheet').replaceChildren(...b.pages);
+    caretPut(k);
   }
 
   /* ---------- עריכה ---------- */
@@ -543,13 +710,14 @@
     else if (f === 'mishna') S.mishna = el.innerText.split('\n').map(x => x.trim()).filter(Boolean);
     else if (f === 'stitle') S.stages[c.si].title = clean(el.textContent);
     else if (f === 'line') { const ln = lineList(c.r, c.si)[c.li]; if (ln) setLineFromHtml(ln, el.innerHTML); }
-    else if (f === 'sum') S.stages[c.si].sums[c.xi].html = sanitizeSum(el.innerHTML);
+    else if (f === 'sum') S.stages[c.si].sums[c.xi].html = sanitizeSum(sameFields(el).map(x => x.innerHTML).join(''));
     // אותו שדה מופיע גם בכותרת העמוד: מעדכנים את ההעתקים האחרים
     if (FIELD_COPIES[f]) ROOT.querySelectorAll('#wkSheet [data-f="' + f + '"]').forEach(o => {
       if (o === el) return;
       o.textContent = f === 'number' ? topicNum(S.number) : (f === 'hw1' ? S.hw1 : f === 'hw2' ? S.hw2 : f === 'chapter' ? S.chapter : S.title);
     });
     updateRecordName();
+    schedulePages();
     scheduleSave();
   }
   function updateRecordName() {
@@ -581,6 +749,23 @@
   // ביטול/חזרה, יישור וגודל פועלים על האלמנט שבו עומד הסמן
   function onKeyDown(e) {
     if (MODE === 'open') return;
+    const sx = e.target.closest('.sumbox .sumtext, .shortbox .sumtext');
+    if (sx && (e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey) {
+      // מחיקה בגבול שבין שני חלקים של אותה תיבת סיכום מחברת את שתי הפסקאות
+      const k = caretSave(), ps = sameFields(sx), pi = ps.indexOf(sx);
+      if (k && k !== 'busy' && ps.length > 1) {
+        const all = sumDivs(ps), cur = all[k.para], back = e.key === 'Backspace';
+        const edge = back ? (pi > 0 && cur === sx.firstElementChild && k.off === 0) : (pi < ps.length - 1 && cur === sx.lastElementChild && k.off >= cur.textContent.length);
+        if (edge) {
+          e.preventDefault(); beforeStructural();
+          const a = back ? k.para - 1 : k.para, off = all[a].textContent.length;
+          const paras = all.map(d => d.outerHTML), A = all[a].cloneNode(true); A.innerHTML += all[a + 1].innerHTML;
+          paras.splice(a, 2, A.outerHTML);
+          const c = ctxOf(sx); S.stages[c.si].sums[c.xi].html = sanitizeSum(paras.join(''));
+          render(); caretPut(Object.assign(k, { para: a, off })); scheduleSave(); return;
+        }
+      }
+    }
     const el = e.target.closest('[data-f="line"]');
     if (el && !e.ctrlKey && !e.metaKey) {
       const c = ctxOf(el);
@@ -795,25 +980,172 @@
     r.readAsText(file);
   }
 
-  /* ---------- הדפסה: מעתיקים את הדף ל-#wkv-print-host ישירות תחת body ---------- */
-  function printMode(mode) {
-    let host = document.getElementById('wkv-print-host');
-    if (host) host.remove();
-    host = document.createElement('div'); host.id = 'wkv-print-host'; host.className = 'wkv-root mode-' + mode;
-    host.innerHTML = '<div class="wk-wrap" style="padding:0;display:block"><div class="sheet" style="width:auto;min-height:0;padding:0;box-shadow:none">' + sheetHtml(mode === 'open', false) + '</div></div>';
-    host.querySelectorAll('.sq.sug').forEach(el => { el.textContent = ''; el.classList.remove('sug'); });
-    document.body.appendChild(host);
-    if (mode === 'open') {
-      // מדידה ברוחב הדפסה אמיתי (A4 פחות שוליים), ואז מחזירים להסתרה
-      host.style.cssText = 'display:block;position:absolute;left:-9999px;top:0;width:188mm';
-      fitOpenSums(host);
-      host.style.cssText = '';
-    }
+  /* ---------- תצוגה לפני הדפסה, הדפסה ישירה, ושמירה כקובץ PDF ---------- */
+  const modeName = m => m === 'open' ? 'פתוח' : 'סגור';
+  const nextPaint = () => new Promise(r => { let d = false; const f = () => { if (!d) { d = true; r(); } }; requestAnimationFrame(() => setTimeout(f, 30)); setTimeout(f, 250); });
+  let PV = null;   // { bg, mode }
+  function closePreview() { if (PV) { PV.bg.remove(); PV = null; document.body.classList.remove('wkv-pv-open'); } }
+  function fillPreview(mode) {
+    PV.mode = mode;
+    const box = PV.bg.querySelector('.pv-pages'); box.className = 'pv-pages wkv-root wkv-out mode-' + mode;
+    const b = buildPages(mode, false);
+    box.replaceChildren(...b.pages); box.scrollTop = 0;
+    PV.bg.querySelectorAll('[data-pv-mode]').forEach(x => x.classList.toggle('on', x.dataset.pvMode === mode));
+    PV.bg.querySelector('.pv-n').textContent = b.pages.length === 1 ? 'עמוד אחד' : b.pages.length + ' עמודים';
+  }
+  function openPreview(mode) {
+    closePreview();
+    const bg = document.createElement('div'); bg.id = 'wkv-print-host'; bg.setAttribute('role', 'dialog'); bg.setAttribute('aria-label', 'תצוגה לפני הדפסה');
+    bg.innerHTML = `<div class="pv-bar"><b>תצוגה לפני הדפסה</b><span class="pv-seg"><button data-pv-mode="closed">סגור (עם תשובות)</button><button data-pv-mode="open">פתוח (לתלמיד)</button></span><span class="pv-n"></span><span class="pv-sp"></span>` +
+      `<button class="pv-main" data-pv="print">הדפסה</button><button data-pv="pdf">שמירה כ-PDF</button><button data-pv="word">הורדה לוורד</button><button data-pv="close">סגירה</button></div><div class="pv-pages"></div>`;
+    document.body.appendChild(bg); document.body.classList.add('wkv-pv-open');
+    PV = { bg, mode };
+    bg.querySelectorAll('[data-pv-mode]').forEach(b => { b.onclick = () => fillPreview(b.dataset.pvMode); });
+    bg.querySelector('[data-pv="print"]').onclick = () => printNow();
+    bg.querySelector('[data-pv="pdf"]').onclick = e => exportPdf(PV.mode, e.currentTarget);
+    bg.querySelector('[data-pv="word"]').onclick = () => exportWord(PV.mode === 'open');
+    bg.querySelector('[data-pv="close"]').onclick = closePreview;
+    fillPreview(mode);
+  }
+  document.addEventListener('keydown', e => { if (PV && e.key === 'Escape') closePreview(); });
+  window.addEventListener('hashchange', closePreview);
+  function printNow() {
+    // הגדרת הדף חלה רק בזמן ההדפסה הזאת, כדי לא להשפיע על הדפסות אחרות באתר
+    const st = document.createElement('style'); st.textContent = '@page{size:A4;margin:0}'; document.head.appendChild(st);
     document.body.classList.add('wkv-printing');
-    try { window.print(); } finally {
-      document.body.classList.remove('wkv-printing');
-      host.remove();
+    const done = () => { document.body.classList.remove('wkv-printing'); st.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();
+  }
+  // לחיצה אחת: הדף מוצג, ומיד נפתח חלון ההדפסה
+  async function printMode(mode) { endTextBurst(); openPreview(mode); await nextPaint(); if (PV) printNow(); }
+
+  /* קובץ PDF אמיתי, נבנה כולו בדפדפן (בלי שרת ובלי ספרייה): כל עמוד מצויר ב-400 נקודות לאינץ' באותם גופנים שבמסך,
+     ומעליו שכבת טקסט שקופה, כדי שאפשר יהיה לחפש ולהעתיק בעברית תקינה. */
+  const PDF_DPI = 400;
+  function pageCss() {
+    let css = '';
+    for (const sh of document.styleSheets) {
+      let rs; try { rs = sh.cssRules; } catch (e) { continue; }
+      for (const q of rs) if (q.type === 1 || (q.type === 4 && !/print/.test(q.media.mediaText))) css += q.cssText + '\n';
     }
+    return css;
+  }
+  // כשהגופנים של הרב לא מותקנים, הדף מוצג בגופן שמגיע עם האתר. בציור העמוד צריך לצרף אותו לתמונה עצמה.
+  let FONT_CSS = null;
+  async function embeddedFonts() {
+    if (FONT_CSS !== null) return FONT_CSS;
+    let css = '';
+    for (const sh of document.styleSheets) {
+      if (!/wkv\.css/.test(sh.href || '')) continue;
+      let rs; try { rs = sh.cssRules; } catch (e) { continue; }
+      for (const q of rs) {
+        if (q.type !== 5) continue;
+        const m = /url\(["']?([^"')]+)/.exec(q.cssText); if (!m) continue;
+        try {
+          const b = await (await fetch(new URL(m[1], sh.href))).blob();
+          const d = await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
+          css += `@font-face{font-family:${q.style.getPropertyValue('font-family')};font-weight:${q.style.getPropertyValue('font-weight') || 400};src:url(${d})}\n`;
+        } catch (e) { console.warn('[wkv] font', e); }
+      }
+    }
+    return (FONT_CSS = css);
+  }
+  const deflate = async u8 => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  async function drawPage(el, mode, css) {
+    const H0 = 1122.56, H = Math.max(H0, el.offsetHeight > H0 + 3 ? el.offsetHeight : H0), W = 793.76, VW = W * H / H0, k = PDF_DPI / 96, PW = Math.round(W * k), PH = Math.round(H0 * k);   // עמוד שגבוה מ-A4 (נדיר) מוקטן כדי שלא ייחתך
+    const wrap = document.createElement('div'); wrap.className = 'wkv-root wkv-out wkv-raster mode-' + mode; wrap.appendChild(el.cloneNode(true));
+    const xml = new XMLSerializer().serializeToString(wrap);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PW}" height="${PH}" viewBox="0 0 ${VW} ${H}"><foreignObject x="${(VW - W) / 2}" y="0" width="${W}" height="${H}"><style xmlns="http://www.w3.org/1999/xhtml">${esc(css)}</style>${xml}</foreignObject></svg>`;
+    const img = new Image();
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error('ציור העמוד נכשל')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+    try { await img.decode(); } catch (e) { }
+    const cv = document.createElement('canvas'); cv.width = PW; cv.height = PH;
+    const g = cv.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, PW, PH); g.drawImage(img, 0, 0, PW, PH);
+    const px = g.getImageData(0, 0, PW, PH).data, row = Math.ceil(PW / 2), out = new Uint8Array(row * PH);
+    let ink = 0;
+    for (let y = 0, i = 0; y < PH; y++) for (let x = 0; x < PW; x++, i += 4) {
+      const v = (px[i] * 77 + px[i + 1] * 151 + px[i + 2] * 28) >> 12; if (v < 8) ink++;
+      out[y * row + (x >> 1)] |= x & 1 ? v : v << 4;
+    }
+    cv.width = cv.height = 1;
+    if (ink < 500) throw new Error('העמוד יצא ריק');
+    return { w: PW, h: PH, data: await deflate(out) };
+  }
+  // המילים והמקום שלהן בעמוד, לשכבת הטקסט
+  function pageWords(el) {
+    const o = el.getBoundingClientRect(), out = [], rg = document.createRange(), tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const z = 0.75 * (el.offsetHeight > 1125.6 ? 1122.56 / el.offsetHeight : 1), dx = (595.32 - 595.32 * z / 0.75) / 2;
+    let n;
+    while ((n = tw.nextNode())) {
+      if (n.parentElement.closest('.bw, .sheet-mark')) continue;
+      const re = /[^\s\u00a0]+/g; let m;
+      while ((m = re.exec(n.nodeValue))) {
+        rg.setStart(n, m.index); rg.setEnd(n, m.index + m[0].length);
+        const q = rg.getClientRects()[0]; if (!q || q.width < 0.3) continue;
+        out.push({ t: m[0], x: dx + (q.left - o.left) * z, y: (q.top - o.top) * z, w: q.width * z, h: q.height * z });
+      }
+    }
+    return out;
+  }
+  const MIRROR = { '(': ')', ')': '(', '[': ']', ']': '[' };
+  async function buildPdf(mode, progress) {
+    const host = document.createElement('div'); host.className = 'wkv-root wkv-out wkv-measure mode-' + mode; document.body.appendChild(host);
+    try {
+      const { pages } = buildPages(mode, false); host.replaceChildren(...pages);
+      const css = (fontInstalled('David') && fontInstalled('Guttman Yad') ? '' : await embeddedFonts()) + pageCss();
+      const codes = new Map(), enc = new TextEncoder(), chunks = [], offs = []; let len = 0;
+      const put = d => { const u = typeof d === 'string' ? enc.encode(d) : d; chunks.push(u); len += u.length; };
+      const obj = (id, dict, stream) => { offs[id] = len; put(id + ' 0 obj\n'); if (stream) { put('<<' + dict + '/Length ' + stream.length + '>>\nstream\n'); put(stream); put('\nendstream'); } else put(dict); put('\nendobj\n'); };
+      const code = c => { if (!codes.has(c)) codes.set(c, codes.size + 1); return Math.min(255, codes.get(c)); };
+      const hx = (n, k) => n.toString(16).padStart(k, '0');
+      const u16 = t => Array.from({ length: t.length }, (_, u) => hx(t.charCodeAt(u), 4)).join('');
+      put('%PDF-1.5\n'); put(new Uint8Array([37, 226, 227, 207, 211, 10]));
+      const kids = [];
+      for (let i = 0; i < pages.length; i++) {
+        if (progress) progress(i + 1, pages.length);
+        const im = await drawPage(pages[i], mode, css), id = 10 + i * 3;
+        obj(id, `/Type/XObject/Subtype/Image/Width ${im.w}/Height ${im.h}/ColorSpace/DeviceGray/BitsPerComponent 4/Filter/FlateDecode`, im.data);
+        let c = 'q 595.32 0 0 841.92 0 0 cm /I Do Q\nBT 3 Tr\n';
+        pageWords(pages[i]).forEach(w => {
+          // בעברית התווים נכתבים לפי הסדר שבו הם נראים (משמאל לימין), וכך קוראי PDF מחזירים אותם לסדר הנכון
+          let ch = Array.from(w.t);
+          if (/[\u0590-\u05ff]/.test(w.t)) ch = Array.from((w.t.match(/[0-9][0-9.,:]*|[\s\S]/g) || []).reverse().join('')).map(x => MIRROR[x] || x);
+          const sz = w.h * 0.8, tz = w.w / (ch.length * sz * 0.5) * 100;
+          c += `/F ${sz.toFixed(2)} Tf ${tz.toFixed(1)} Tz 1 0 0 1 ${w.x.toFixed(2)} ${(841.92 - w.y - w.h * 0.78).toFixed(2)} Tm <${ch.map(x => hx(code(x), 2)).join('')}> Tj\n`;
+        });
+        obj(id + 1, '/Filter/FlateDecode', await deflate(enc.encode(c + 'ET')));
+        obj(id + 2, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.32 841.92]/Resources<</XObject<</I ${id} 0 R>>/Font<</F 3 0 R>>>>/Contents ${id + 1} 0 R>>`);
+        kids.push(id + 2 + ' 0 R');
+      }
+      const list = Array.from(codes.keys()).slice(0, 255), T = fileBase() + ' - ' + modeName(mode);
+      obj(1, '<</Type/Catalog/Pages 2 0 R/Lang(he-IL)/ViewerPreferences<</Direction/R2L>>>>');
+      obj(2, `<</Type/Pages/Count ${kids.length}/Kids[${kids.join(' ')}]>>`);
+      obj(3, `<</Type/Font/Subtype/Type3/FontBBox[0 0 500 800]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar ${list.length}/Widths[${list.map(() => 500).join(' ')}]/Encoding<</Type/Encoding/Differences[1 ${list.map((x, i) => '/g' + (i + 1)).join(' ')}]>>/CharProcs<<${list.map((x, i) => `/g${i + 1} 4 0 R`).join(' ')}>>/Resources<<>>/ToUnicode 5 0 R>>`);
+      obj(4, '', enc.encode('500 0 d0'));
+      const maps = [];
+      for (let i = 0; i < list.length; i += 100) { const p = list.slice(i, i + 100); maps.push(`${p.length} beginbfchar\n${p.map((x, q) => `<${hx(i + q + 1, 2)}> <${u16(x)}>`).join('\n')}\nendbfchar`); }
+      obj(5, '', enc.encode(`/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /wkv def /CMapType 2 def\n1 begincodespacerange <00> <ff> endcodespacerange\n${maps.join('\n')}\nendcmap CMapName currentdict /CMap defineresource pop end end`));
+      obj(6, `<</Title<feff${u16(T)}>/Producer(wkv)>>`);
+      const max = offs.length, xr = len; let x = `xref\n0 ${max}\n0000000000 65535 f \n`;
+      for (let i = 1; i < max; i++) x += offs[i] == null ? '0000000000 65535 f \n' : String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+      put(x + `trailer\n<</Size ${max}/Root 1 0 R/Info 6 0 R>>\nstartxref\n${xr}\n%%EOF`);
+      return new Blob(chunks, { type: 'application/pdf' });
+    } finally { host.remove(); }
+  }
+  let pdfBusy = false;
+  async function exportPdf(mode, btn) {
+    if (pdfBusy) { toast('הקובץ הקודם עוד בהכנה, רגע אחד.'); return; }
+    pdfBusy = true; endTextBurst(); if (btn) btn.classList.add('dis');
+    try {
+      toast('מכין את קובץ ה-PDF...', 60000); await nextPaint();
+      const b = await buildPdf(mode, (i, n) => toast(`מכין את קובץ ה-PDF: עמוד ${i} מתוך ${n}`, 60000));
+      download(fileBase() + ' - ' + modeName(mode) + '.pdf', b);
+      toast(`קובץ ה-PDF ה${modeName(mode)} ירד לתיקיית ההורדות.`);
+    } catch (e) {
+      console.warn('[wkv] pdf', e);
+      toast('לא הצלחתי להכין את הקובץ. אפשר ללחוץ "הדפסה" ולבחור שם "שמירה כ-PDF".', 9000);
+    } finally { pdfBusy = false; if (btn) btn.classList.remove('dis'); }
   }
 
   /* ---------- ייצוא וורד (docx) בלי ספרייה חיצונית ---------- */
@@ -855,6 +1187,7 @@
     const f = o.font || BODY_FONT;
     let x = `<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:cs="${f}" w:hint="cs"/>`;
     if (o.b) x += '<w:b/><w:bCs/>';
+    if (o.cs) x += `<w:spacing w:val="${o.cs}"/>`;
     if (o.sz) x += `<w:sz w:val="${o.sz}"/><w:szCs w:val="${o.sz}"/>`;
     if (o.u) x += '<w:u w:val="single"/>';
     if (o.bdr) x += '<w:bdr w:val="single" w:sz="8" w:space="0" w:color="000000"/>';
@@ -872,7 +1205,7 @@
       x += '<w:pBdr>' + ['top', 'left', 'bottom', 'right'].map(s => `<w:${s} w:val="${o.bdr}" w:sz="${sz}" w:space="${sp}" w:color="000000"/>`).join('') + '</w:pBdr>';
     }
     x += '<w:bidi/>';
-    x += `<w:spacing w:before="${o.before || 0}" w:after="${o.after || 0}"${o.line ? ` w:line="${o.line}" w:lineRule="auto"` : ''}/>`;
+    x += `<w:spacing w:before="${o.before || 0}" w:after="${o.after || 0}"${o.line ? ` w:line="${o.line}" w:lineRule="${o.exact ? 'exact' : 'auto'}"` : ''}/>`;
     if (o.ind) x += `<w:ind w:left="${o.ind[0]}" w:right="${o.ind[1]}"${o.hang ? ` w:hanging="${o.hang}"` : ''}/>`;
     x += `<w:jc w:val="${o.jc || 'both'}"/>`;
     if (o.outline != null) x += `<w:outlineLvl w:val="${o.outline}"/>`;
@@ -895,12 +1228,7 @@
         if (!m[2].trim()) { s += R(r.t, o); return; }
         const sp = splitPre(m[1]);
         if (sp.lead) s += R(sp.lead, o);
-        const nb = nbw(pt);
-        (sp.dash + m[2]).split(/(\s+)/).forEach(w => {
-          if (!w) return;
-          if (/^\s+$/.test(w)) s += R('\u00a0\u200b', Object.assign({ u: true }, o));
-          else s += R(blk(Math.max(1, Math.round(measure(w, false, pt * 96 / 72, fam) / nb))), Object.assign({ u: true }, o));
-        });
+        s += blankRuns(sp.dash + m[2], o, w => measure(w, false, pt * 96 / 72, fam), nbw(pt));
         if (m[3]) s += R(m[3], o);
       });
       return { al: p.al, s };
@@ -915,16 +1243,18 @@
   }
   function openHeadRuns(lbl, title, pt) {
     const px = pt * 96 / 72, nb = measureBody(' ', px, true) || 4, o = { sz: pt * 2, b: true };
-    let runs = R(lbl + ' ', o);
-    String(title).split(/\s+/).filter(Boolean).forEach((w, i) => {
-      if (i) runs += R('\u00a0\u200b', Object.assign({ u: true }, o));
-      runs += R(blk(Math.max(1, Math.round(measureBody(w, px, true) / nb))), Object.assign({ u: true }, o));
-    });
-    return runs;
+    return R(lbl + ' ', o) + blankRuns(String(title).trim(), o, w => measureBody(w, px, true), nb);
   }
-  // קו תשובה: רווחים קשיחים (בלי חורים) עם רווח ברוחב אפס כל 3 תווים, כדי ש-Word יוכל לשבור את הקו בסוף שורה ולא יגרור אליו את המילה שלפניו
-  function blk(n) { let s = ''; for (let i = 1; i <= n; i++) s += '\u00a0' + (i % 3 === 0 && i < n ? '\u200b' : ''); return s; }
-  function sqRun(k) { return R(k ? ' ' + k + ' ' : '   ', { b: true, sz: 22, bdr: true }); }
+  // קו תשובה בוורד: כל מילה הופכת לרווחים קשיחים עם קו תחתון ברוחב המדויק שלה (הריווח בין התווים משלים את ההפרש),
+  // ובין המילים רווח רגיל עם קו. כך וורד שובר את השורות באותם מקומות כמו בדף הסגור.
+  function blankRuns(txt, o, width, nb) {
+    return txt.split(/(\s+)/).filter(Boolean).map(w => {
+      if (/^\s+$/.test(w)) return R(' \u200b', Object.assign({ u: true }, o));
+      const px = width(w), n = Math.max(1, Math.round(px / nb));
+      return R('\u00a0'.repeat(n), Object.assign({ u: true, cs: Math.round((px - n * nb) * 15 / n) }, o));
+    }).join('');
+  }
+  function sqRun(k) { return R(k ? ' ' + k + ' ' : '\u00a0'.repeat(5), { b: true, sz: 20, bdr: true }); }
   const SECT_COMMON = (cols, type) =>
     // סדר לפי הסכמה של OOXML: הפניות לכותרות קודם, אחר כך type, ואז pgSz (סדר שגוי גורם לוורד להתלונן על תוכן לא קריא)
     `<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/>${type ? `<w:type w:val="${type}"/>` : ''}` +
@@ -935,7 +1265,7 @@
     const runs = lineRuns(ln);
     if (ln.hd) return P(runs.map(r => R(r.t, { b: true, sz: (r.sz || ln.sz || DEF_PT.head) * 2 })).join(''), Object.assign({ jc: jcOf(ln.al, 'c'), keepNext: true, before: 60, after: 60 }, extra || {}));
     const body = runs.map(r => R(r.t, { b: r.b, sz: (r.sz || ln.sz || DEF_PT.line) * 2 })).join('');
-    return P(sqRun(open || ln.g ? '' : fixK(ln.k)) + R(' ') + body, Object.assign({ keepLines: true, after: 60, ind: [400, 0], hang: 400, jc: jcOf(ln.al, 'j') }, extra || {}));
+    return P(sqRun(open ? '' : fixK(ln.k)) + '<w:r><w:tab/></w:r>' + body, Object.assign({ keepLines: true, after: 60, ind: [400, 0], hang: 400, jc: jcOf(ln.al, 'j') }, extra || {}));
   }
   function mishnaParas() {
     if (!S.hasMishna) return [];   // בלי משנה: התיבה לא מופיעה בוורד
@@ -943,7 +1273,7 @@
     // בפסקה מימין לשמאל, left = הצד של ההתחלה (ימין)
     const start = pos === 'r' ? 0 : pos === 'l' ? rest : Math.round(rest / 2);
     const end = rest - start;
-    const mb = { bdr: 'single', bdrSz: 8, bdrSp: 3, ind: [start, end] };
+    const mb = { bdr: 'single', bdrSz: 8, bdrSp: 3, ind: [start, end], line: 240 };
     const sz = (S.msz || DEF_PT.mishna) * 2;
     const out = [P(R('מתני׳', { u: true, sz, font: SHORT_FONT }), Object.assign({ jc: 'center', keepNext: true }, mb))];
     S.mishna.forEach(l => out.push(P(R(l, { sz, font: SHORT_FONT }), Object.assign({ keepLines: true, jc: jcOf(S.mal, 'j') }, mb))));
@@ -969,9 +1299,9 @@
       st.sums.forEach(sm => { if (isShort(sm)) shorts.push(sm); else normal.push(sm); });
       const emitSums = n => normal.filter(sm => slotOf(st, sm) === n).forEach(sm => {
         const paras = sumParas(sm.html, open, false);
-        const bx = { bdr: 'dashed', bdrSz: 8, bdrSp: 3, ind: [90, 90], line: 276, keepLines: true };
+        const bx = { bdr: 'dashed', bdrSz: 8, bdrSp: 5, ind: [127, 127], line: 240, keepLines: true };
         parts.push(P(R(sm.name + ':', { font: SUM_FONT, b: true, sz: SUM_PT * 2 }), Object.assign({ keepNext: true, before: 40, jc: 'start' }, bx)));
-        paras.forEach((p, i) => parts.push(P(p.s, Object.assign({ keepNext: i < paras.length - 1, jc: jcOf(p.al, 'r') }, bx))));
+        paras.forEach((p, i) => parts.push(P(p.s, Object.assign({ jc: jcOf(p.al, 'j') }, bx))));
         parts.push(P('', { after: 120, line: 120 }));
       });
       st.lines.forEach((ln, li) => { emitSums(li); parts.push(linePara(ln, open)); });
@@ -983,30 +1313,34 @@
       // סיכום קצר: אחרי שני הטורים, בטור אחד, תיבה מרובעת וממורכזת (6293 טוויפ = 11.1 ס"מ, כמו בקובץ של הרב)
       parts.push(P('', { line: 120, sect: SECT_COMMON(COLS2, 'continuous') }));
       const Wt = mm2tw(MISHNA_MM), side = Math.round((CW - Wt) / 2);
-      const bx = { bdr: 'single', bdrSz: 12, bdrSp: 4, ind: [side, side] };
-      shorts.forEach(sm => {
+      const bx = { bdr: 'single', bdrSz: 12, bdrSp: 4, ind: [side, side], line: 240 };
+      const flowShort = buildPages(open ? 'open' : 'closed', false).flowShort;   // נשבר בין עמודים רק כשגם במסך הוא נשבר
+      shorts.forEach((sm, q) => {
         const paras = sumParas(sm.html, open, true);
-        parts.push(P(R('סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center' }, bx)));
-        paras.forEach((p, i) => parts.push(P(R(heNum(i + 1) + '. ', { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + p.s, Object.assign({ keepNext: i < paras.length - 1, jc: jcOf(p.al, 'j') }, bx))));
-        parts.push(P('', { after: 120, line: 120 }));
+        parts.push(P(R('סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center', before: 120 }, bx)));
+        paras.forEach((p, i) => parts.push(P(R(heNum(i + 1) + '. ', { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + p.s, Object.assign({ keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') }, bx))));
+        if (q < shorts.length - 1) parts.push(P('', { after: 120, line: 120 }));
       });
       final = SECT_COMMON(COLS1, 'continuous');
-    } else final = SECT_COMMON(COLS2, 'continuous');
+    } else {
+      // גם בלי סיכום קצר סוגרים את אזור שני הטורים, כדי שהטורים בעמוד האחרון יהיו מאוזנים כמו במסך
+      parts.push(P('', { line: 20, exact: true, sect: SECT_COMMON(COLS2, 'continuous') }), P('', { line: 20, exact: true }));
+      final = SECT_COMMON(COLS1, 'continuous');
+    }
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${parts.join('')}${final}</w:body></w:document>`;
   }
   // כותרת העמוד לפי הקובץ של הרב: וקשרתם מעל טור א' (מימין), וכתבתם מעל טור ב' (משמאל), ובאמצע פרק ונושא (10, כתב עילי)
   function buildHeader() {
     const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     const noB = '<w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/></w:tcBorders>';
-    const cell = (w, inner) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${noB}<w:vAlign w:val="bottom"/></w:tcPr>${inner}</w:tc>`;
-    // לפי קובץ הרב: טבלה של 8505 (40 | 70 | 40 מ"מ), ממורכזת בדף. המילים במרכז התאים החיצוניים
-    const wd = 2268, mid = 3969, TW = 2 * wd + mid;
-    const sup = { font: HEAD_FONT, sz: 20, sup: true };
+    const cell = (w, inner) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${noB}<w:vAlign w:val="center"/></w:tcPr>${inner}</w:tc>`;
+    const wd = 2000, mid = CW - 2 * wd, TW = CW;
+    const sup = { sz: 20 };
     const c = P(R(S.chapter, sup), { jc: 'center' }) + P(R(`נושא ${topicNum(S.number)} – ${S.title}`, sup), { jc: 'center' });
-    const word = t => P(R(t, { font: HEAD_FONT, sz: 32 }), { jc: 'center' });
+    const word = (t, jc) => P(R(t, { font: HEAD_FONT, sz: 32 }), { jc });
     // בטבלה עם bidiVisual התא הראשון הוא הימני
     const tbl = `<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="${TW}" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${wd}"/><w:gridCol w:w="${mid}"/><w:gridCol w:w="${wd}"/></w:tblGrid><w:tr>` +
-      cell(wd, word(S.hw1 || 'וקשרתם')) + cell(mid, c) + cell(wd, word(S.hw2 || 'וכתבתם')) + '</w:tr></w:tbl>';
+      cell(wd, word(S.hw1 || 'וקשרתם', 'start')) + cell(mid, c) + cell(wd, word(S.hw2 || 'וכתבתם', 'end')) + '</w:tr></w:tbl>';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${ns}>${tbl}${P('', { line: 120 })}</w:hdr>`;
   }
   // כותרת תחתונה לפי הקובץ של הרב: תיבת מקרא קטנה (10 ס"מ, ממורכזת) ומספר עמוד מתחתיה (שדה PAGE)
@@ -1021,8 +1355,8 @@
       `<w:r>${fr}<w:fldChar w:fldCharType="begin"/></w:r><w:r>${fr}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r>${fr}<w:fldChar w:fldCharType="separate"/></w:r><w:r>${fr}<w:t>1</w:t></w:r><w:r>${fr}<w:fldChar w:fldCharType="end"/></w:r></w:p>`;
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ${ns}>${P(l1, Object.assign({ keepNext: true }, box))}${P(R('כל שישנו בקשירה וישנו בכתיבה – זו תכלית ההבנה והידיעה!', { sz: 18 }), box)}${num}</w:ftr>`;
   }
-  const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="David" w:hAnsi="David" w:cs="David"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="he-IL" w:eastAsia="he-IL" w:bidi="he-IL"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:bidi/><w:spacing w:after="0" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr></w:style></w:styles>`;
-  const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`;
+  const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="David" w:hAnsi="David" w:cs="David"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="he-IL" w:eastAsia="he-IL" w:bidi="he-IL"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl/><w:bidi/><w:spacing w:after="0" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr></w:style></w:styles>`;
+  const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat></w:settings>`;
   const CT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>`;
   const RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
   const DOCRELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>`;
@@ -1040,7 +1374,7 @@
     toast(open ? 'הופק קובץ וורד פתוח (לתלמיד).' : 'הופק קובץ וורד סגור (עם תשובות).');
   }
   // לבדיקות: מחזיר את ה-XML של הוורד
-  window.__wkvDocx = { build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
+  window.__wkvDocx = { pages: buildPages, pdf: buildPdf, build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
 
   /* ---------- ייבוא מוורד (קובץ הרב עם התשובות) ---------- */
   const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -1306,6 +1640,7 @@
     closed: '<path d="M5 3h10l4 4v14H5z"/><path d="M8 13l3 3 5-6"/>',
     open: '<path d="M5 3h10l4 4v14H5z"/><path d="M8 10h8M8 14h8M8 18h8" stroke-dasharray="1 0"/>',
     word: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6.5 8.5l2 7 2.5-6 2.5 6 2-7"/>',
+    print: '<path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M7 14h10v7H7z"/>',
     pdf: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><text x="12" y="17" font-size="6" text-anchor="middle" stroke="none" fill="currentColor" font-family="Arial" font-weight="700">PDF</text>',
     imp: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/>',
     savej: '<path d="M5 3h12l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>',
@@ -1416,7 +1751,7 @@
     }
     return Array.from(sh.querySelectorAll(BLOCK_SEL)).filter(el => { try { return rng.intersectsNode(el); } catch (e) { return false; } });
   }
-  function syncSum(el) { const tx = el.closest('.sumtext'); const c = ctxOf(tx); S.stages[c.si].sums[c.xi].html = sanitizeSum(tx.innerHTML); }
+  function syncSum(el) { const tx = el.closest('.sumtext'); const c = ctxOf(tx); S.stages[c.si].sums[c.xi].html = sanitizeSum(sameFields(tx).map(x => x.innerHTML).join('')); }
   function setAlign(a) {
     if (!needEdit()) return;
     const ts = blockTargets(); if (!ts.length) { toast('לחצו בתוך פסקה, ואז בחרו יישור.'); return; }
@@ -1454,7 +1789,7 @@
       if (first) { const r2 = document.createRange(); r2.setStartBefore(first); r2.setEndAfter(last); const s = getSelection(); s.removeAllRanges(); s.addRange(r2); }
       if (cont.matches('.sumtext')) syncSum(cont);
       else { const c = ctxOf(cont); const ln = lineList(c.r, c.si)[c.li]; if (ln) setLineFromHtml(ln, cont.innerHTML); }
-      scheduleSave(); return;
+      schedulePages(); scheduleSave(); return;
     }
     // בלי סימון: כל השורה או הפסקה (וגם כל הפסקאות שבבחירה)
     const ts = blockTargets(); if (!ts.length) return;
@@ -1476,7 +1811,7 @@
         syncSum(el);
       }
     });
-    scheduleSave();
+    schedulePages(); scheduleSave();
   }
 
   /* ---------- משנה: הוספה, הסרה, מיקום ורוחב ---------- */
@@ -1512,7 +1847,7 @@
       const dx = ev.clientX - x0, out = side === 'r' ? dx : -dx;
       box.style.width = clampW(w0 + (pos === 'c' ? 2 : 1) * out * mmPx) + 'mm';
     };
-    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); S.mw = clampW(parseFloat(box.style.width) || w0); scheduleSave(); };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); S.mw = clampW(parseFloat(box.style.width) || w0); render(); scheduleSave(); };
     document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
   }
 
@@ -1554,7 +1889,8 @@
           <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
           <div class="rg rg-mode"><div class="rg-cap">מעבר בין שני הדפים</div><div class="rg-row">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}</div></div>
-          <div class="rg">${rb('wkWordC', ic('word'), 'וורד סגור', 'מוריד קובץ וורד של הדף הסגור (עם תשובות)', { cls: 'rb-big' })}${rb('wkWordO', ic('word'), 'וורד פתוח', 'מוריד קובץ וורד של הדף הפתוח (לתלמיד)', { cls: 'rb-big' })}${rb('wkPrintClosed', ic('pdf'), 'PDF סגור', 'הדפסה או שמירה כ-PDF של הדף עם התשובות')}${rb('wkPrintOpen', ic('pdf'), 'PDF פתוח', 'הדפסה או שמירה כ-PDF של הדף לתלמיד')}</div>
+          <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}</div></div>
+          <div class="rg">${rb('wkWordC', ic('word'), 'וורד סגור', 'מוריד קובץ וורד של הדף הסגור (עם תשובות)', { cls: 'rb-big' })}${rb('wkWordO', ic('word'), 'וורד פתוח', 'מוריד קובץ וורד של הדף הפתוח (לתלמיד)', { cls: 'rb-big' })}${rb('wkPdfC', ic('pdf'), 'PDF סגור', 'מוריד קובץ PDF של הדף עם התשובות', { cls: 'rb-big' })}${rb('wkPdfO', ic('pdf'), 'PDF פתוח', 'מוריד קובץ PDF של הדף לתלמיד', { cls: 'rb-big' })}</div>
           <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
         </div>
       </div>
@@ -1562,7 +1898,8 @@
         <div class="wk-intro-l"><b>איך עובדים כאן?</b>
           <div>1. <b>לפתוח נושא:</b> לוחצים על שם הנושא ברשימה שבצד ימין, או על "סוגיה חדשה".</div>
           <div>2. <b>לכתוב:</b> לוחצים על הטקסט בדף וכותבים. לוחצים על הריבוע הקטן כדי להחליף אות. הכול נשמר לבד. Ctrl+Z מבטל, Ctrl+Y מחזיר, Ctrl+S שומר.</div>
-          <div>3. <b>להוריד וורד:</b> לוחצים על "וורד סגור" או על "וורד פתוח" למעלה. כל לחיצה מורידה קובץ אחד.</div>
+          <div>3. <b>להוריד וורד:</b> לוחצים על "וורד סגור" או על "וורד פתוח" למעלה. כל לחיצה מורידה קובץ אחד. כך גם "PDF סגור" ו"PDF פתוח".</div>
+          <div>4. <b>להדפיס:</b> לוחצים על "הדפסת סגור" או על "הדפסת פתוח". הדף מוצג, וחלון ההדפסה נפתח מיד.</div>
           <details><summary>עוד הסברים</summary><div class="wk-more">עורכים בלשונית <b>סגור</b>. <b>בסיכום:</b> טקסט <b>מודגש</b> = קבוע, נשאר גם בפתוח. טקסט <b>רגיל (צבוע בצהוב)</b> = תשובה, בפתוח הוא הופך לקו. ריבוע במסגרת מקווקות = הצעה שעוד לא אושרה. <b>Enter</b> בשורת גמרא מפצל אותה במקום הסמן.</div></details>
         </div>
         <button class="wk-ok2" id="wkIntroOk">הבנתי</button>
@@ -1576,7 +1913,7 @@
           <div class="nv-h">השלבים בסוגיה</div>
           <div class="nv-list" id="wkNavStages"></div>
         </aside>
-        <div class="wk-wrap"><div id="wkSheet" class="sheet"></div></div>
+        <div class="wk-wrap"><div id="wkSheet" class="pages"></div></div>
       </div>
     </div>`;
   }
@@ -1621,6 +1958,8 @@
     $('#wkHelp').onclick = () => { const i = $('#wkIntro'); i.style.display = i.style.display === 'none' ? '' : 'none'; };
     $('#wkWordC').onclick = () => exportWord(false);
     $('#wkWordO').onclick = () => exportWord(true);
+    $('#wkPdfC').onclick = e => exportPdf('closed', e.currentTarget);
+    $('#wkPdfO').onclick = e => exportPdf('open', e.currentTarget);
     $('#wkPrintOpen').onclick = () => printMode('open');
     $('#wkPrintClosed').onclick = () => printMode('closed');
     $('#wkInsert').onclick = () => { if (needEdit()) openInsertDialog(); };

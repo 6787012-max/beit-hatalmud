@@ -1,5 +1,10 @@
 /* wkv.css — מודול "וקשרתם וכתבתם" (דפי עבודה לסוגיות). כל הכללים תחת .wkv-root כדי לא להתנגש עם שאר האתר. */
-@import url('https://fonts.googleapis.com/css2?family=David+Libre:wght@400;700&family=Frank+Ruhl+Libre:wght@400;700&display=swap');
+/* גופני גיבוי שמגיעים עם האתר (רישיון חופשי: OFL ו-Culmus), למחשב שאין בו David ו-Guttman. בלי תלות באתר חיצוני */
+@font-face{font-family:"David Libre";font-weight:400;font-display:block;src:url(fonts/david-libre-regular.woff2) format("woff2")}
+@font-face{font-family:"David Libre";font-weight:700;font-display:block;src:url(fonts/david-libre-bold.woff2) format("woff2")}
+@font-face{font-family:"Frank Ruhl Libre";font-weight:400;font-display:block;src:url(fonts/frank-ruhl-libre.woff2) format("woff2")}
+@font-face{font-family:"Ktav Yad CLM";font-weight:400;font-display:block;src:url(fonts/ktav-yad-regular.woff2) format("woff2")}
+@font-face{font-family:"Ktav Yad CLM";font-weight:700;font-display:block;src:url(fonts/ktav-yad-bold.woff2) format("woff2")}
 
 .wkv-root{--wk-ink:#111;--wk-body:"David","David CLM","David Libre",serif;--wk-sum:"Guttman Yad","Guttman Yad-Brush","Ktav Yad CLM","Segoe Script","Comic Sans MS",cursive;--wk-head:"Guttman Mantova","Frank Ruhl Libre","David","David Libre",serif;color:var(--wk-ink);direction:rtl;font-family:var(--ui)}
 .wkv-root *{box-sizing:border-box}
@@ -114,20 +119,6 @@
 .wkv-root .pfoot .l2{font-size:9pt}
 .wkv-root .wk-toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--primary-dark,#003048);color:#fff;padding:11px 22px;border-radius:12px;font-size:.92rem;display:none;z-index:120;box-shadow:var(--shadow)}
 
-/* הדפסה: רק הדף נשאר (הדפסה מתבצעת דרך #wkv-print-host שנמצא ישירות תחת body) */
-#wkv-print-host{display:none}
-@page{size:A4;margin:12mm 11mm 16mm 11mm;@bottom-center{content:counter(page);font:11pt David,"David CLM",serif}}
-@media print{
-  body.wkv-printing > *:not(#wkv-print-host){display:none!important}
-  body.wkv-printing #wkv-print-host{display:block!important}
-  #wkv-print-host .sheet{width:auto;min-height:0;padding:0;box-shadow:none;border-radius:0}
-  #wkv-print-host .sheet-mark{display:none!important}
-  #wkv-print-host .ctl,#wkv-print-host .lctl{display:none!important}
-  #wkv-print-host thead{display:table-header-group} #wkv-print-host tfoot{display:table-footer-group}
-  #wkv-print-host .mode-closed .sumtext,#wkv-print-host .mode-closed .sumtext b{background:none!important}
-  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-}
-
 /* ===== מראה "וורד": רקע אפור, עמוד לבן, סרגל עליון וחלונית ניווט בצד ===== */
 .wkv-root.wk-ed{margin:-18px -8px 0;background:#e8e8e8;font-family:var(--ui)}
 .wkv-root .wk-top{position:sticky;top:0;z-index:20}
@@ -217,3 +208,89 @@
 .wkv-root .wk-sub{margin:0 4px 10px;color:#5f6f7e;font-size:.92rem}
 .wkv-root .wk-chh{padding:8px 16px;background:#eef3f6;color:#003048;font-weight:800;border-bottom:1px solid #e4e9ef}
 .wkv-root .wk-nav{top:156px;max-height:calc(100vh - 162px)}
+
+/* ===== עמודי A4 אמיתיים: אותם עמודים במסך, בתצוגה, בהדפסה וב-PDF. כל המידות זהות לקובץ הוורד ===== */
+.wkv-root .pages{display:flex;flex-direction:column;gap:16px;align-items:center;max-width:100%}
+.wkv-root .sheet.pg{width:595.32pt;min-height:841.92pt;max-width:none;padding:0 35pt;position:relative;display:flex;flex-direction:column;flex:none;text-align:justify;font-family:var(--wk-body);font-size:12pt;font-weight:400;line-height:1.06;letter-spacing:0;word-spacing:0;color:#111;background:#fff;hyphens:manual;overflow:visible;text-rendering:geometricPrecision}
+.wkv-root .pg .phead{display:grid;grid-template-columns:100pt minmax(0,1fr) 100pt;align-items:center;width:auto;margin:0;padding-top:22.5pt;height:58pt;align-content:start}
+.wkv-root .pg .phead .w{font:400 16pt/1.15 var(--wk-head);white-space:nowrap}
+.wkv-root .pg .phead .w1{text-align:right}
+.wkv-root .pg .phead .w2{text-align:left}
+.wkv-root .pg .phead .c{text-align:center;font:400 10pt/10.7pt var(--wk-body);transform:none}
+.wkv-root .pg .pbody{flex:1 0 auto;margin-top:4.5pt;min-height:691.9pt}
+.wkv-root .pg .pfoot{width:290.2pt;margin:18.5pt auto 0;border:.75pt solid #000;padding:1.6pt 0 1pt;text-align:center;font-size:13pt;line-height:1}
+.wkv-root .pg .pfoot .l1{line-height:18.6pt;white-space:nowrap}
+.wkv-root .pg .pfoot .l1 b{font-size:17pt;line-height:1}
+.wkv-root .pg .pfoot .l2{font-size:9pt;line-height:10.5pt}
+.wkv-root .pg .pgnum{text-align:center;font:400 11pt/14pt var(--wk-body);height:17pt;padding-top:1pt;flex:none}
+.wkv-root .pg .fullw{display:flow-root}
+.wkv-root .pg h1.topic{font:400 13pt/1.15 var(--wk-head);text-align:center;margin:16.9pt 0 2pt;color:inherit}
+.wkv-root .pg .range{text-align:center;font-size:11pt;line-height:1.06;margin:0 0 6pt}
+.wkv-root .pg .fullw>.range:last-child{margin-bottom:9.7pt}
+.wkv-root .pg .range:empty{display:block;min-height:1.06em}
+.wkv-root .pg .rgn{margin:0}
+.wkv-root .pg .mishna{box-sizing:content-box;border:1pt solid #000;padding:3pt;margin-bottom:0;line-height:1.149;max-width:none}
+.wkv-root .pg .mishna .mh{margin:0}
+.wkv-root .pg .cols{display:flex;column-count:auto;gap:25pt;align-items:flex-start}
+.wkv-root .pg .col{width:250.15pt;flex:none}
+.wkv-root .pg .stage{margin:0;break-inside:auto}
+.wkv-root .pg h2.sh{border:1.5pt solid #000;font:700 12pt/1.06 var(--wk-body);text-align:center;margin:6pt .25pt 4pt;padding:2pt;color:inherit;background:none}
+.wkv-root .pg .col>.stage:first-child>h2.sh{margin-top:0}
+.wkv-root .pg .line{display:flex;gap:0;margin:0 0 3pt;align-items:flex-start}
+.wkv-root .pg .line .sq{width:17.4pt;height:12pt;margin:.4pt 0 0 2.6pt;border:1pt solid #000;font:700 10pt/10pt var(--wk-body)}
+.wkv-root .pg .line .lt{flex:1;min-width:0}
+.wkv-root .pg .line.hd{display:block;margin:3pt 0}
+.wkv-root .pg .sumbox{border:1pt dashed #000;padding:5pt 5.35pt;margin:2pt .15pt 12.1pt;font-family:var(--wk-sum);font-size:9pt;line-height:1.6222;text-align:justify;break-inside:auto}
+.wkv-root .pg .col>.stage:first-child>.sumbox:first-child{margin-top:0}
+.wkv-root .pg .sumbox .sn{text-decoration:none;font-weight:700;text-align:start}
+.wkv-root .pg .shorts{display:flow-root;margin:0}
+.wkv-root .pg .shortbox{box-sizing:content-box;width:314.65pt;border:1.5pt solid #000;padding:4pt;margin:14pt auto 6pt;font-size:12pt;line-height:1.149;max-width:none}
+.wkv-root .pg .short-t>div{padding-inline-start:0}
+.wkv-root .pg .short-t>div::before{content:counter(shc,hebrew) ". ";position:static;font-weight:700}
+/* קו התשובה: גבול תחתון לכל אורך התשובה, גם על הרווחים. המילים עצמן הן רווחים ריקים ברוחב המדויק */
+.wkv-root .ans{border-bottom:1px solid #000;padding:0;margin:0}
+.wkv-root .ans .bw{display:inline;font-size:0;line-height:0;border:0;user-select:none}
+/* מדידה מחוץ למסך */
+.wkv-measure{position:fixed!important;top:0;right:0;visibility:hidden;pointer-events:none;z-index:-1;background:none!important}
+/* פלט (תצוגה, הדפסה, PDF): בלי צבעי העריכה */
+.wkv-root.wkv-out .sumtext,.wkv-root.wkv-out .sumtext b,.wkv-root.wkv-out .shortbox .sumtext,.wkv-root.wkv-out .shortbox .sumtext b{background:none!important}
+.wkv-root.wkv-out .sq.sug{border:1pt solid #000;color:inherit}
+.wkv-root.wkv-out .sheet-mark{display:none!important}
+.wkv-root.wkv-out .sq{cursor:default}
+.wkv-root.wkv-out.mode-closed .sq:hover{background:#fff}
+.wkv-raster .sheet.pg{box-shadow:none}
+/* תצוגה לפני הדפסה */
+body.wkv-pv-open{overflow:hidden}
+#wkv-print-host{position:fixed;inset:0;z-index:200;background:#6b6f75;display:flex;flex-direction:column;direction:rtl;font-family:var(--ui)}
+#wkv-print-host .pv-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:#2b579a;color:#fff;padding:9px 16px;font:600 .95rem var(--ui)}
+#wkv-print-host .pv-bar button{font:700 .95rem var(--ui);border:0;border-radius:8px;padding:9px 16px;background:#fff;color:#1d3f73;cursor:pointer}
+#wkv-print-host .pv-bar button:hover{background:#e3ecf9}
+#wkv-print-host .pv-bar .pv-main{background:#ffd34d;color:#3a2b00;padding:9px 30px}
+#wkv-print-host .pv-bar .dis{opacity:.5}
+#wkv-print-host .pv-seg{display:inline-flex;gap:2px;background:rgba(255,255,255,.2);border-radius:10px;padding:3px}
+#wkv-print-host .pv-seg button{background:transparent;color:#fff;padding:6px 12px}
+#wkv-print-host .pv-seg button.on{background:#fff;color:#1d3f73}
+#wkv-print-host .pv-n{opacity:.9;font-weight:500}
+#wkv-print-host .pv-sp{flex:1}
+#wkv-print-host .pv-pages{flex:1;overflow:auto;display:flex;flex-direction:column;align-items:center;gap:18px;padding:18px 8px 40px}
+#wkv-print-host .wk-toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#003048;color:#fff;padding:11px 22px;border-radius:12px;font:600 .95rem var(--ui);z-index:5}
+.wkv-root .rg-print{border-color:#2b579a;background:#e8f0fb}
+.wkv-root .rg-print .rg-cap{color:#1d3f73}
+@media print{
+  body.wkv-printing{overflow:visible!important;background:#fff!important;margin:0!important;padding:0!important}
+  body.wkv-printing>*:not(#wkv-print-host){display:none!important}
+  body.wkv-printing #wkv-print-host{position:static;display:block;background:none}
+  body.wkv-printing #wkv-print-host,body.wkv-printing #wkv-print-host *{visibility:visible!important}
+  body.wkv-printing .wk-toast{display:none!important}
+  body.wkv-printing #wkv-print-host .pv-bar{display:none!important}
+  body.wkv-printing #wkv-print-host .pv-pages{display:block;overflow:visible;padding:0;margin:0}
+  body.wkv-printing .sheet.pg{box-shadow:none;margin:0;min-height:841.4pt;break-after:page;break-inside:avoid}
+  body.wkv-printing .sheet.pg:last-child{break-after:auto}
+  body.wkv-printing *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+.wkv-root.wkv-out .pg .pbody{flex:none;height:691.9pt;min-height:0}
+/* כללים כלליים של האתר (.lbl ועוד) לא נוגעים בדף */
+.wkv-root .pg h2.sh .lbl{display:inline;font:inherit;color:inherit;text-align:inherit;margin:0;margin-inline-end:.3em;padding:0}
+.wkv-root .wk-ribbon .rb,.wkv-root .wk-ribbon .rb *{line-height:1.2}
+.wkv-root .rb .rl{max-width:84px}
+@media (min-width:861px) and (max-width:1180px){.wkv-root .wk-body{grid-template-columns:172px minmax(0,1fr)}}
