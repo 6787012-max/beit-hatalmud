@@ -545,7 +545,12 @@
       return { ok: false, err: err };
     }) : null;
     busy('מעבד את ההקלטה. זה יכול לקחת כמה שניות...');
-    withTimeout(rec.stop(), STOP_TIMEOUT_MS, 'stop_timeout').then(function (out) {
+    finishRecording(rec, rec.stop(), wallSec, fin, stopAt);
+  }
+
+  // פענוח + המשך. נכשל או התעכב: ההקלטה נשארת בזיכרון, ואפשר לעבד שוב או להקליט מחדש.
+  function finishRecording(rec, job, wallSec, fin, stopAt) {
+    withTimeout(job, STOP_TIMEOUT_MS + wallSec * 500, 'stop_timeout').then(function (out) {
       st.frames = out.frames;
       st.wav = out.wav;
       st.durationSec = out.durationSec;
@@ -559,7 +564,16 @@
     }).catch(function () {
       try { rec.dispose(); } catch (_) {}
       st.rec = null; st.stream = null;
-      showRetake('לא הצלחנו לעבד את ההקלטה', 'ההקלטה לא נסגרה כמו שצריך (ייתכן שהמכשיר איטי או שהדפדפן לא הצליח לפענח אותה).');
+      if (!rec.blob) return showRetake('לא הצלחנו לעבד את ההקלטה', 'ההקלטה לא נסגרה כמו שצריך. נסה להקליט שוב.');
+      showRetake('עיבוד ההקלטה מתעכב', 'ההקלטה עדיין שמורה. כנראה המכשיר עמוס. סגור תוכנות אחרות ולחץ "נסה לעבד שוב".');
+      var b = document.createElement('button');
+      b.id = 'redecode'; b.type = 'button'; b.className = 'mt-btn mt-btn-primary mt-btn-big'; b.textContent = 'נסה לעבד שוב';
+      $('#retake').className = 'mt-btn';
+      $('#retake').parentNode.insertBefore(b, $('#retake'));
+      b.addEventListener('click', function () {
+        busy('מעבד את ההקלטה...');
+        finishRecording(rec, rec.decode(), wallSec, fin, performance.now());
+      });
     });
   }
 

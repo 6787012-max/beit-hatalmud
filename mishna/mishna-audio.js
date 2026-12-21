@@ -95,14 +95,20 @@
       self.rec.onstop = function () {
         var type = self.mime || (self.chunks[0] && self.chunks[0].type) || 'audio/webm';
         var blob = new Blob(self.chunks, { type: type });
-        blob.arrayBuffer().then(function (ab) { return decodeTo16k(ab, self.ctx); })
-          .then(function (pcm16k) {
-            resolve({ frames: self.frames, wav: encodeWav16(pcm16k, 16000), durationSec: pcm16k.length / 16000 });
-          })
-          .catch(function () { reject(mkErr('decode_failed')); });
+        self.blob = blob;          // נשמר בזיכרון: אם הפענוח נכשל או מתעכב, אפשר לפענח שוב בלי להקליט מחדש
+        self.decode().then(resolve, reject);
       };
       if (self.rec.state !== 'inactive') self.rec.stop(); else self.rec.onstop();
     });
+  };
+
+  // פענוח ההקלטה השמורה. אפשר לקרוא שוב אחרי כשל (גם אחרי dispose).
+  Recorder.prototype.decode = function () {
+    var self = this;
+    if (!self.blob) return Promise.reject(mkErr('decode_failed'));
+    return self.blob.arrayBuffer().then(decodeTo16k).then(function (pcm16k) {
+      return { frames: self.frames, wav: encodeWav16(pcm16k, 16000), durationSec: pcm16k.length / 16000 };
+    }).catch(function () { throw mkErr('decode_failed'); });
   };
 
   Recorder.prototype.dispose = function () {
@@ -112,20 +118,16 @@
     try { this.ctx && this.ctx.close(); } catch (_) {}
   };
 
-  // פענוח הקלטה (webm/mp4) ומעבר ל-16kHz מונו באמצעות OfflineAudioContext
-  function decodeTo16k(arrayBuffer, ctx) {
-    var AC = window.AudioContext || window.webkitAudioContext;
-    var dec = ctx && ctx.decodeAudioData ? ctx : new AC();
-    return dec.decodeAudioData(arrayBuffer).then(function (buf) {
-      var len = Math.max(1, Math.ceil(buf.duration * 16000));
-      var off = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, len, 16000);
-      var s = off.createBufferSource();
-      s.buffer = buf;
-      s.connect(off.destination);
-      s.start(0);
-      return off.startRendering();
-    }).then(function (rendered) {
-      return rendered.getChannelData(0);
+  // פענוח הקלטה (webm/mp4) ישר ל-16kHz: OfflineAudioContext מפענח לקצב שלו, בלי שלב המרה נפרד. ערוץ אחד מספיק (המיקרופון מונו).
+  function decodeTo16k(arrayBuffer) {
+    var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    var off = new OAC(1, 1, 16000);
+    return off.decodeAudioData(arrayBuffer).then(function (buf) {
+      if (buf.sampleRate === 16000) return buf.getChannelData(0);
+      var o2 = new OAC(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000);
+      var src = o2.createBufferSource();
+      src.buffer = buf; src.connect(o2.destination); src.start(0);
+      return o2.startRendering().then(function (r) { return r.getChannelData(0); });
     });
   }
 

@@ -245,6 +245,20 @@ def sc_cut(p, port):
     br.close()
 
 
+def sc_decode(p, port):
+    b = B()
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.evaluate("() => { const f = MTA.Recorder.prototype.decode; let n = 0; MTA.Recorder.prototype.decode = function () { return n++ ? f.call(this) : Promise.reject(new Error('x')); }; }")
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(3000); page.click('#stop')
+    page.wait_for_selector('#redecode', timeout=30000)
+    check('פענוח נכשל: ההקלטה נשמרת, ומוצע לעבד שוב', 'ההקלטה עדיין שמורה' in page.inner_text('#app') and not b.finish)
+    page.click('#redecode'); page.wait_for_selector('.mt-score', timeout=30000)
+    check('פענוח נכשל: העיבוד החוזר הצליח בלי להקליט שוב, ניסיון אחד', b.starts == 1 and len(b.finish) == 1, (b.starts, len(b.finish)))
+    br.close()
+
+
 def sc_empty(p, port):
     b = B(lambda n, body: ('ok', {'transcript': '', 'words': [], 'audioStored': True, 'foreign_script': False, 'model': 'zipformer', 'computeMs': 100}))
     br, page, errors = launch(p, b)
@@ -318,7 +332,7 @@ def sc_no_words(p, port):
     br.close()
 
 
-SCEN = {'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
+SCEN = {'decode': sc_decode, 'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
         'silence': sc_silence, 'reload': sc_reload, 'empty': sc_empty, 'engine_loading': sc_engine_loading, 'no_words': sc_no_words}
 
 
