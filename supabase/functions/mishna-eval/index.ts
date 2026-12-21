@@ -2,26 +2,33 @@
 //
 // למה פונקציה נפרדת: הפונקציה `ai` דורשת משתמש מחובר (JWT). התלמיד במבחן אינו מחובר
 // (בלי חשבון), לכן כאן האימות הוא הכרטיס החד-פעמי של הניסיון (ticket) שנוצר ב-mt_start_attempt.
-// הפונקציה בודקת שהכרטיס תקף, שהניסיון עדיין "started", ושלא חרגנו ממגבלות גודל ושימוש.
+// הפונקציה בודקת שהכרטיס תקף, שהניסיון עדיין "started", ושלא חרגנו ממגבלות גודל ועומס.
 //
-// מה היא עושה: (1) מתמללת מילה במילה עם Gemini, בלי לתקן לפי הנוסח הידוע;
-// (2) שומרת עותק דחוס להשמעה למורה (8kHz, 8-bit, עד כ-2 דקות) ב-mt_audio.
-// השוואת הטקסט לא נעשית כאן: היא נעשית בקוד בדפדפן (mishna-core.js), לא על ידי ה-AI.
+// מה היא עושה: (1) שומרת עותק דחוס להשמעה למורה (8kHz, 8-bit, עד כ-2 דקות) ב-mt_audio, לפני כל תמלול;
+// (2) שולחת את ההקלטה (WAV בלבד, בלי הטקסט הצפוי של המשנה) לשירות התמלול העצמאי בשרת
+// (zipformer עברי על sherpa-onnx, נגיש דרך מנהרת cloudflared) ומחזירה תמליל + מילים עם זמנים וביטחון.
+// שום שירות בינה מלאכותית חיצוני לא מעורב: ההקלטה לא יוצאת מהמסד ומהשרת של המערכת.
+// השוואת הטקסט לא נעשית כאן: היא נעשית בקוד בדפדפן (mishna-core.js).
 //
-// סודות: GEMINI_KEY (Supabase secret, כמו בפונקציה ai). השירות עצמו משתמש ב-SUPABASE_SERVICE_ROLE_KEY
-// שמוזרק אוטומטית לפונקציות. שום מפתח לא נכתב כאן ולא נשלח ללקוח.
+// פעולות לשירות (הטוקן בכותרת x-mishna-asr-token, אותו ערך כמו בשרת):
+//   {action:"asr_register", url}  המפקח של המנהרה רושם כתובת חדשה (רק https://*.trycloudflare.com) בטבלה mt_asr_endpoint.
+//   {action:"asr_health"}         בדיקת חיות: מחזיר {ok, ms} בלבד (בלי כתובת).
+//
+// סודות: MISHNA_ASR_TOKEN (Supabase secret). הפונקציה משתמשת ב-SUPABASE_SERVICE_ROLE_KEY שמוזרק אוטומטית.
+// שום מפתח לא נכתב כאן ולא נשלח ללקוח.
 
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
 const SB_SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
-const MODEL = 'gemini-2.5-flash';
-// מודלי גיבוי כשהראשי עמוס (503/429). משותף לבודק המבחנים באתר (mv-core.js).
-const MODELS = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
-let usedModel = MODEL;
 const MAX_SECONDS = 130;                 // תקרה לאורך הקלטה (המסך עוצר ב-120 שנ׳)
 const MAX_B64 = 6_000_000;              // תקרה לגוף הבקשה (base64 של WAV 16kHz עד ~2 דקות)
-const DAILY_CAP = 200;                  // אותה מכסה כמו פונקציית ai (מונה משותף)
-const MONTHLY_CAP = 3000;
+const ASR_TIMEOUT_MS = 25_000;           // זמן מקסימלי לקריאה אחת לשירות התמלול
+const TOTAL_BUDGET_MS = 37_000;          // תקציב כולל לתמלול (הלקוח מוותר אחרי 40 שניות)
+const RATE_MAX = 12;                     // בקשות לכל כרטיס בחלון
+const RATE_WINDOW_MS = 10 * 60_000;
+const ENDPOINT_TTL_MS = 15_000;
+const HEALTH_ID = 'mishna-asr';
+const ENDPOINT_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -30,17 +37,25 @@ const CORS = {
 };
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
-const fail = (code: string, status = 400, message = '') => json({ error: { code, message } }, status);
+const fail = (code: string, status = 400, message = '', extra: Record<string, unknown> = {}) =>
+  json({ error: { code, message }, ...extra }, status);
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-const PROMPT =
-  'תמלל את ההקלטה הזו בעברית, מילה במילה, בדיוק כפי שנאמרה. ' +
-  'אל תתקן, אל תשלים, ואל תשנה לפי נוסח ידוע. כלול חזרות, היסוסים ומילים חלקיות כפי שהן. ' +
-  'אם מילה לא ברורה, כתוב [?] במקומה. בלי ניקוד, בלי כותרות, בלי הערות. ' +
-  'החזר רק את הטקסט המתומלל.';
-
+async function sha256Bytes(s: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+}
 async function sha256Hex(s: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return [...(await sha256Bytes(s))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// השוואה בזמן קבוע: משווים גיבובים באורך קבוע, בלי יציאה מוקדמת.
+async function tokenOk(given: string): Promise<boolean> {
+  const want = Deno.env.get('MISHNA_ASR_TOKEN') || '';
+  if (want.length < 32 || !given) return false;
+  const a = await sha256Bytes(given), b = await sha256Bytes(want);
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+  return d === 0;
 }
 
 function b64ToBytes(b64: string): Uint8Array {
@@ -105,6 +120,19 @@ function makePlaybackWav(samples: Int16Array, rate: number): Uint8Array {
   return new Uint8Array(buf);
 }
 
+// WAV 16kHz מונו של שקט (לבדיקת חיות בלבד).
+function silenceWav(seconds: number): Uint8Array {
+  const n = Math.round(16000 * seconds);
+  const buf = new ArrayBuffer(44 + 2 * n);
+  const dv = new DataView(buf);
+  const w = (o: number, s: string) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + 2 * n, true); w(8, 'WAVE');
+  w(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, 2 * n, true);
+  return new Uint8Array(buf);
+}
+
 async function sbGet(path: string) {
   const r = await fetch(SB_URL + '/rest/v1/' + path, {
     headers: { apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE },
@@ -113,96 +141,143 @@ async function sbGet(path: string) {
   return r.json();
 }
 
-// מכסה משותפת עם פונקציית ai. בכשל בספירה עצמה לא חוסמים (כמו שם).
-async function checkUsageCap(): Promise<{ ok: boolean; reason?: string }> {
+// ---- כתובת שירות התמלול (נשמרת בטבלה mt_asr_endpoint, שורה אחת) ----
+let epCache: { url: string; at: number } | null = null;
+
+async function getEndpoint(force = false): Promise<string | null> {
+  if (!force && epCache && Date.now() - epCache.at < ENDPOINT_TTL_MS) return epCache.url;
   try {
-    const today = new Date().toISOString().slice(0, 10);
-    const r = await fetch(SB_URL + '/rest/v1/rpc/ai_usage_bump', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE },
-      body: JSON.stringify({ p_day: today }),
-    });
-    if (!r.ok) return { ok: true };
-    const rows = await r.json();
-    const row = Array.isArray(rows) ? rows[0] : rows;
-    if (!row) return { ok: true };
-    if (row.day_calls > DAILY_CAP) return { ok: false, reason: 'מכסת ה-AI היומית נוצלה. נסו שוב מחר' };
-    if (row.month_calls > MONTHLY_CAP) return { ok: false, reason: 'מכסת ה-AI החודשית נוצלה. פנו למנהל המערכת' };
-    return { ok: true };
-  } catch { return { ok: true }; }
+    const rows = await sbGet('mt_asr_endpoint?id=eq.1&select=url');
+    const u = rows?.[0]?.url;
+    if (typeof u === 'string' && ENDPOINT_RE.test(u)) { epCache = { url: u, at: Date.now() }; return u; }
+  } catch (e) { console.warn('mishna-eval: endpoint read failed', String((e as Error).message || e)); }
+  epCache = null;
+  return null;
 }
 
-// מודל השפה לפעמים חוזר על משפט שלם שכבר נאמר (לולאה), במיוחד אחרי שקט. משפט עם 3 מילים ומעלה שכבר הופיע: מוסרים את החזרה.
-// חזרות של מילים בודדות או של משפט קצר נשארות (תלמיד שחוזר על עצמו נשאר בתמלול).
-function dropRepeatedSentences(t: string): string {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of t.split(/(?<=[.!?:;])\s+/)) {
-    const key = part.replace(/[^\u05D0-\u05EA\s]/g, '').replace(/\s+/g, ' ').trim();
-    if (key && key.split(' ').length >= 3) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-    }
-    out.push(part);
+// ---- קריאה לשירות התמלול ----
+type AsrWord = { w: string; start: number; end: number; conf: number };
+type AsrResult = { text: string; words: AsrWord[]; computeMs: number };
+
+class AsrBadInput extends Error {}
+class AsrUnavailable extends Error {}
+
+function cleanWords(v: unknown): AsrWord[] {
+  if (!Array.isArray(v)) return [];
+  const out: AsrWord[] = [];
+  for (const x of v.slice(0, 6000)) {
+    const w = (x as AsrWord)?.w;
+    if (typeof w !== 'string' || !w) continue;
+    const num = (n: unknown) => (typeof n === 'number' && isFinite(n) ? n : 0);
+    out.push({ w: w.slice(0, 80), start: num((x as AsrWord).start), end: num((x as AsrWord).end), conf: num((x as AsrWord).conf) });
   }
-  return out.join(' ');
+  return out;
 }
 
-async function transcribe(wavB64: string): Promise<string> {
-  const key = Deno.env.get('GEMINI_KEY') || '';
-  if (!/^(AIza[\w-]{20,}|AQ\.[\w-]{20,})$/.test(key)) throw new Error('gemini key missing');
-  const body = {
-    contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'audio/wav', data: wavB64 } }] }],
-    generationConfig: { temperature: 0, maxOutputTokens: 1024 },
-  };
-  // ניסיון חוזר רק על שגיאות זמניות (עומס, שגיאת שרת, רשת): המתנה 1.5 ואז 4 שניות על המודל הראשי.
-  // אם עדיין עמוס, עוברים למודלי גיבוי (המתנה אחת של 1.5 שניות לכל אחד).
-  // שגיאות קבועות (למשל 400 או 403) נזרקות מיד.
-  const TRANSIENT = [429, 500, 502, 503];
-  let r: Response | null = null;
-  let lastErr: Error = new Error('gemini 503');
-  outer:
-  for (let mi = 0; mi < MODELS.length; mi++) {
-    const WAITS = mi === 0 ? [1500, 4000] : [1500];
-    for (let attempt = 0; ; attempt++) {
-      let transient = false;
+async function callAsr(url: string, wav: Uint8Array, timeoutMs: number): Promise<AsrResult> {
+  const r = await fetch(url + '/asr', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + (Deno.env.get('MISHNA_ASR_TOKEN') || ''), 'Content-Type': 'audio/wav' },
+    body: wav,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (r.status === 400 || r.status === 413) { await r.body?.cancel(); throw new AsrBadInput('asr ' + r.status); }
+  if (!r.ok) { await r.body?.cancel(); throw new Error('asr ' + r.status); }
+  const d = await r.json();
+  if (typeof d?.text !== 'string') throw new Error('asr bad body');
+  return { text: d.text.slice(0, 20000), words: cleanWords(d.words), computeMs: typeof d.computeMs === 'number' ? d.computeMs : 0 };
+}
+
+// עד שתי קריאות: אחרי כשל קוראים את הכתובת מחדש (ייתכן שהמנהרה הוחלפה) ומנסים פעם נוספת, בתוך תקציב זמן כולל.
+async function transcribe(wav: Uint8Array): Promise<AsrResult> {
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  let last = 'unknown';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3000) break;
+    const url = await getEndpoint(attempt > 0);
+    if (!url) {
+      last = 'no endpoint';
+    } else {
       try {
-        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODELS[mi] + ':generateContent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-          body: JSON.stringify(body),
-        });
-        if (r.ok) { usedModel = MODELS[mi]; break outer; }
-        lastErr = new Error('gemini ' + r.status);
-        if (!TRANSIENT.includes(r.status)) throw lastErr;
-        transient = true;
+        return await callAsr(url, wav, Math.min(ASR_TIMEOUT_MS, remaining));
       } catch (e) {
-        // שגיאת רשת (לא תשובה מ-Gemini) נחשבת זמנית. סטטוס קבוע נזרק מיד
-        const isGeminiStatus = String((e as Error).message || '').startsWith('gemini ');
-        if (isGeminiStatus && !transient) throw e;
-        lastErr = e as Error;
+        if (e instanceof AsrBadInput) throw e;
+        last = String((e as Error).name === 'TimeoutError' ? 'timeout' : (e as Error).message || e).slice(0, 80);
       }
-      if (attempt >= WAITS.length) break; // מיצינו את המודל הזה: עוברים לגיבוי
-      await new Promise((res) => setTimeout(res, WAITS[attempt]));
     }
+    if (attempt === 0) await sleep(1200);
   }
-  if (!r || !r.ok) throw lastErr;
-  const data = await (r as Response).json();
-  const text = (data?.candidates?.[0]?.content?.parts || []).map((p: { text?: string }) => p.text || '').join('');
-  if (usedModel !== MODEL) console.warn('mishna-eval: תומלל במודל גיבוי ' + usedModel);
-  return text.replace(/```[a-z]*|```/g, '').trim().slice(0, 20000);
+  console.warn('mishna-eval: asr unavailable: ' + last);
+  throw new AsrUnavailable(last);
+}
+
+// ---- הגבלת עומס לכל כרטיס (בזיכרון של המופע: הגנה סבירה מפני לולאות, לא מכסה קשיחה) ----
+const rate = new Map<string, { n: number; t0: number }>();
+function rateOk(key: string): boolean {
+  const now = Date.now();
+  if (rate.size > 500) for (const [k, v] of rate) if (now - v.t0 > RATE_WINDOW_MS) rate.delete(k);
+  const e = rate.get(key);
+  if (!e || now - e.t0 > RATE_WINDOW_MS) { rate.set(key, { n: 1, t0: now }); return true; }
+  e.n++;
+  return e.n <= RATE_MAX;
+}
+
+// ---- פעולות לשירות ----
+async function handleRegister(req: Request, payload: { url?: string }): Promise<Response> {
+  if (!(await tokenOk(req.headers.get('x-mishna-asr-token') || ''))) return fail('unauthorized', 401, 'לא מורשה');
+  const url = String(payload.url || '');
+  if (!ENDPOINT_RE.test(url)) return fail('bad_url', 400, 'כתובת לא תקינה');
+  // בודקים שהכתובת באמת עונה כשירות התמלול לפני שמחליפים: כתובת מתה לא נרשמת
+  try {
+    const r = await fetch(url + '/health', { signal: AbortSignal.timeout(8000) });
+    const t = (await r.text()).trim();
+    if (!r.ok || t !== HEALTH_ID) return fail('not_ready', 503, 'הכתובת לא עונה');
+  } catch { return fail('not_ready', 503, 'הכתובת לא עונה'); }
+  const r = await fetch(SB_URL + '/rest/v1/mt_asr_endpoint?on_conflict=id', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE,
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    },
+    body: JSON.stringify([{ id: 1, url, updated_at: new Date().toISOString() }]),
+  });
+  if (!r.ok) { await r.body?.cancel(); return fail('server', 500, 'שמירה נכשלה'); }
+  epCache = { url, at: Date.now() };
+  return json({ ok: true });
+}
+
+async function handleHealth(req: Request): Promise<Response> {
+  if (!(await tokenOk(req.headers.get('x-mishna-asr-token') || ''))) return fail('unauthorized', 401, 'לא מורשה');
+  const t0 = Date.now();
+  const url = await getEndpoint(true);
+  if (!url) return json({ ok: false, ms: Date.now() - t0 });
+  try {
+    const h = await fetch(url + '/health', { signal: AbortSignal.timeout(8000) });
+    const ht = (await h.text()).trim();
+    if (!h.ok || ht !== HEALTH_ID) return json({ ok: false, ms: Date.now() - t0 });
+    await callAsr(url, silenceWav(1), 12_000);      // מוודא גם טוקן ומודל חיים
+    return json({ ok: true, ms: Date.now() - t0 });
+  } catch { return json({ ok: false, ms: Date.now() - t0 }); }
 }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return fail('method', 405, 'POST בלבד');
 
-  let payload: { ticket?: string; audio?: string; store_only?: boolean };
+  let payload: { ticket?: string; audio?: string; store_only?: boolean; action?: string; url?: string };
   try { payload = await req.json(); } catch { return fail('bad_json', 400, 'גוף בקשה לא תקין'); }
+
+  if (payload.action !== undefined) {
+    if (payload.action === 'asr_register') return handleRegister(req, payload);
+    if (payload.action === 'asr_health') return handleHealth(req);
+    return fail('bad_action', 400, 'פעולה לא מוכרת');
+  }
+
   const ticket = String(payload.ticket || '');
   const audio = String(payload.audio || '');
   // store_only: הלקוח תמלל במכשיר (מנוע הדפדפן), ורוצה רק לשמור עותק להשמעה לרב.
-  // אותו אימות כרטיס ואותן מגבלות, אבל בלי קריאה ל-Gemini ובלי לספור במכסה.
+  // אותו אימות כרטיס ואותן מגבלות, אבל בלי פנייה לשירות התמלול.
   const storeOnly = payload.store_only === true;
   if (!/^[0-9a-f]{64}$/.test(ticket)) return fail('mt_ticket_invalid', 401, 'הכרטיס לא תקין');
   if (!audio || audio.length > MAX_B64) return fail('mt_bad_input', 400, 'ההקלטה חסרה או גדולה מדי');
@@ -216,6 +291,7 @@ Deno.serve(async (req) => {
   if (!att.length || att[0].status !== 'started' || new Date(att[0].expires_at).getTime() <= Date.now()) {
     return fail('mt_ticket_invalid', 401, 'הכרטיס לא תקף או שהניסיון הסתיים');
   }
+  if (!rateOk(hash)) return fail('mt_rate', 429, 'יותר מדי בקשות. נסו שוב בעוד כמה דקות');
 
   // 2. ההקלטה: WAV 16kHz מונו, לא ארוכה מדי
   let wavBytes: Uint8Array;
@@ -225,20 +301,7 @@ Deno.serve(async (req) => {
   if (wav.samples.length / wav.rate > MAX_SECONDS) return fail('mt_bad_input', 400, 'ההקלטה ארוכה מדי');
   if (wav.samples.length < wav.rate * 0.5) return fail('mt_too_short', 400, 'ההקלטה קצרה מדי');
 
-  // 3. מכסה (לא במצב store_only: שם לא פונים ל-Gemini)
-  if (!storeOnly) {
-    const cap = await checkUsageCap();
-    if (!cap.ok) return fail('mt_cap', 429, cap.reason || 'מכסה');
-  }
-
-  // 4. תמלול (לא במצב store_only)
-  let transcript = '';
-  if (!storeOnly) {
-    try { transcript = dropRepeatedSentences(await transcribe(audio)); }
-    catch { return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע'); }
-  }
-
-  // 5. עותק להשמעה למורה (לא חוסם את התמלול אם נכשל)
+  // 3. עותק להשמעה למורה: נשמר לפני התמלול, כדי שכשל בתמלול לא יאבד את ההקלטה
   let audioStored = false;
   try {
     const play = makePlaybackWav(wav.samples, wav.rate);
@@ -251,12 +314,23 @@ Deno.serve(async (req) => {
       body: JSON.stringify([{ attempt_id: att[0].id, mime: 'audio/wav', data: '\\x' + bytesToHex(play) }]),
     });
     audioStored = r.ok;
+    if (!r.ok) await r.body?.cancel();
   } catch { audioStored = false; }
 
-  if (storeOnly) return json({ transcript: '', audioStored, foreign_script: false, storeOnly: true });
+  if (storeOnly) return json({ transcript: '', words: [], audioStored, foreign_script: false, storeOnly: true });
+
+  // 4. תמלול בשירות העצמאי. נשלחת ההקלטה בלבד: שום טקסט צפוי של המשנה לא יוצא מכאן.
+  let res: AsrResult;
+  try { res = await transcribe(wavBytes); }
+  catch (e) {
+    if (e instanceof AsrBadInput) return fail('mt_bad_input', 400, 'ההקלטה לא התקבלה לעיבוד', { audioStored });
+    return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע', { audioStored });
+  }
 
   // תמלול שמכיל אותיות שאינן עבריות (למשל ערבית או לטינית) כנראה לא מדויק: מסמנים כדי שהתלמיד והמורה יראו אזהרה
-  const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(transcript);
+  const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(res.text);
 
-  return json({ transcript, audioStored, foreign_script, model: usedModel });
+  return json({
+    transcript: res.text, words: res.words, audioStored, foreign_script, model: 'zipformer', computeMs: res.computeMs,
+  });
 });

@@ -479,7 +479,7 @@
         '<div class="mt-btn-row" style="margin-top:0"><button class="mt-btn" id="close" type="button">סגור</button>' +
         (me && me.isAdmin ? '<button class="mt-btn mt-btn-danger" id="delAtt" type="button">מחק הגשה</button>' : '') + '</div>' +
         '<h2 style="margin-top:12px">' + esc(name) + ' · ' + esc(fmtDate(a.started_at)) + '</h2>' +
-        '<p class="mt-muted">תמלול: ' + (r.engine === 'browser' ? 'במכשיר התלמיד' : (r.engine === 'server' ? 'בשרת (AI)' : 'לא ידוע')) +
+        '<p class="mt-muted">תמלול: ' + (r.engine === 'browser' ? 'במכשיר התלמיד' : (r.engine === 'server' ? 'בשרת התמלול' : 'לא ידוע')) +
           (r.fallback ? ' · נפל לשרת' : '') + (r.computeMs != null ? ' · זמן חישוב במכשיר: ' + Math.round(r.computeMs / 100) / 10 + ' שנ׳' : '') +
           (r.waitMs != null ? ' · המתנה אחרי "סיימתי": ' + Math.round(r.waitMs / 100) / 10 + ' שנ׳' : '') + '</p>' +
         '<div class="mt-kpis">' + kpis.map(function (k) {
@@ -494,7 +494,7 @@
         MTV.timelineHtml(r.words, r.timing) +
         '<h3>עוצמה וגובה צליל</h3>' + MTV.graphSvg(an.series) +
         '<details style="margin-top:12px"><summary>התמלול המלא</summary><p style="white-space:pre-wrap">' + esc(r.transcript || '') + '</p></details>' +
-        '<p class="mt-foot">הציון מתייחס לדיוק המילים והאותיות (80%) ולקצב ועוצמה (20%). הגייה, ניקוד וגוון אינם נכנסים לציון. הגייה אשכנזית וספרדית מתקבלות. התמלול הוא של AI או של מנוע המכשיר, ועלול לטעות; לכן ההקלטה כאן.</p>' +
+        '<p class="mt-foot">הציון מתייחס לדיוק המילים והאותיות (80%) ולקצב ועוצמה (20%). הגייה, ניקוד וגוון אינם נכנסים לציון. הגייה אשכנזית וספרדית מתקבלות. התמלול הוא של שרת התמלול של המערכת או של מנוע המכשיר, ועלול לטעות; לכן ההקלטה כאן.</p>' +
         '<p id="msg" class="mt-msg" role="alert"></p>';
 
       $('#close', ov).addEventListener('click', close);

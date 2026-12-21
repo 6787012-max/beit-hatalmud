@@ -16,8 +16,7 @@
     mt_rate_limited: 'נשלחו יותר מדי ניסיונות היום עם השם הזה. נסה מאוחר יותר או פנה לרב.',
     mt_busy: 'המערכת עמוסה כרגע. נסה שוב בעוד כמה דקות.',
     mt_ticket_invalid: 'הניסיון פג או כבר נשמר. התחל מבחן חדש.',
-    mt_ai_failed: 'התמלול לא הצליח כרגע (השירות עמוס או לא זמין). ההקלטה שמורה במכשיר, ואפשר לנסות שוב בלי להקליט מחדש.',
-    mt_cap: 'מכסת התמלול להיום נוצלה. נסה מחר או פנה לרב.',
+    mt_ai_failed: 'שירות התמלול לא זמין כרגע. ההקלטה שמורה, ואפשר לנסות שוב בלי להקליט מחדש.',
     mt_too_short: 'ההקלטה קצרה מדי. נסה לקרוא את כל המשנה.',
     db_update_pending: 'האפשרות הזו עדיין לא פעילה בשרת. נסה שוב אחרי עדכון השרת.'
   };
@@ -28,12 +27,14 @@
     if (code === 'PGRST202' || /Could not find the function|function .* does not exist/i.test(m)) return mkErr('db_update_pending', TEXT.db_update_pending);
     var k = m.match(/mt_[a-z_]+/);
     if (k) return mkErr(k[0], TEXT[k[0]] || m);
+    if (e && e.name === 'AbortError') return mkErr('timeout', m);
     if (/fetch|network|load failed|failed to|timeout|aborted/i.test(m)) return mkErr('network', m);
     return mkErr('server', m);
   }
   var ERR = {
     network: 'אין חיבור. בדוק את החיבור ונסה שוב.',
-    server: 'משהו השתבש בשרת. נסה שוב עוד רגע.'
+    server: 'משהו השתבש בשרת. נסה שוב עוד רגע.',
+    timeout: 'השרת לא ענה בזמן. נסה שוב.'
   };
 
   function sb() {
@@ -66,22 +67,27 @@
   S.addAppeal = function (ticket, index, note) {
     return rpc('mt_add_appeal', { p_ticket: ticket, p_index: index | 0, p_note: String(note || '').slice(0, 200) });
   };
-  // תמלול: POST ל-Edge Function. מחזיר {transcript, audioStored} או זורק שגיאה עם kind מהשרת.
-  // opts.storeOnly: שמירת ההקלטה בלבד (התמלול נעשה במכשיר). בלי Gemini ובלי מכסה.
+  // תמלול: POST ל-Edge Function. מחזיר {transcript, words, audioStored, ...} או זורק שגיאה עם kind מהשרת.
+  // opts.storeOnly: שמירת ההקלטה בלבד (התמלול נעשה במכשיר).
+  // opts.timeoutMs: ברירת מחדל S.EVAL_TIMEOUT_MS. אחרי הזמן הזה הבקשה נקטעת (kind = timeout).
+  S.EVAL_TIMEOUT_MS = 40000;
   S.evaluate = async function (ticket, wavB64, opts) {
     if (!C.SUPABASE_URL) throw mkErr('network', 'no url');
     var body = { ticket: ticket, audio: wavB64 };
     if (opts && opts.storeOnly) body.store_only = true;
-    var r;
+    var ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var tm = ac ? setTimeout(function () { ac.abort(); }, (opts && opts.timeoutMs) || S.EVAL_TIMEOUT_MS) : null;
+    var r, data = null;
     try {
       r = await fetch(C.SUPABASE_URL + '/functions/v1/mishna-eval', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY || '', Authorization: 'Bearer ' + (C.SUPABASE_ANON_KEY || '') },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        signal: ac ? ac.signal : undefined
       });
+      try { data = await r.json(); } catch (e2) { if (e2 && e2.name === 'AbortError') throw e2; }
     } catch (e) { throw classify(e); }
-    var data = null;
-    try { data = await r.json(); } catch (_) {}
+    finally { if (tm) clearTimeout(tm); }
     if (!r.ok) {
       var code = data && data.error && data.error.code;
       throw classify({ message: code && TEXT[code] ? code : (data && data.error && data.error.message) || ('HTTP ' + r.status) });
@@ -92,6 +98,53 @@
     if (e && e.kind && TEXT[e.kind]) return TEXT[e.kind];
     return ERR[e && e.kind] || ERR.server;
   };
+
+  // ---------- הקלטה שלא עובדה (IndexedDB) ----------
+  // נשמרת מרגע "סיימתי" ועד שמירת התוצאה. אחרי רענון או סגירה מציעים להמשיך. נמחקת אחרי הצלחה, כשהכרטיס פג, או אחרי 24 שעות.
+  // כל כשל של IndexedDB נבלע: לא עוצר שום דבר, רק אין שחזור.
+  var PD = { TTL_MS: 24 * 3600 * 1000 };
+  var IDB_NAME = 'mishna-pending', IDB_STORE = 'rec', IDB_KEY = 'cur';
+  function idbOpen() {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var tm = setTimeout(function () { if (!done) { done = true; reject(new Error('idb timeout')); } }, 3000);
+      try {
+        var q = indexedDB.open(IDB_NAME, 1);
+        q.onupgradeneeded = function () { q.result.createObjectStore(IDB_STORE); };
+        q.onsuccess = function () { if (done) { try { q.result.close(); } catch (_) {} return; } done = true; clearTimeout(tm); resolve(q.result); };
+        q.onerror = function () { if (!done) { done = true; clearTimeout(tm); reject(q.error || new Error('idb')); } };
+        q.onblocked = q.onerror;
+      } catch (e) { done = true; clearTimeout(tm); reject(e); }
+    });
+  }
+  function idbDo(mode, fn) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve) {
+        var out = null;
+        try {
+          var tx = db.transaction(IDB_STORE, mode);
+          var rq = fn(tx.objectStore(IDB_STORE));
+          if (rq) rq.onsuccess = function () { out = rq.result; };
+          tx.oncomplete = function () { db.close(); resolve(out); };
+          tx.onerror = tx.onabort = function () { try { db.close(); } catch (_) {} resolve(null); };
+        } catch (_) { try { db.close(); } catch (__) {} resolve(null); }
+      });
+    }).catch(function () { return null; });
+  }
+  PD.save = function (rec) {
+    rec.savedAt = Date.now();
+    return idbDo('readwrite', function (os) { return os.put(rec, IDB_KEY); });
+  };
+  PD.clear = function () { return idbDo('readwrite', function (os) { return os.delete(IDB_KEY); }); };
+  PD.load = function () {
+    return idbDo('readonly', function (os) { return os.get(IDB_KEY); }).then(function (rec) {
+      if (!rec || !rec.ticket || !rec.wav) return null;
+      var exp = rec.expiresAt ? Date.parse(rec.expiresAt) : 0;
+      if (Date.now() - (rec.savedAt || 0) > PD.TTL_MS || (exp && exp < Date.now())) { PD.clear(); return null; }
+      return rec;
+    });
+  };
+  S.pending = PD;
 
   // ---------- צוות (מחובר, RLS) ----------
   var TEST_FIELDS = 'id,title,source,body,task_code,settings,active,created_by,created_at,updated_at';

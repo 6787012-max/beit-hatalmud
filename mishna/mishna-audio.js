@@ -12,7 +12,11 @@
     return nav.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } })
       .catch(function (e) {
         var name = e && e.name;
-        throw mkErr(name === 'NotAllowedError' || name === 'SecurityError' ? 'mic_denied' : 'mic_missing');
+        // חסום (הרשאה) / אין מיקרופון / תפוס בתוכנה אחרת / אחר
+        if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') throw mkErr('mic_denied');
+        if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') throw mkErr('mic_missing');
+        if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') throw mkErr('mic_busy');
+        throw mkErr('mic_failed');
       });
   }
   function mkErr(kind) { var e = new Error(kind); e.kind = kind; return e; }

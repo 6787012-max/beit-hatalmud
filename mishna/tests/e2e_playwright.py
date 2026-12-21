@@ -143,7 +143,7 @@ def student_tests(p, port):
     check('מנוע במכשיר נטען ומוכן לפני ההקלטה', 'מוכן' in r['banner'], r['banner'])
     check('סיום נשלח עם engine=browser', b.finish and b.finish[-1].get('p_result', {}).get('engine') == 'browser',
           b.finish[-1].get('p_result', {}).get('engine') if b.finish else 'no finish')
-    check('שמירה לרב בלי Gemini (store_only)', any(e.get('store_only') for e in b.evaluate), b.evaluate[:1])
+    check('שמירה לרב בלי תמלול בשרת (store_only)', any(e.get('store_only') for e in b.evaluate), b.evaluate[:1])
     res = b.finish[-1].get('p_result', {}) if b.finish else {}
     st = res.get('stats', {})
     # הבדיקה מוודאת שהצינור עובד (לא דיוק מוחלט): ההשמעה בדפדפן לא יציבה, ולכן הסף נמוך
@@ -170,7 +170,7 @@ def student_tests(p, port):
     res3 = b3.finish[-1].get('p_result', {}) if b3.finish else {}
     check('נפילה לשרת כשהמודל לא נטען: engine=server', res3.get('engine') == 'server', res3.get('engine'))
     check('סיבת הנפילה נשמרה', bool(res3.get('fallback')), res3.get('fallback'))
-    check('בשרת: בלי store_only (תמלול Gemini)', any(not e.get('store_only') for e in b3.evaluate), b3.evaluate[:1])
+    check('בשרת: בלי store_only (תמלול בשרת)', any(not e.get('store_only') for e in b3.evaluate), b3.evaluate[:1])
     check('בנפילה לשרת נשמר תמלול השרת', res3.get('transcript') == SERVER_TEXT, res3.get('transcript'))
     r3['browser'].close()
 

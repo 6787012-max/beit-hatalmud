@@ -1,0 +1,330 @@
+# e2e_client_scenarios.py — תרחישי צד לקוח של "משנה בעל פה", מול תשובות שרת מדומות (Playwright route), בהגשה מקומית.
+# לא פונה לאתר החי ולא למסד: כל בקשת Supabase נענית מקומית.
+# תרחישים: ok_server, retry_502, disconnect, hang, mic, silence, reload, empty, engine_loading, no_words
+# הרצה: python mishna/tests/e2e_client_scenarios.py --only retry_502,disconnect   (אפשר להריץ כמה תהליכים במקביל)
+import json, os, sys, time, argparse
+sys.path.insert(0, os.path.dirname(__file__))
+from playwright.sync_api import sync_playwright
+import e2e_playwright as E
+
+AUDIO_OK = E.AUDIO_OK
+AUDIO_SILENT = 'H:/mishna-baalpe/work/e2e/silence_48k.wav'
+BODY = E.BODY
+WORDS = [{'w': w, 'start': round(0.4 * i, 2), 'end': round(0.4 * i + 0.3, 2), 'conf': 0.9} for i, w in enumerate(BODY.split())]
+OK_EVAL = {'transcript': BODY, 'words': WORDS, 'audioStored': True, 'foreign_script': False, 'model': 'zipformer', 'computeMs': 900}
+
+
+class B(E.Backend):
+    """שרת מדומה עם התנהגות תמלול מתוכנתת: handler(n, body) → ('ok', obj) | ('status', code, obj) | 'abort' | 'hang'."""
+    def __init__(self, handler=None, hold_model=False):
+        super().__init__()
+        self.handler = handler or (lambda n, b: ('ok', OK_EVAL))
+        self.eval_calls = 0
+        self.starts = 0
+        self.hold_model = hold_model
+        self.model_missing = True
+
+    def handle(self, route, request):
+        url = request.url
+        if self.hold_model and url.startswith(E.MODEL_HOST):
+            return  # נתקע בכוונה: המנוע נשאר "נטען"
+        if '/rest/v1/rpc/mt_start_attempt' in url:
+            self.starts += 1
+        if '/functions/v1/mishna-eval' in url:
+            body = json.loads(request.post_data or '{}')
+            self.evaluate.append(body)
+            if body.get('store_only'):
+                return E.ok_json(route, {'transcript': '', 'audioStored': True, 'storeOnly': True})
+            self.eval_calls += 1
+            r = self.handler(self.eval_calls, body)
+            if r == 'abort':
+                return route.abort('failed')
+            if r == 'hang':
+                return
+            if r[0] == 'ok':
+                return E.ok_json(route, r[1])
+            return route.fulfill(status=r[1], body=json.dumps(r[2]), headers={'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*'})
+        return super().handle(route, request)
+
+
+def launch(p, backend, audio=AUDIO_OK, mic_init=None):
+    browser = p.chromium.launch(headless=True, args=[
+        '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+        '--use-file-for-fake-audio-capture=' + audio, '--autoplay-policy=no-user-gesture-required'])
+    ctx = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['microphone'])
+    if mic_init:
+        ctx.add_init_script(mic_init)
+    page = ctx.new_page()
+    errors = []
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    ctx.route('**/*', backend.handle)
+    return browser, page, errors
+
+
+def enter(page, port):
+    page.goto('http://127.0.0.1:%d/mishna/index.html?code=123456' % port)
+    page.fill('#code', '123456')
+    page.fill('#nm', 'תלמיד בדיקה')
+    page.click('#go')
+    page.wait_for_selector('#start', timeout=20000)
+
+
+def record(page, seconds=8):
+    page.click('#start')
+    page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(int(seconds * 1000))
+    page.click('#stop')
+
+
+def idb_has(page):
+    return page.evaluate("""() => new Promise(res => {
+      const q = indexedDB.open('mishna-pending', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('rec');
+      q.onsuccess = () => { const r = q.result.transaction('rec').objectStore('rec').get('cur');
+        r.onsuccess = () => { q.result.close(); res(!!r.result); }; r.onerror = () => res(null); };
+      q.onerror = () => res(null); })""")
+
+
+def last_finish(b):
+    return (b.finish[-1].get('p_result') or {}) if b.finish else {}
+
+
+def sc_ok_server(p, port):
+    b = B()
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    priv = page.inner_text('#app')
+    check('נוסח פרטיות חדש, בלי Gemini ובלי AI', 'שרת התמלול של המערכת' in priv and 'לא עוברת לשירות בינה מלאכותית חיצוני' in priv and 'AI' not in priv and 'Gemini' not in priv, '')
+    check('ברירת מחדל של timeout בתמלול: 40 שניות', page.evaluate('() => MTS.EVAL_TIMEOUT_MS') == 40000)
+    record(page)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    r = last_finish(b)
+    check('שרת תקין: engine=server, words הועברו לתוצאה', r.get('engine') == 'server' and isinstance(r.get('words'), list) and len(r['words']) == len(WORDS), (r.get('engine'), len(r.get('words') or [])))
+    check('שרת תקין: ציר הזמן והתזמון חושבו מ-words', bool(r.get('timing')) and r.get('hesitationCount') is not None, r.get('timing') and r['timing'].get('totalSec'))
+    check('שרת תקין: הנוסח נבדק מול words (ציון טקסט גבוה)', r.get('textScore', 0) >= 90, r.get('textScore'))
+    check('שרת תקין: בקשה אחת, הטקסט הצפוי לא נשלח', len(b.evaluate) == 1 and set(b.evaluate[0].keys()) == {'ticket', 'audio'}, list(b.evaluate[0].keys()))
+    check('שרת תקין: המיקרופון נפתח לפני mt_start_attempt והתהליך הושלם', b.starts == 1, b.starts)
+    txt = page.inner_text('#app')
+    check('שרת תקין: בלי אזכור AI בתוצאה', 'AI' not in txt and 'Gemini' not in txt, '')
+    check('שרת תקין: אין שגיאות קונסול', not errors, errors[:3])
+    br.close()
+
+
+def sc_retry_502(p, port):
+    def h(n, body):
+        if n <= 2:
+            return ('status', 502, {'error': {'code': 'mt_ai_failed', 'message': 'x'}, 'audioStored': True})
+        return ('ok', OK_EVAL)
+    b = B(h)
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(8000); page.click('#stop')
+    seen = set()
+    t0 = time.time()
+    while time.time() - t0 < 60:
+        try:
+            t = page.inner_text('#app')
+        except Exception:
+            t = ''
+        for k in (2, 3):
+            if 'ניסיון %d מתוך 4' % k in t:
+                seen.add(k)
+        if 'תוצאה:' in t:
+            break
+        page.wait_for_timeout(300)
+    check('502 פעמיים ואז תקין: מסך חי "ניסיון 2 מתוך 4" ו"ניסיון 3 מתוך 4"', seen == {2, 3}, seen)
+    check('502 פעמיים ואז תקין: נוצרה תוצאה ונשמרה', last_finish(b).get('engine') == 'server', len(b.finish))
+    check('502 פעמיים ואז תקין: 3 בקשות תמלול, שמירה אחת', b.eval_calls == 3 and len(b.finish) == 1, (b.eval_calls, len(b.finish)))
+    check('502 פעמיים ואז תקין: אין שגיאות קונסול', not errors, errors[:3])
+    br.close()
+
+
+def sc_disconnect(p, port):
+    state = {'mode': 'abort'}
+    b = B(lambda n, body: 'abort' if state['mode'] == 'abort' else ('ok', OK_EVAL))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('#again', timeout=90000)
+    check('ניתוק: אחרי 4 ניסיונות מוצג כפתור "נסה לעבד שוב"', b.eval_calls == 4, b.eval_calls)
+    check('ניתוק: הודעה שההקלטה שמורה', 'עדיין שמורה' in page.inner_text('#app'))
+    check('ניתוק: ההקלטה שמורה ב-IndexedDB', idb_has(page) is True)
+    state['mode'] = 'ok'
+    page.click('#again')
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    check('ניתוק: אחרי חזרת הרשת "נסה לעבד שוב" מצליח', last_finish(b).get('engine') == 'server', b.eval_calls)
+    page.wait_for_timeout(500)
+    check('ניתוק: ההקלטה נמחקה מ-IndexedDB אחרי הצלחה', idb_has(page) is False)
+    br.close()
+
+
+def sc_hang(p, port):
+    state = {'mode': 'hang'}
+    b = B(lambda n, body: 'hang' if state['mode'] == 'hang' else ('ok', OK_EVAL))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.evaluate('() => { MTS.EVAL_TIMEOUT_MS = 3000; }')   # רק כדי לקצר את הבדיקה (ברירת המחדל 40 שניות נבדקת ב-ok_server)
+    record(page, 8)
+    page.wait_for_selector('#again', timeout=120000)
+    check('תקיעה: timeout בכל ניסיון, 4 בקשות, ואז כפתור', b.eval_calls == 4, b.eval_calls)
+    check('תקיעה: מוצגת הודעה (לא נשאר תקוע)', 'לא ענה בזמן' in page.inner_text('#app'), page.inner_text('#app')[:80])
+    state['mode'] = 'ok'
+    page.click('#again')
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    check('תקיעה: אחרי שהשרת חוזר, הצלחה', len(b.finish) == 1)
+    br.close()
+
+
+MIC_INIT = """(() => {
+  window.__mic = 'denied';
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = function (c) {
+    const m = window.__mic;
+    const err = n => Promise.reject(new DOMException('x', n));
+    if (m === 'denied') return err('NotAllowedError');
+    if (m === 'missing') return err('NotFoundError');
+    if (m === 'busy') return err('NotReadableError');
+    if (m === 'hang') return new Promise(() => {});
+    return real(c);
+  };
+})();"""
+
+
+def sc_mic(p, port):
+    for mode, expect in [('denied', 'חסומה'), ('missing', 'לא נמצא מיקרופון'), ('busy', 'תפוס בתוכנה אחרת'), ('hang', 'ממתינים לאישור')]:
+        b = B()
+        br, page, errors = launch(p, b, mic_init=MIC_INIT)
+        enter(page, port)
+        page.evaluate("m => { window.__mic = m; }", mode)
+        t0 = time.time()
+        page.click('#start')
+        page.wait_for_selector('#micRetry', timeout=20000)
+        dt = time.time() - t0
+        txt = page.inner_text('#app')
+        check('מיקרופון %s: הודעה ברורה' % mode, expect in txt, txt[:70])
+        if mode == 'hang':
+            check('מיקרופון hang: ההסבר מופיע אחרי כ-8 שניות', 7 <= dt <= 12, round(dt, 1))
+            check('מיקרופון hang: ההסבר כולל מנעול/מיקרופון ליד הכתובת', 'ליד כתובת האתר' in txt)
+        check('מיקרופון %s: לא נפתח ניסיון (mt_start_attempt לא נקרא)' % mode, b.starts == 0, b.starts)
+        page.evaluate("() => { window.__mic = 'ok'; }")
+        page.click('#micRetry')
+        page.wait_for_selector('#stop', timeout=30000)
+        check('מיקרופון %s: אחרי אישור וניסיון חוזר ממשיכים, ניסיון אחד בלבד' % mode, b.starts == 1, b.starts)
+        br.close()
+
+
+def sc_silence(p, port):
+    b = B()
+    br, page, errors = launch(p, b, audio=AUDIO_SILENT)
+    enter(page, port)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(5500)
+    vis = page.evaluate("() => { const e = document.getElementById('noVoice'); return !!e && e.style.display !== 'none'; }")
+    check('שקט: רמז "לא נשמע קול" מופיע אחרי 4 שניות', vis is True)
+    page.click('#stop')
+    page.wait_for_selector('#retake', timeout=30000)
+    check('שקט: "המיקרופון לא קלט קול" ולא נשלח כלום', 'המיקרופון לא קלט קול' in page.inner_text('#app') and not b.evaluate and not b.finish, (len(b.evaluate), len(b.finish)))
+    page.click('#retake')
+    page.wait_for_selector('#stop', timeout=30000)
+    check('שקט: "הקלט שוב" מקליט על אותו כרטיס (ניסיון אחד)', b.starts == 1, b.starts)
+    br.close()
+
+
+def sc_empty(p, port):
+    b = B(lambda n, body: ('ok', {'transcript': '', 'words': [], 'audioStored': True, 'foreign_script': False, 'model': 'zipformer', 'computeMs': 100}))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('#retake', timeout=60000)
+    check('תמליל ריק: "המיקרופון לא קלט קול" + "הקלט שוב", בלי שמירת תוצאה', 'לא קלט קול' in page.inner_text('#app') and not b.finish and b.eval_calls == 1, (b.eval_calls, len(b.finish)))
+    br.close()
+
+
+def sc_reload(p, port):
+    state = {'mode': 'abort'}
+    b = B(lambda n, body: 'abort' if state['mode'] == 'abort' else ('ok', OK_EVAL))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('#again', timeout=90000)
+    check('רענון: ההקלטה נשמרה לפני הרענון', idb_has(page) is True)
+    state['mode'] = 'ok'
+    page.goto('http://127.0.0.1:%d/mishna/index.html' % port)
+    page.wait_for_selector('#pendGo', timeout=15000)
+    check('רענון: בכניסה מוצע "יש הקלטה שלא עובדה"', 'יש הקלטה שלא עובדה' in page.inner_text('#app'))
+    page.click('#pendGo')
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    r = last_finish(b)
+    check('רענון: ההמשך שומר תוצאה עם אותו כרטיס, ויש words', b.finish and b.finish[-1].get('p_ticket') == E.TICKET and len(r.get('words') or []) == len(WORDS), (len(b.finish), len(r.get('words') or [])))
+    page.wait_for_timeout(500)
+    check('רענון: נמחקה אחרי הצלחה', idb_has(page) is False)
+    page.goto('http://127.0.0.1:%d/mishna/index.html' % port)
+    page.wait_for_selector('#go', timeout=15000); page.wait_for_timeout(800)
+    check('רענון: אין הצעה חוזרת', page.query_selector('#pendGo') is None)
+    # תפוגה: רשומה ישנה מ-24 שעות לא מוצעת
+    page.evaluate("""() => new Promise(res => { const q = indexedDB.open('mishna-pending', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('rec');
+      q.onsuccess = () => { const tx = q.result.transaction('rec', 'readwrite');
+        tx.objectStore('rec').put({ticket: 'x'.repeat(64), wav: new Uint8Array(10), savedAt: Date.now() - 25 * 3600e3}, 'cur');
+        tx.oncomplete = () => { q.result.close(); res(1); }; }; })""")
+    page.goto('http://127.0.0.1:%d/mishna/index.html' % port)
+    page.wait_for_selector('#go', timeout=15000); page.wait_for_timeout(1200)
+    check('רענון: הקלטה בת יותר מ-24 שעות לא מוצעת ונמחקת', page.query_selector('#pendGo') is None and idb_has(page) is False)
+    br.close()
+
+
+def sc_engine_loading(p, port):
+    b = B(hold_model=True)
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.wait_for_timeout(1500)
+    banner = page.inner_text('#engBanner')
+    t0 = time.time()
+    page.click('#start')
+    page.wait_for_selector('#stop', timeout=30000)
+    txt_wait = 'מכינים את מנוע התמלול' in page.inner_text('body')
+    check('מנוע עוד נטען: ממשיכים מיד, בלי מסך המתנה', 'נטען' in banner and not txt_wait and page.query_selector('#useServer') is None, banner[:40])
+    page.wait_for_timeout(8000); page.click('#stop')
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    r = last_finish(b)
+    check('מנוע עוד נטען: התמלול בשרת (fallback=not_ready)', r.get('engine') == 'server' and r.get('fallback') == 'not_ready', (r.get('engine'), r.get('fallback')))
+    br.close()
+
+
+def sc_no_words(p, port):
+    b = B(lambda n, body: ('ok', {'transcript': BODY, 'audioStored': True, 'foreign_script': False}))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    r = last_finish(b)
+    check('words חסר: התוצאה נבנית מהטקסט, בלי שגיאה', r.get('engine') == 'server' and r.get('words') is None and r.get('textScore', 0) >= 90, (r.get('words'), r.get('textScore')))
+    check('words חסר: אין שגיאות קונסול', not errors, errors[:3])
+    br.close()
+
+
+SCEN = {'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
+        'silence': sc_silence, 'reload': sc_reload, 'empty': sc_empty, 'engine_loading': sc_engine_loading, 'no_words': sc_no_words}
+
+
+def check(name, ok, detail=''):
+    E.check(name, ok, detail)
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--only', default=','.join(SCEN))
+    a = ap.parse_args()
+    srv, port = E.start_static()
+    with sync_playwright() as p:
+        for name in a.only.split(','):
+            try:
+                SCEN[name](p, port)
+            except Exception as ex:
+                check('תרחיש %s קרס' % name, False, repr(ex)[:300])
+    srv.shutdown()
+    failed = [r for r in E.results if not r[1]]
+    print('---')
+    print('עברו: %d מתוך %d' % (len(E.results) - len(failed), len(E.results)))
+    sys.exit(1 if failed else 0)

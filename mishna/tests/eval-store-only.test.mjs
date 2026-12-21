@@ -11,7 +11,7 @@ const fnFile = path.join(here, '..', '..', 'supabase', 'functions', 'mishna-eval
 const ENV = {
   SUPABASE_URL: 'https://example.test',
   SUPABASE_SERVICE_ROLE_KEY: 'svc-test',
-  GEMINI_KEY: 'AIza' + 'x'.repeat(30),
+  MISHNA_ASR_TOKEN: 'test-only',
 };
 let handler = null;
 globalThis.Deno = {
@@ -23,18 +23,18 @@ globalThis.Deno = {
 const calls = [];
 const VALID_TICKET = 'a'.repeat(64);
 let attemptStatus = 'started';
+let asrDown = false;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   calls.push({ url: u, method: (init && init.method) || 'GET' });
   if (u.includes('/rest/v1/mt_attempts')) {
     return new Response(JSON.stringify([{ id: 'att-1', status: attemptStatus, expires_at: new Date(Date.now() + 3600e3).toISOString(), test_id: 't-1' }]), { status: 200 });
   }
-  if (u.includes('/rpc/ai_usage_bump')) {
-    return new Response(JSON.stringify([{ day_calls: 1, month_calls: 1 }]), { status: 200 });
-  }
+  if (u.includes('/rest/v1/mt_asr_endpoint')) return new Response(JSON.stringify([{ url: 'https://unit-test.trycloudflare.com' }]), { status: 200 });
   if (u.includes('/rest/v1/mt_audio')) return new Response('', { status: 201 });
-  if (u.includes('generativelanguage.googleapis.com')) {
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'בימי רבי' }] } }] }), { status: 200 });
+  if (u.endsWith('/asr')) {
+    if (asrDown) return new Response('', { status: 503 });
+    return new Response(JSON.stringify({ text: 'בימי רבי', words: [{ w: 'בימי', start: 0, end: 0.4, conf: 0.9 }, { w: 'רבי', start: 0.5, end: 0.8, conf: 0.9 }], computeMs: 5 }), { status: 200 });
   }
   return new Response('not mocked: ' + u, { status: 500 });
 };
@@ -74,14 +74,26 @@ t('store_only: שומר עותק להשמעה, בלי Gemini ובלי לספור
   assert.ok(calls.some((c) => c.url.includes('/rest/v1/mt_audio')), 'אמור לשמור אודיו');
 });
 
-t('לקוח ישן (בלי store_only): נשאר כמו קודם, תמלול עם Gemini ומכסה', async () => {
+t('תמלול: דרך השירות שלנו בלבד, ההקלטה נשמרת קודם, ובלי שום פנייה ל-Gemini', async () => {
   calls.length = 0;
   const r = await post({ ticket: VALID_TICKET, audio: wavB64() });
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.data.transcript, 'בימי רבי');
-  assert.strictEqual(r.data.storeOnly, undefined);
-  assert.ok(calls.some((c) => c.url.includes('generativelanguage')));
-  assert.ok(calls.some((c) => c.url.includes('ai_usage_bump')));
+  assert.strictEqual(r.data.words.length, 2);
+  const iAudio = calls.findIndex((c) => c.url.includes('/rest/v1/mt_audio'));
+  const iAsr = calls.findIndex((c) => c.url.endsWith('/asr'));
+  assert.ok(iAudio >= 0 && iAsr > iAudio, 'ההקלטה אמורה להישמר לפני התמלול');
+  assert.ok(!calls.some((c) => c.url.includes('googleapis')), 'לא אמור לפנות ל-Gemini');
+});
+
+t('שירות התמלול נפל: 502 mt_ai_failed, וההקלטה נשמרה', async () => {
+  asrDown = true;
+  try {
+    const r = await post({ ticket: VALID_TICKET, audio: wavB64() });
+    assert.strictEqual(r.status, 502);
+    assert.strictEqual(r.data.error.code, 'mt_ai_failed');
+    assert.ok(JSON.stringify(r.data).includes('"audioStored":true'));
+  } finally { asrDown = false; }
 });
 
 t('store_only עם כרטיס לא תקין: 401, בלי לשמור', async () => {

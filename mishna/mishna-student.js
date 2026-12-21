@@ -1,6 +1,7 @@
 // mishna-student.js — מסך התלמיד (ציבורי, בלי חשבון): קוד מבחן + שם → לימוד (אם הותר) →
 // התחלת מבחן (הטקסט יוצא מהמסך ומה-DOM) → ספירה לאחור → הקלטה עם מד עוצמה בלי טקסט → "סיימתי" →
-// תמלול (במכשיר אם המנוע מוכן, אחרת בשרת), השוואה וניתוח קול → תוצאה: ציר זמן, ערעור, תרגול מקומי.
+// תמלול (במכשיר אם המנוע מוכן, אחרת בשרת התמלול של המערכת), השוואה וניתוח קול → תוצאה: ציר זמן, ערעור, תרגול מקומי.
+// המיקרופון נפתח לפני שנוצר ניסיון (בעיית מיקרופון לא שורפת ניסיון). ההקלטה נשמרת מקומית עד שמירת התוצאה.
 // מנוע התמלול במכשיר (MTASR) נטען ברקע כבר במסך הכניסה. ההקלטה מוזרמת אליו תוך כדי.
 (function () {
   'use strict';
@@ -9,6 +10,13 @@
   var DEMO = !!window.MT_DEMO;          // מצב הדגמה: בלי רשת, בלי מיקרופון, נתוני דוגמה
   var LAG_MS = 20000;                   // מעל 20 שניות אחרי סיום ההקלטה בלי תוצאה מהמנוע → נופלים לשרת
   var app = document.getElementById('app');
+  var MIC_WAIT_MS = 8000;               // בלי אישור מיקרופון אחרי 8 שניות → מסך הסבר + ניסיון חוזר
+  var STOP_TIMEOUT_MS = 30000;          // עצירת הקלטה + פענוח
+  var RPC_TIMEOUT_MS = 30000;           // קריאות רגילות לשרת (כניסה, פתיחת ניסיון, שמירת תוצאה)
+  var RETRY_DELAYS = [2000, 5000, 10000]; // ניסיונות חוזרים אוטומטיים אחרי כשל זמני בתמלול או בשמירה
+  var SILENT_DB = -66, SILENT_MIN_FRAMES = 3;  // פחות מ-3 מסגרות (150 מ"ש) מעל -66dB = המיקרופון לא קלט קול. נמוך בכוונה: מיקרופון חלש עדיין נשלח, והשרת מחליט
+  var HINT_DB = -55;                    // הרמז בזמן ההקלטה בלבד (לא חוסם)
+  var NOVOICE_HINT_SEC = 4;             // בזמן הקלטה: 4 שניות בלי קול → רמז
 
   // מצב לילה/יום (אותו מפתח כמו באתר הראשי)
   (function () {
@@ -43,7 +51,8 @@
     stream: null, rec: null, recording: false, focus: 0, lastFocus: 0,
     frames: null, wav: null, durationSec: 0, timer: null, levels: [], fsOn: false,
     asr: null, forceServer: false, practiceText: null, practiceLabel: '',
-    result: null, pendingResult: null, wavUrl: null
+    result: null, pendingResult: null, wavUrl: null,
+    engineRes: null, expiresAt: '', busyT0: 0, lastVoiceT: 0
   };
 
   // ---------- מנוע התמלול במכשיר ----------
@@ -98,7 +107,7 @@
       '<div class="mt-bar-track"><div class="mt-bar-fill" id="waitBar" style="width:' + eng.pct + '%"></div></div>' +
       '<p class="mt-hint" id="waitPct">' + eng.pct + '%</p>' +
       '<p class="mt-hint" id="waitEta">' + etaText() + '</p>' +
-      '<p class="mt-muted">ברגע שיהיה מוכן, ההמשך יתחיל לבד. אפשר גם להמשיך עכשיו עם תמלול בשרת (לוקח מעט יותר זמן אחרי "סיימתי").</p>' +
+      '<p class="mt-muted">ברגע שיהיה מוכן, ההמשך יתחיל לבד.' + (allowServer ? ' אפשר גם להמשיך עכשיו עם תמלול בשרת (לוקח מעט יותר זמן אחרי "סיימתי").' : '') + '</p>' +
       (allowServer
         ? '<div class="mt-btn-row"><button id="useServer" class="mt-btn" type="button">המשך עם תמלול בשרת</button></div>'
         : '') + '</section>';
@@ -140,7 +149,8 @@
 
   // ---------- מסכים ----------
   var PRIVACY = '<p class="mt-foot"><b>פרטיות:</b> אם מנוע התמלול במכשיר פעיל, ההקלטה מתומללת במכשיר שלך ולא נשלחת לתמלול בשרת. ' +
-    'בתמלול בשרת ההקלטה נשלחת לשרת לתמלול. בשני המקרים נשמר עותק של ההקלטה לרב, כדי שיוכל להקשיב. שם התלמיד נשלח רק לשרת המבחנים.</p>';
+    'בתמלול בשרת ההקלטה נשלחת לשרת התמלול של המערכת, לא נשמרת שם ולא עוברת לשירות בינה מלאכותית חיצוני. ' +
+    'בשני המקרים נשמר עותק של ההקלטה לרב, כדי שיוכל להקשיב. שם התלמיד נשלח רק לשרת המבחנים.</p>';
 
   function renderEnter(msg) {
     st.code = st.code || qs('code');
@@ -149,6 +159,7 @@
       '<section class="mt-panel">' +
       '<h2>כניסה למבחן</h2>' +
       '<p class="mt-muted">הכנס את קוד המבחן שקיבלת מהרב, ואת השם שלך. אין צורך בחשבון.</p>' +
+      '<div id="pendingBox"></div>' +
       '<div id="engBanner">' + engineBannerHtml() + '</div>' +
       '<div class="mt-field"><label for="code">קוד מבחן (6 ספרות)</label>' +
       '<input id="code" class="mt-input" inputmode="numeric" autocomplete="off" maxlength="6" value="' + esc(st.code) + '"></div>' +
@@ -169,11 +180,45 @@
       loadTask();
     });
     function say(t) { $('#msg').textContent = t; }
+    offerPending();
+  }
+
+  // ---------- הקלטה שלא עובדה (נשמרה ב-IndexedDB): מציעים להמשיך ----------
+  function offerPending() {
+    if (DEMO || !MTS.pending) return;
+    MTS.pending.load().then(function (rec) {
+      var box = $('#pendingBox');
+      if (!rec || !box) return;
+      box.innerHTML = '<div class="mt-eng mt-eng-warn"><b>יש הקלטה שלא עובדה' + (rec.name ? ' של ' + esc(rec.name) : '') + (rec.title ? ' (' + esc(rec.title) + ')' : '') + '.</b>' +
+        '<p class="mt-hint">ההקלטה נשמרה במכשיר. אפשר להמשיך לעבד אותה בלי להקליט מחדש.</p>' +
+        '<div class="mt-btn-row"><button id="pendGo" class="mt-btn mt-btn-primary" type="button">המשך</button>' +
+        '<button id="pendDel" class="mt-btn" type="button">מחק את ההקלטה</button></div></div>';
+      $('#pendGo').addEventListener('click', function () { resumePending(rec); });
+      $('#pendDel').addEventListener('click', function () { MTS.pending.clear(); box.innerHTML = ''; });
+    });
+  }
+  function resumePending(rec) {
+    st.code = rec.code || ''; st.name = rec.name || ''; st.cls = rec.cls || '';
+    st.ticket = rec.ticket; st.body = rec.body || ''; st.targetWpm = rec.targetWpm || 100;
+    st.attemptsLeft = rec.attemptsLeft || 1; st.focus = rec.focus | 0;
+    st.wav = rec.wav; st.frames = rec.frames || []; st.durationSec = rec.durationSec || 0;
+    st.task = { title: rec.title || '', allowStudy: false };
+    st.practiceText = null; st.result = null; st.pendingResult = null; st.expiresAt = rec.expiresAt || '';
+    st.engineRes = rec.engineRes || null;
+    processAudio(st.engineRes ? Promise.resolve({ ok: true, res: st.engineRes }) : null, performance.now());
+  }
+  function savePending() {
+    if (DEMO || !MTS.pending || st.practiceText != null || !st.ticket || !st.wav) return;
+    MTS.pending.save({
+      ticket: st.ticket, code: st.code, name: st.name, cls: st.cls, title: st.task && st.task.title || '',
+      body: st.body, targetWpm: st.targetWpm, attemptsLeft: st.attemptsLeft, focus: st.focus,
+      wav: st.wav, frames: st.frames, durationSec: st.durationSec, expiresAt: st.expiresAt, engineRes: st.engineRes
+    });
   }
 
   function loadTask() {
     app.innerHTML = '<section class="mt-panel"><p class="mt-muted">טוען...</p></section>';
-    MTS.getTask(st.code, st.name).then(function (t) {
+    withTimeout(MTS.getTask(st.code, st.name), RPC_TIMEOUT_MS, 'timeout').then(function (t) {
       if (!t) return renderEnter('לא נמצא מבחן פעיל עם הקוד הזה.');
       st.task = t;
       renderTask();
@@ -212,33 +257,82 @@
   }
 
   // ---------- התחלה ----------
+  // סדר חדש: קודם המיקרופון, ורק אחר כך נפתח ניסיון (mt_start_attempt). בעיית מיקרופון לא שורפת ניסיון.
+  // מנוע התמלול במכשיר לא מעכב: אם הוא עוד נטען, ממשיכים מיד והתמלול ייעשה בשרת.
   function startAttempt() {
     requestFullscreen();                       // בתוך הלחיצה (דרישת הדפדפן)
-    ensureEngine(function () {
+    if (DEMO) return demoAttempt();
+    getMic(function (stream) {
+      st.stream = stream;
       app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מכין את המבחן...</p></section>';
-      if (DEMO) return demoAttempt();
-      MTS.startAttempt(st.code, st.name, st.cls).then(function (a) {
+      withTimeout(MTS.startAttempt(st.code, st.name, st.cls), RPC_TIMEOUT_MS, 'timeout').then(function (a) {
         st.ticket = a.ticket;
+        st.expiresAt = a.expiresAt || '';
         st.body = a.body || '';
         st.targetWpm = a.targetWpm || 100;
         // הטקסט יוצא מה-DOM ומהאובייקט של המשימה. נשאר רק בזיכרון של השיחה הזאת.
         st.task.body = null;
-        app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מבקש גישה למיקרופון...</p></section>';
-        return MTA.openMic();
-      }).then(function (stream) {
-        st.stream = stream;
         countdown(3);
       }).catch(function (e) {
+        releaseStream();
         if (e && (e.kind === 'mt_attempts_over' || e.kind === 'mt_rate_limited' || e.kind === 'mt_busy' || e.kind === 'mt_not_found')) {
           return showError(MTS.errText(e), true);
         }
-        var m = e && e.kind;
-        if (m === 'mic_denied') return showError('צריך לאשר גישה למיקרופון בדפדפן, ואז לנסות שוב.', false);
-        if (m === 'mic_missing' || m === 'no_mic_api') return showError('לא נמצא מיקרופון שאפשר להשתמש בו במכשיר הזה.', false);
         showError(MTS.errText(e), false);
       });
-    }, true);
+    });
   }
+
+  function releaseStream() {
+    try { if (st.stream) st.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+    st.stream = null;
+  }
+
+  // ---------- פתיחת מיקרופון, עם הסברים ----------
+  // onStream(stream) נקרא כשהמיקרופון נפתח (גם אם זה אחרי מסך ההסבר, כשהמשתמש אישר). "נסה שוב" פותח בקשה חדשה.
+  var MIC_TEXT = {
+    mic_denied: ['הגישה למיקרופון חסומה', 'לחץ על סמל המנעול או המיקרופון ליד כתובת האתר (בשורת הכתובת למעלה), בחר "אפשר" למיקרופון, ואז לחץ "נסה שוב". אם זה לא עוזר, בדוק גם בהגדרות המכשיר שהדפדפן מורשה להשתמש במיקרופון.'],
+    mic_missing: ['לא נמצא מיקרופון', 'המכשיר לא מצא מיקרופון. אם יש מיקרופון חיצוני או אוזניות, חבר אותם ובדוק שהם מופיעים, ואז לחץ "נסה שוב".'],
+    no_mic_api: ['הדפדפן לא מאפשר מיקרופון בדף הזה', 'פתח את הקישור בדפדפן רגיל (כרום, ספארי או אדג׳) ולא מתוך אפליקציה אחרת, ואז נסה שוב.'],
+    mic_busy: ['המיקרופון תפוס בתוכנה אחרת', 'ייתכן שאפליקציה אחרת, שיחה או לשונית אחרת משתמשת במיקרופון עכשיו. סגור אותן ולחץ "נסה שוב".'],
+    mic_failed: ['לא הצלחנו לפתוח את המיקרופון', 'נסה שוב. אם זה חוזר, רענן את הדף או נסה דפדפן אחר.'],
+    wait: ['ממתינים לאישור המיקרופון', 'הדפדפן עדיין לא קיבל אישור. אם מופיעה בקשה, לחץ "אפשר". אם לא, לחץ על סמל המנעול או המיקרופון ליד כתובת האתר (בשורת הכתובת למעלה), אפשר את המיקרופון, ואז לחץ "נסה שוב".']
+  };
+  function getMic(onStream) {
+    var ms = { done: false, tm: null };
+    function attempt() {
+      app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מבקש גישה למיקרופון...</p>' +
+        '<p class="mt-hint">אם מופיעה בקשה בדפדפן, לחץ "אפשר".</p></section>';
+      clearTimeout(ms.tm);
+      ms.tm = setTimeout(function () { if (!ms.done) help('wait'); }, MIC_WAIT_MS);
+      MTA.openMic().then(function (stream) {
+        clearTimeout(ms.tm);
+        if (ms.done) { try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {} return; }
+        ms.done = true;
+        onStream(stream);
+      }, function (e) {
+        if (ms.done) return;
+        clearTimeout(ms.tm);
+        help((e && MIC_TEXT[e.kind]) ? e.kind : 'mic_failed');
+      });
+    }
+    function help(kind) {
+      var t = MIC_TEXT[kind];
+      app.innerHTML = '<section class="mt-panel mt-err"><h2>' + esc(t[0]) + '</h2><p>' + esc(t[1]) + '</p>' +
+        '<p class="mt-muted">עדיין לא נפתח ניסיון, ולא נספר ניסיון.</p>' +
+        '<div class="mt-btn-row"><button id="micRetry" class="mt-btn mt-btn-primary mt-btn-big" type="button">נסה שוב</button>' +
+        '<button id="micBack" class="mt-btn" type="button">חזרה</button></div></section>';
+      $('#micRetry').addEventListener('click', attempt);
+      $('#micBack').addEventListener('click', function () {
+        ms.done = true; clearTimeout(ms.tm);
+        if (st.task) renderTask(); else renderEnter('');
+      });
+    }
+    attempt();
+  }
+
+  // הקלטה חוזרת על אותו כרטיס (שקט, תמליל ריק, כשל בעצירה): בלי ניסיון חדש
+  function retake() { getMic(function (stream) { st.stream = stream; countdown(3); }); }
 
   // הדגמה: מציגים תוצאה לדוגמה, בלי מיקרופון ובלי רשת
   function demoAttempt() {
@@ -264,18 +358,6 @@
     $('#home').addEventListener('click', function () { renderEnter(''); });
   }
 
-  function openAndCount(onFail) {
-    app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מבקש גישה למיקרופון...</p></section>';
-    return MTA.openMic().then(function (stream) {
-      st.stream = stream;
-      countdown(3);
-    }).catch(function (e) {
-      var m = e && e.kind;
-      if (m === 'mic_denied') return onFail('צריך לאשר גישה למיקרופון בדפדפן, ואז לנסות שוב.');
-      onFail('לא נמצא מיקרופון שאפשר להשתמש בו במכשיר הזה.');
-    });
-  }
-
   function countdown(n) {
     var shown = n;
     app.innerHTML = '<section class="mt-panel"><p class="mt-hint">ההקלטה מתחילה...</p><div class="mt-count" id="cnt">' + shown + '</div></section>';
@@ -288,7 +370,7 @@
 
   // ---------- הקלטה ----------
   function beginRecording() {
-    st.recording = true; st.focus = 0; st.levels = [];
+    st.recording = true; st.focus = 0; st.levels = []; st.lastVoiceT = 0; st.engineRes = null; st.wav = null; st.frames = null;
     var practice = st.practiceText != null;
     app.innerHTML =
       '<section class="mt-panel mt-rec-head">' +
@@ -296,6 +378,7 @@
       '<div class="mt-timer" id="timer"><span class="mt-dot"></span>0:00</div>' +
       '<canvas id="meter" class="mt-meter" aria-label="מד עוצמת קול"></canvas>' +
       '<p class="mt-hint">אמור את המשנה בקול, בלי לעצור. כשתסיים, לחץ "סיימתי".</p>' +
+      '<p class="mt-hint" id="noVoice" style="display:none;color:#b45309">לא נשמע קול. בדוק שהמיקרופון לא מכוסה, וקרא קרוב אליו בקול.</p>' +
       '<p class="mt-hint" style="font-size:14px">(הקלטה מוגבלת ל-' + Math.round(MTA.MAX_SEC / 60) + ' דקות)</p>' +
       '<div class="mt-btn-row" style="justify-content:center"><button id="stop" class="mt-btn mt-btn-danger mt-btn-big" type="button">סיימתי</button></div>' +
       '</section>';
@@ -312,7 +395,7 @@
       };
     }
     try { st.rec.start(); }
-    catch (e) { st.recording = false; return showError('לא ניתן להקליט בדפדפן הזה. נסה דפדפן אחר.', false); }
+    catch (e) { st.recording = false; releaseStream(); return showError('לא ניתן להקליט בדפדפן הזה. נסה דפדפן אחר.', false); }
 
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('blur', onBlur);
@@ -323,7 +406,10 @@
     }, 200);
   }
 
-  function onLevel(db) {
+  function onLevel(db, t) {
+    if (db > HINT_DB) st.lastVoiceT = t;
+    var nv = $('#noVoice');
+    if (nv) nv.style.display = (t - st.lastVoiceT >= NOVOICE_HINT_SEC) ? '' : 'none';
     st.levels.push(db);
     if (st.levels.length > 160) st.levels.shift();
     var cv = $('#meter');
@@ -366,16 +452,66 @@
     st.fsOn = false;
   }
 
-  // מחזיר הבטחה שנדחית אחרי ms (עם kind = engine_lag)
-  function withTimeout(p, ms) {
+  // מחזיר הבטחה שנדחית אחרי ms (עם kind; ברירת מחדל engine_lag)
+  function withTimeout(p, ms, kind) {
     return new Promise(function (resolve, reject) {
       var done = false;
       var tm = setTimeout(function () {
-        if (!done) { done = true; reject(mkErr('engine_lag')); }
+        if (!done) { done = true; reject(mkErr(kind || 'engine_lag')); }
       }, ms);
       p.then(function (v) { if (!done) { done = true; clearTimeout(tm); resolve(v); } },
         function (e) { if (!done) { done = true; clearTimeout(tm); reject(e); } });
     });
+  }
+
+  // מסך עיבוד חי: הודעה + שעון שניות (השעון ממשיך בין ניסיונות; keepClock=true)
+  var busyIv = null;
+  function busy(text, keepClock) {
+    if (!keepClock || !st.busyT0) st.busyT0 = Date.now();
+    app.innerHTML = '<section class="mt-panel"><p class="mt-muted" id="busyMsg">' + esc(text) + '</p>' +
+      '<p class="mt-hint" id="busyClock"></p></section>';
+    clearInterval(busyIv);
+    tickBusy();
+    busyIv = setInterval(tickBusy, 500);
+  }
+  function tickBusy() {
+    var c = $('#busyClock');
+    if (!c) { clearInterval(busyIv); return; }
+    c.textContent = 'עברו ' + Math.floor((Date.now() - st.busyT0) / 1000) + ' שניות';
+  }
+
+  // ניסיונות חוזרים אוטומטיים (2, 5, 10 שניות) רק על כשל זמני: network, server, mt_ai_failed, timeout.
+  // fn() מחזיר הבטחה. label = מה עושים ("מתמלל..."). בין הניסיונות מראים מסך חי עם מספר הניסיון.
+  var RETRYABLE = { network: 1, server: 1, mt_ai_failed: 1, timeout: 1 };
+  function retrying(fn, label) {
+    var total = RETRY_DELAYS.length + 1;
+    function go(n) {
+      busy(n === 1 ? label : 'ההקלטה שמורה. מנסים שוב, ניסיון ' + n + ' מתוך ' + total, n > 1);
+      return fn().catch(function (e) {
+        if (!(e && RETRYABLE[e.kind]) || n >= total) throw e;
+        busy('ההקלטה שמורה. מנסים שוב, ניסיון ' + (n + 1) + ' מתוך ' + total, true);
+        return new Promise(function (r) { setTimeout(r, RETRY_DELAYS[n - 1]); }).then(function () { return go(n + 1); });
+      });
+    }
+    return go(1);
+  }
+
+  // אין קול בהקלטה: פחות מ-SILENT_MIN_FRAMES מסגרות מעל הסף
+  function isSilent(frames) {
+    var n = 0;
+    (frames || []).forEach(function (f) { if (f.db > SILENT_DB) n++; });
+    return n < SILENT_MIN_FRAMES;
+  }
+  function showRetake(title, text) {
+    app.innerHTML = '<section class="mt-panel mt-err"><h2>' + esc(title) + '</h2><p class="mt-msg mt-msg-err">' + esc(text) + '</p>' +
+      '<p class="mt-muted">לא נשלח כלום, ולא נספר ניסיון נוסף. אפשר להקליט שוב.</p>' +
+      '<div class="mt-btn-row"><button id="retake" class="mt-btn mt-btn-primary mt-btn-big" type="button">הקלט שוב</button>' +
+      '<button id="home" class="mt-btn" type="button">חזרה לכניסה</button></div></section>';
+    $('#retake').addEventListener('click', retake);
+    $('#home').addEventListener('click', function () { releaseStream(); renderEnter(''); });
+  }
+  function showSilent() {
+    showRetake('המיקרופון לא קלט קול', 'לא נשמע קול בהקלטה. בדוק שהמיקרופון לא מכוסה ולא מושתק, וקרא את המשנה בקול קרוב אליו.');
   }
 
   function stopAndProcess() {
@@ -392,22 +528,27 @@
     rec.onSamples = null;
     var asr = st.asr; st.asr = null;
     var fin = asr ? withTimeout(asr.finish(), LAG_MS).then(function (res) {
+      if (res && res.words && res.words.length && String(res.text || '').trim()) {
+        st.engineRes = res; savePending();      // התוצאה של המנוע נשמרת גם היא, כדי שרענון לא יאבד אותה
+      }
       return { ok: true, res: res };
     }, function (err) {
       return { ok: false, err: err };
     }) : null;
-    app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מעבד את ההקלטה. זה יכול לקחת כמה שניות...</p></section>';
-    rec.stop().then(function (out) {
+    busy('מעבד את ההקלטה. זה יכול לקחת כמה שניות...');
+    withTimeout(rec.stop(), STOP_TIMEOUT_MS, 'stop_timeout').then(function (out) {
       st.frames = out.frames;
       st.wav = out.wav;
       st.durationSec = out.durationSec;
       rec.dispose(); st.rec = null; st.stream = null;
+      if (isSilent(out.frames)) return showSilent();
+      savePending();
       if (st.practiceText != null) return processPractice(fin, stopAt);
       return processAudio(fin, stopAt);
     }).catch(function () {
       try { rec.dispose(); } catch (_) {}
       st.rec = null; st.stream = null;
-      showError('לא הצלחנו לעבד את ההקלטה. נסה שוב.', false);
+      showRetake('לא הצלחנו לעבד את ההקלטה', 'ההקלטה לא נסגרה כמו שצריך (ייתכן שהמכשיר איטי או שהדפדפן לא הצליח לפענח אותה).');
     });
   }
 
@@ -429,7 +570,8 @@
       var good = eg && eg.ok && eg.res && eg.res.words && eg.res.words.length && String(eg.res.text || '').trim();
       if (good) {
         var words = eg.res.words, text = String(eg.res.text);
-        return MTS.evaluate(st.ticket, MTA.toBase64(st.wav), { storeOnly: true }).then(function (ev) {
+        busy('שומר את ההקלטה לרב...');
+        return MTS.evaluate(st.ticket, MTA.toBase64(st.wav), { storeOnly: true, timeoutMs: 20000 }).then(function (ev) {
           return { text: text, words: words, engine: 'browser', computeMs: eg.res.computeMs, waitMs: Math.round(performance.now() - stopAt),
             audioStored: !!ev.audioStored, warn: '', fallback: null };
         }, function (e) {
@@ -445,8 +587,14 @@
       else if (eg && eg.err && eg.err.kind === 'engine_lag') reason = 'lag';
       else if (eg && eg.ok) reason = 'empty';
       else if (eg && eg.err) reason = 'engine_error';
-      return MTS.evaluate(st.ticket, MTA.toBase64(st.wav)).then(function (ev) {
-        return { text: String(ev.transcript || ''), words: null, engine: 'server', computeMs: null, waitMs: Math.round(performance.now() - stopAt),
+      var b64w = MTA.toBase64(st.wav);
+      return retrying(function () { return MTS.evaluate(st.ticket, b64w, { timeoutMs: 45000 + Math.round((st.durationSec || 0) * 600) }); }, 'מתמלל ומשווה לנוסח...').then(function (ev) {
+        // words מהשרת (אותו מבנה כמו מהמנוע במכשיר). אם חסר: משווים לפי הטקסט בלבד.
+        var sw = Array.isArray(ev.words) && ev.words.length ? ev.words : null;
+        var text = String(ev.transcript || '').trim();
+        if (!sw && !text) throw mkErr('empty_transcript');
+        return { text: text, words: sw, engine: 'server', computeMs: ev.computeMs != null ? ev.computeMs : null,
+          waitMs: Math.round(performance.now() - stopAt),
           audioStored: !!ev.audioStored, warn: ev.foreign_script ? 'ייתכן שהתמלול לא מדויק, כדאי לנסות שוב.' : '', fallback: reason };
       });
     });
@@ -454,7 +602,7 @@
 
   // ---------- תמלול, השוואה וציון ----------
   function processAudio(fin, stopAt) {
-    app.innerHTML = '<section class="mt-panel"><p class="mt-muted">מתמלל ומשווה לנוסח...</p></section>';
+    busy('מתמלל ומשווה לנוסח...');
     return transcribe(fin, null, stopAt).then(function (tr) {
       var res = MT.diffTexts(st.body, tr.text, { words: tr.words || undefined });
       var an = MT.analyzeRecording(st.frames, { wordCount: res.stats.spokenWords, targetWpm: st.targetWpm });
@@ -480,27 +628,39 @@
       if (JSON.stringify(result).length > 75000) { delete result.analysis.series; }
       st.result = result;
       st.pendingResult = result;
-      return MTS.finish(st.ticket, result, st.focus);
-    }).then(function () {
+      return saveResult();
+    }).catch(processFailed);
+  }
+
+  // שמירת התוצאה אצל הרב (עם ניסיונות חוזרים). אחרי הצלחה: מוחקים את ההקלטה המקומית ומציגים תוצאה.
+  function saveResult() {
+    return retrying(function () {
+      return withTimeout(MTS.finish(st.ticket, st.pendingResult, st.focus), MTS.EVAL_TIMEOUT_MS, 'timeout');
+    }, 'שומר את התוצאה...').then(function () {
       st.pendingResult = null;
+      if (MTS.pending) MTS.pending.clear();
       showResult(st.result);
-    }).catch(function (e) {
-      if (e && (e.kind === 'mt_ticket_invalid')) {
-        return showError(MTS.errText(e), true);
-      }
-      // כשל זמני (תמלול/רשת): ההקלטה נשמרת בזיכרון ואפשר לנסות שוב
-      app.innerHTML = '<section class="mt-panel mt-err"><p class="mt-msg mt-msg-err">' + esc(MTS.errText(e)) +
-        '</p><p class="mt-muted">ההקלטה עדיין שמורה במכשיר. לא צריך להקליט שוב.</p>' +
-        '<div class="mt-btn-row"><button id="again" class="mt-btn mt-btn-primary mt-btn-big" type="button">נסה לעבד שוב</button></div></section>';
-      $('#again').addEventListener('click', function () {
-        if (st.pendingResult) {
-          // התוצאה כבר מוכנה, רק השמירה נכשלה: שומרים שוב בלי לתמלל
-          return MTS.finish(st.ticket, st.pendingResult, st.focus).then(function () {
-            st.pendingResult = null; showResult(st.result);
-          }).catch(function (e2) { showError(MTS.errText(e2), e2 && e2.kind === 'mt_ticket_invalid'); });
-        }
-        processAudio(null, performance.now());
-      });
+    }).catch(processFailed);
+  }
+
+  // כשל אחרי כל הניסיונות האוטומטיים: הודעה + כפתור. ההקלטה נשארת שמורה.
+  function processFailed(e) {
+    var k = e && e.kind;
+    if (k === 'mt_ticket_invalid') {
+      if (MTS.pending) MTS.pending.clear();
+      return showError(MTS.errText(e), true);
+    }
+    if (k === 'empty_transcript') {
+      return showRetake('המיקרופון לא קלט קול', 'לא זוהה דיבור בהקלטה. בדוק שהמיקרופון לא מכוסה ולא מושתק, וקרא את המשנה בקול קרוב אליו.');
+    }
+    if (k === 'mt_too_short') return showRetake('ההקלטה קצרה מדי', MTS.errText(e));
+    app.innerHTML = '<section class="mt-panel mt-err"><p class="mt-msg mt-msg-err">' + esc(MTS.errText(e)) +
+      '</p><p class="mt-muted">ההקלטה עדיין שמורה במכשיר. לא צריך להקליט שוב.</p>' +
+      '<div class="mt-btn-row"><button id="again" class="mt-btn mt-btn-primary mt-btn-big" type="button">נסה לעבד שוב</button></div></section>';
+    $('#again').addEventListener('click', function () {
+      // התוצאה כבר מוכנה, רק השמירה נכשלה: שומרים שוב בלי לתמלל
+      if (st.pendingResult) return saveResult();
+      processAudio(st.engineRes ? Promise.resolve({ ok: true, res: st.engineRes }) : null, performance.now());
     });
   }
 
@@ -516,7 +676,7 @@
       if (eng.state !== 'ready') return showError('מנוע התמלול במכשיר לא נטען, ולכן אי אפשר לתרגל עכשיו. נסה שוב בעוד רגע.', false);
       st.forceServer = false;
       requestFullscreen();
-      openAndCount(function (msg) { showError(msg, false); });
+      getMic(function (stream) { st.stream = stream; countdown(3); });
     }, false);
   }
 
@@ -580,7 +740,7 @@
     var flagged = r.display.filter(function (d) { return d.k === 'wrong' || d.k === 'miss' || d.k === 'unsure'; });
     var engineLine = r.engine === 'browser'
       ? 'תומלל במכשיר שלך (ההקלטה לא נשלחה לתמלול בשרת).'
-      : 'תומלל בשרת (AI).' + (r.fallback && FALLBACK_TEXT[r.fallback] ? ' למה בשרת: ' + FALLBACK_TEXT[r.fallback] + '.' : '');
+      : 'תומלל בשרת התמלול של המערכת.' + (r.fallback && FALLBACK_TEXT[r.fallback] ? ' למה בשרת: ' + FALLBACK_TEXT[r.fallback] + '.' : '');
     var flagHtml = flagged.length
       ? '<h3>מילים לבדיקה</h3><p class="mt-muted">אם אמרת נכון והמערכת טעתה, לחץ "אמרתי נכון". הציון לא משתנה, והרב יראה את הערעור.</p>' +
         '<ul class="mt-list mt-flags">' + flagged.map(function (d) {
