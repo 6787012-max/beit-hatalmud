@@ -151,7 +151,8 @@
   // ---------- מסכים ----------
   var PRIVACY = '<p class="mt-foot"><b>פרטיות:</b> אם מנוע התמלול במכשיר פעיל, ההקלטה מתומללת במכשיר שלך ולא נשלחת לתמלול בשרת. ' +
     'בתמלול בשרת ההקלטה נשלחת לשרת התמלול של המערכת, לא נשמרת שם ולא עוברת לשירות בינה מלאכותית חיצוני. ' +
-    'בשני המקרים נשמר עותק של ההקלטה לרב, כדי שיוכל להקשיב. שם התלמיד נשלח רק לשרת המבחנים.</p>';
+    'בשני המקרים נשמר עותק של ההקלטה לרב, כדי שיוכל להקשיב. שם התלמיד נשלח רק לשרת המבחנים. ' +
+    'תרגול חופשי הוא יוצא דופן: אם מנוע המכשיר לא מוכן, ההקלטה נשלחת לשרת התמלול רק כדי לקבל תמלול, ובשום מקום לא נשמרים הקלטה, תמליל או ניסיון.</p>';
 
   function renderEnter(msg) {
     st.code = st.code || qs('code');
@@ -467,10 +468,13 @@
 
   // מסך עיבוד חי: הודעה + שעון שניות (השעון ממשיך בין ניסיונות; keepClock=true)
   var busyIv = null;
-  function busy(text, keepClock) {
+  // queueHint: אחרי QUEUE_HINT_SEC שניות של המתנה לשרת, מוסיפים הסבר ברור (כנראה תור כי הרבה תלמידים מסיימים יחד)
+  var QUEUE_HINT_SEC = 6;
+  function busy(text, keepClock, queueHint) {
     if (!keepClock || !st.busyT0) st.busyT0 = Date.now();
+    st.busyQueueHint = !!queueHint;
     app.innerHTML = '<section class="mt-panel"><p class="mt-muted" id="busyMsg">' + esc(text) + '</p>' +
-      '<p class="mt-hint" id="busyClock"></p></section>';
+      '<p class="mt-hint" id="busyClock"></p><p class="mt-hint" id="busyQueue" role="status"></p></section>';
     clearInterval(busyIv);
     tickBusy();
     busyIv = setInterval(tickBusy, 500);
@@ -478,19 +482,30 @@
   function tickBusy() {
     var c = $('#busyClock');
     if (!c) { clearInterval(busyIv); return; }
-    c.textContent = 'עברו ' + Math.floor((Date.now() - st.busyT0) / 1000) + ' שניות';
+    var secs = Math.floor((Date.now() - st.busyT0) / 1000);
+    c.textContent = 'עברו ' + secs + ' שניות';
+    var q = $('#busyQueue');
+    if (q) q.textContent = st.busyQueueHint && secs >= QUEUE_HINT_SEC
+      ? 'הרבה תלמידים מסיימים באותו זמן, והבקשה שלך ממתינה בתור. אין צורך לעשות כלום, זה ממשיך לבד.' : '';
   }
 
   // ניסיונות חוזרים אוטומטיים (2, 5, 10 שניות) רק על כשל זמני: network, server, mt_ai_failed, timeout.
   // fn() מחזיר הבטחה. label = מה עושים ("מתמלל..."). בין הניסיונות מראים מסך חי עם מספר הניסיון.
-  var RETRYABLE = { network: 1, server: 1, mt_ai_failed: 1, timeout: 1 };
-  function retrying(fn, label) {
+  var RETRYABLE = { network: 1, server: 1, mt_ai_failed: 1, timeout: 1, mt_asr_busy: 1 };
+  // opts.practice: בתרגול לא נשמרה שום הקלטה, ולכן לא כותבים "ההקלטה שמורה".
+  function retrying(fn, label, opts) {
     var total = RETRY_DELAYS.length + 1;
+    var practice = !!(opts && opts.practice), qh = !!(opts && opts.queue);
+    function msg(n, e) {
+      var lead = practice ? '' : 'ההקלטה שמורה. ';
+      if (e && e.kind === 'mt_asr_busy') lead = 'הרבה תלמידים מסיימים עכשיו, ושירות התמלול עמוס. ' + (practice ? '' : 'ההקלטה שמורה. ');
+      return lead + 'מנסים שוב, ניסיון ' + n + ' מתוך ' + total;
+    }
     function go(n) {
-      busy(n === 1 ? label : 'ההקלטה שמורה. מנסים שוב, ניסיון ' + n + ' מתוך ' + total, n > 1);
+      busy(n === 1 ? label : msg(n, null), n > 1, qh);
       return fn().catch(function (e) {
         if (!(e && RETRYABLE[e.kind]) || n >= total) throw e;
-        busy('ההקלטה שמורה. מנסים שוב, ניסיון ' + (n + 1) + ' מתוך ' + total, true);
+        busy(msg(n + 1, e), true, qh);
         return new Promise(function (r) { setTimeout(r, RETRY_DELAYS[n - 1]); }).then(function () { return go(n + 1); });
       });
     }
@@ -613,7 +628,7 @@
       else if (eg && eg.ok) reason = 'empty';
       else if (eg && eg.err) reason = 'engine_error';
       var b64w = MTA.toBase64(st.wav);
-      return retrying(function () { return MTS.evaluate(st.ticket, b64w, { timeoutMs: 45000 + Math.round((st.durationSec || 0) * 600) }); }, 'מתמלל ומשווה לנוסח...').then(function (ev) {
+      return retrying(function () { return MTS.evaluate(st.ticket, b64w, { timeoutMs: 45000 + Math.round((st.durationSec || 0) * 600) }); }, 'מתמלל ומשווה לנוסח...', { queue: true }).then(function (ev) {
         // words מהשרת (אותו מבנה כמו מהמנוע במכשיר). אם חסר: משווים לפי הטקסט בלבד.
         var sw = Array.isArray(ev.words) && ev.words.length ? ev.words : null;
         var text = String(ev.transcript || '').trim();
@@ -633,6 +648,7 @@
       var an = MT.analyzeRecording(st.frames, { wordCount: res.stats.spokenWords, targetWpm: st.targetWpm });
       var sc = MT.scoreAttempt(res.stats.textScore, an);
       var timing = tr.words ? MT.wordTiming(tr.words) : null;
+      var pace = tr.words && window.MTP ? window.MTP.analyzePace(tr.words, st.body, { targetWpm: st.targetWpm, recordSec: st.durationSec }) : null;
       var result = {
         overall: sc.overall, paceScore: sc.paceScore, volumeScore: sc.volumeScore,
         textScore: res.stats.textScore, stats: res.stats, display: res.display,
@@ -648,6 +664,7 @@
           wpmNet: timing.wpmNet, hesitations: timing.hesitations.slice(0, 60)
         } : null,
         hesitationCount: timing ? timing.hesitations.length : null,
+        pace: pace && !pace.empty ? pace : null,
         appeals: [], approvals: []
       };
       if (JSON.stringify(result).length > 75000) { delete result.analysis.series; }
@@ -701,35 +718,55 @@
     if (DEMO) return showPractice(window.MT_DEMO_DATA.makePractice(text), label);
     if (!text) return showError('אין טקסט לתרגול.', true);
     st.practiceText = text; st.practiceLabel = label;
-    if (eng.state !== 'ready' && eng.state !== 'loading') {
-      return showError('תרגול דורש את מנוע התמלול במכשיר, והוא לא זמין בדפדפן הזה. התרגול לא זמין כרגע.', true);
-    }
-    ensureEngine(function () {
-      if (eng.state !== 'ready') return showError('מנוע התמלול במכשיר לא נטען, ולכן אי אפשר לתרגל עכשיו. נסה שוב בעוד רגע.', false);
-      st.forceServer = false;
-      requestFullscreen();
-      getMic(function (stream) { st.stream = stream; countdown(3); });
-    }, false);
+    // מנוע המכשיר מוכן: מתרגלים במכשיר (כמו קודם). לא מוכן (נטען, נכשל או לא נתמך): לא מחכים, מתרגלים דרך השרת.
+    // תרגול דרך השרת לא שומר הקלטה, תמליל או ניסיון (mishna-eval, action=practice).
+    st.forceServer = eng.state !== 'ready';
+    requestFullscreen();
+    getMic(function (stream) { st.stream = stream; countdown(3); });
   }
 
-  function processPractice(fin, stopAt) {
-    app.innerHTML = '<section class="mt-panel"><p class="mt-muted">בודק את התרגול...</p></section>';
-    return (fin || Promise.resolve(null)).then(function (eg) {
-      if (!(eg && eg.ok && eg.res && eg.res.words && eg.res.words.length)) {
-        return showError('לא זיהינו מילים בהקלטה. נסה שוב, וקרא בקול ברור.', false);
-      }
-      var res = MT.diffTexts(st.practiceText, '', { words: eg.res.words });
-      showPractice(res, st.practiceLabel);
+  // תרגול דרך השרת: אין תוצאה מהמנוע במכשיר, שולחים את ההקלטה לתמלול בלבד
+  function practiceViaServer() {
+    if (!st.wav) return showError('ההקלטה לא נשמרה בזיכרון. נסה שוב.', false);
+    var b64 = MTA.toBase64(st.wav);
+    return retrying(function () {
+      return MTS.practice(st.code, b64, { timeoutMs: 45000 + Math.round((st.durationSec || 0) * 600) });
+    }, 'בודק את התרגול...', { practice: true, queue: true }).then(function (ev) {
+      var sw = Array.isArray(ev.words) && ev.words.length ? ev.words : null;
+      if (!sw) return showError('לא זיהינו מילים בהקלטה. נסה שוב, וקרא בקול ברור.', false);
+      var res = MT.diffTexts(st.practiceText, '', { words: sw });
+      var prPace = window.MTP ? window.MTP.analyzePace(sw, st.practiceText, { targetWpm: st.targetWpm }) : null;
+      st.wav = null; st.frames = null;   // תרגול: לא שומרים אצלנו דבר מעבר לתצוגה
+      showPractice(res, st.practiceLabel, prPace && !prPace.empty ? prPace : null);
+    }).catch(function (e) {
+      if (e && e.kind === 'mt_practice_denied') return showError(MTS.errText(e), true);
+      if (e && e.kind === 'mt_not_found') return showError('התרגול לא זמין: המבחן כבר לא פעיל.', true);
+      showError(MTS.errText(e), false);
     });
   }
 
-  function showPractice(res, label) {
+  function processPractice(fin, stopAt) {
+    return (fin || Promise.resolve(null)).then(function (eg) {
+      var good = eg && eg.ok && eg.res && eg.res.words && eg.res.words.length;
+      if (!good) {
+        // אין תוצאה ממנוע המכשיר (לא היה מוכן, או נכשל): תרגול דרך השרת
+        if (!eg || !eg.ok) return practiceViaServer();
+        return showError('לא זיהינו מילים בהקלטה. נסה שוב, וקרא בקול ברור.', false);
+      }
+      app.innerHTML = '<section class="mt-panel"><p class="mt-muted">בודק את התרגול...</p></section>';
+      var res = MT.diffTexts(st.practiceText, '', { words: eg.res.words });
+      var prPace = window.MTP ? window.MTP.analyzePace(eg.res.words, st.practiceText, { targetWpm: st.targetWpm }) : null;
+      showPractice(res, st.practiceLabel, prPace && !prPace.empty ? prPace : null);
+    });
+  }
+
+  function showPractice(res, label, pace) {
     var s = res.stats;
     app.innerHTML =
       '<section class="mt-panel"><h2>' + esc(label || 'תרגול') + '</h2>' +
       '<p class="mt-muted">התרגול לא נשמר במערכת ולא נספר בניסיונות.</p>' +
-      '<div class="mt-kpis"><div class="mt-kpi"><span>דיוק מילים</span><b>' + s.wordAccuracy + '%</b></div>' +
-      '<div class="mt-kpi"><span>לא ברור</span><b>' + (s.unsureWords || 0) + '</b></div></div>' +
+      MTV.wordsHeadlineHtml(s) +
+      (pace ? MTV.paceStudentHtml(pace) : '') +
       '<h3>הנוסח, בצבעים</h3>' + MTV.legendHtml() +
       '<div class="mt-res-text">' + MTV.renderText(res.display) + '</div>' +
       '<div class="mt-btn-row"><button id="again" class="mt-btn mt-btn-primary mt-btn-big" type="button">תרגול נוסף</button>' +
@@ -761,12 +798,10 @@
   function showResult(r) {
     var s = r.stats, an = r.analysis || {};
     var left = st.attemptsLeft - 1;
+    var pace = r.pace || (r.words && window.MTP ? window.MTP.analyzePace(r.words, st.body, { targetWpm: r.targetWpm, recordSec: r.durationSec }) : null);
     var kpis = [
-      ['דיוק מילים', s.wordAccuracy + '%'],
       ['דיוק אותיות', s.letterAccuracy + '%'],
-      ['קצב (מילים בדקה)', an.wpmNet != null ? an.wpmNet + ' (יעד ' + r.targetWpm + ')' : '—'],
-      ['עוצמה ממוצעת', an.volume && an.volume.medianDb != null ? an.volume.medianDb + ' dB' : '—'],
-      ['הפסקות ארוכות', an.longPauseCount != null ? String(an.longPauseCount) : '—'],
+      ['עוצמה ממוצעת', an.volume && an.volume.medianDb != null ? '\u200E' + an.volume.medianDb + ' dB' : '—'],
       ['לא ברור', String(s.unsureWords || 0)]
     ];
     var flagged = r.display.filter(function (d) { return d.k === 'wrong' || d.k === 'miss' || d.k === 'unsure'; });
@@ -785,10 +820,9 @@
     if (r.words && r.words.length) {
       timeline = '<section class="mt-panel"><h2>ציר זמן</h2>' +
         '<p class="mt-muted">לחיצה על מילה משמיעה את ההקלטה מאותו רגע.</p>' +
-        (r.timing ? '<p class="mt-muted">זמן כולל: ' + r.timing.totalSec + ' שנ׳, זמן דיבור: ' + r.timing.speakingSec +
-          ' שנ׳, הפסקות/היסוסים: ' + (r.hesitationCount || 0) + '.</p>' : '') +
+        (pace ? '<p class="mt-muted">עצירות ארוכות מסומנות בציר (' + pace.longCount + ').</p>' : '') +
         '<audio id="stuAudio" controls preload="metadata"></audio>' +
-        MTV.timelineHtml(r.words, r.timing) + '</section>';
+        MTV.timelineHtml(r.words, pace ? window.MTP.timelinePauses(pace, true) : r.timing) + '</section>';
     }
     var hasFlags = flagged.length > 0;
     var fragBtn = hasFlags
@@ -798,16 +832,18 @@
     app.innerHTML =
       '<section class="mt-panel">' +
       '<h2>תוצאה: ' + esc(r.title) + '</h2>' +
+      MTV.wordsHeadlineHtml(s) +
       '<div class="mt-score">' +
         '<div class="mt-circle">' + r.overall + '<small>ציון כללי</small></div>' +
         '<div class="mt-kpis">' + kpis.map(function (k) {
           return '<div class="mt-kpi"><span>' + esc(k[0]) + '</span><b>' + esc(k[1]) + '</b></div>';
         }).join('') + '</div>' +
       '</div>' +
+      MTV.paceStudentHtml(pace) +
       '<p class="mt-muted">' + esc(engineLine) + '</p>' +
       '</section>' +
       '<section class="mt-panel"><h2>מה שמעתי</h2><ul class="mt-list">' +
-        MTV.feedbackLines(r, an).map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') +
+        MTV.feedbackLines(r, an, pace).map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') +
       '</ul></section>' +
       '<section class="mt-panel"><h2>הנוסח, בצבעים</h2>' +
         MTV.legendHtml() +

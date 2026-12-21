@@ -18,6 +18,8 @@
     mt_ticket_invalid: 'הניסיון פג או כבר נשמר. התחל מבחן חדש.',
     mt_ai_failed: 'שירות התמלול לא זמין כרגע. ההקלטה שמורה, ואפשר לנסות שוב בלי להקליט מחדש.',
     mt_too_short: 'ההקלטה קצרה מדי. נסה לקרוא את כל המשנה.',
+    mt_asr_busy: 'הרבה תלמידים מסיימים עכשיו, ושירות התמלול עמוס. נסה שוב בעוד רגע.',
+    mt_practice_denied: 'תרגול חופשי לא מותר במבחן הזה.',
     db_update_pending: 'האפשרות הזו עדיין לא פעילה בשרת. נסה שוב אחרי עדכון השרת.'
   };
 
@@ -71,6 +73,10 @@
   // opts.storeOnly: שמירת ההקלטה בלבד (התמלול נעשה במכשיר).
   // opts.timeoutMs: ברירת מחדל S.EVAL_TIMEOUT_MS. אחרי הזמן הזה הבקשה נקטעת (kind = timeout).
   S.EVAL_TIMEOUT_MS = 40000;
+  // שם הפונקציה בשרת. ברירת מחדל mishna-eval. לבדיקות בלבד: ‎?fn=staging‎ מפנה ל-mishna-eval-staging (רשימה לבנה, שום שם אחר לא מתקבל).
+  S.FN = (function () {
+    try { return /[?&]fn=staging(&|$)/.test(location.search) ? 'mishna-eval-staging' : 'mishna-eval'; } catch (e) { return 'mishna-eval'; }
+  })();
   S.evaluate = async function (ticket, wavB64, opts) {
     if (!C.SUPABASE_URL) throw mkErr('network', 'no url');
     var body = { ticket: ticket, audio: wavB64 };
@@ -79,7 +85,7 @@
     var tm = ac ? setTimeout(function () { ac.abort(); }, (opts && opts.timeoutMs) || S.EVAL_TIMEOUT_MS) : null;
     var r, data = null;
     try {
-      r = await fetch(C.SUPABASE_URL + '/functions/v1/mishna-eval', {
+      r = await fetch(C.SUPABASE_URL + '/functions/v1/' + S.FN, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY || '', Authorization: 'Bearer ' + (C.SUPABASE_ANON_KEY || '') },
         body: JSON.stringify(body),
@@ -91,6 +97,29 @@
     if (!r.ok) {
       var code = data && data.error && data.error.code;
       throw classify({ message: code && TEXT[code] ? code : (data && data.error && data.error.message) || ('HTTP ' + r.status) });
+    }
+    return data;
+  };
+  // תרגול חופשי דרך השרת (כשמנוע המכשיר לא מוכן): תמלול בלבד. השרת לא שומר הקלטה, תמליל או ניסיון.
+  // מחזיר {transcript, words, ...}. אותו טיפול בשגיאות כמו evaluate.
+  S.practice = async function (code, wavB64, opts) {
+    if (!C.SUPABASE_URL) throw mkErr('network', 'no url');
+    var ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var tm = ac ? setTimeout(function () { ac.abort(); }, (opts && opts.timeoutMs) || S.EVAL_TIMEOUT_MS) : null;
+    var r, data = null;
+    try {
+      r = await fetch(C.SUPABASE_URL + '/functions/v1/' + S.FN, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY || '', Authorization: 'Bearer ' + (C.SUPABASE_ANON_KEY || '') },
+        body: JSON.stringify({ action: 'practice', code: String(code || ''), audio: wavB64 }),
+        signal: ac ? ac.signal : undefined
+      });
+      try { data = await r.json(); } catch (e2) { if (e2 && e2.name === 'AbortError') throw e2; }
+    } catch (e) { throw classify(e); }
+    finally { if (tm) clearTimeout(tm); }
+    if (!r.ok) {
+      var code2 = data && data.error && data.error.code;
+      throw classify({ message: code2 && TEXT[code2] ? code2 : (data && data.error && data.error.message) || ('HTTP ' + r.status) });
     }
     return data;
   };
@@ -162,11 +191,19 @@
   // רשימת הגשות קלה: רק השדות והמדדים (בלי result המלא). עמודים של PAGE שורות.
   var LIGHT = 'id,test_id,student_name,class_name,status,started_at,focus_lost,' +
     'score:result->overall,wordAcc:result->stats->wordAccuracy,letterAcc:result->stats->letterAccuracy,' +
-    'pace:result->analysis->wpmNet,hes:result->hesitationCount,engine:result->engine,unsure:result->stats->unsureWords';
+    'pace:result->analysis->wpmNet,hes:result->hesitationCount,engine:result->engine,unsure:result->stats->unsureWords,' +
+    'pace2:result->pace->wpmNet,lp:result->pace->longCount';
   S.PAGE = 200;
   S.listAttemptsPage = function (testId, from) {
     return table(sb().from('mt_attempts').select(LIGHT).eq('test_id', testId)
-      .order('started_at', { ascending: true }).range(from, from + S.PAGE - 1));
+      .order('started_at', { ascending: true }).range(from, from + S.PAGE - 1)).then(function (rows) {
+      // הגשות חדשות: קצב ועצירות ארוכות לפי mishna-pace.js. ישנות: נשארות כפי שנשמרו
+      return (rows || []).map(function (r) {
+        if (r.pace2 != null) r.pace = r.pace2;
+        if (r.lp != null) r.hes = r.lp;
+        return r;
+      });
+    });
   };
   // הגשה מלאה (לפתיחה בודדת בלבד)
   S.getAttempt = async function (id) {

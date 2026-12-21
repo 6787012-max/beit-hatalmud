@@ -127,10 +127,13 @@
     return !!(P && P.pronEq && P.pronEq(a, b).eq);
   }
   // שוויון בין שני טוקנים: כמו wordEq, אבל כללי ההגייה מקבלים גם את הנוסח המנוקד של המילה הצפויה (raw)
-  function wordEqTok(e, g) {
-    if (spellingEq(e.n, g.n)) return true;
+  function wordEqTok(e, g, ctx) {
     var P = pron();
-    return !!(P && P.pronEq && P.pronEq(e.n, g.n, e.raw).eq);
+    if (spellingEq(e.n, g.n)) {
+      // כתיב מלא/חסר מתקבל רק אם זו אותה מילה: לא זוג אסור (הוא/היא), לא מילה אחרת בנוסח, ולא מילה אחרת לפי חתימת התנועות
+      return !(P && P.spellingBlocked && e.n !== g.n && P.spellingBlocked(e.n, g.n, e.raw, ctx));
+    }
+    return !!(P && P.pronEq && P.pronEq(e.n, g.n, e.raw, ctx).eq);
   }
 
   // מרחק אותיות בין שתי מילים (לצורך "דומה")
@@ -170,8 +173,10 @@
     var P = pron();
     var got = (P && P.mergeSplit) ? P.mergeSplit(exp, got0) : got0;
     // היישור עובד על אינדקסים, כדי שכללי ההגייה יקבלו גם את הנוסח המנוקד (raw) של המילה המקורית
+    var ctx = { expSet: {} };
+    exp.forEach(function (t) { ctx.expSet[t.n] = true; });
     var al = align(exp.map(function (t, k) { return k; }), got.map(function (t, k) { return k; }),
-      function (x, y) { return wordEqTok(exp[x], got[y]); },
+      function (x, y) { return wordEqTok(exp[x], got[y], ctx); },
       function (x, y) { return subCost(exp[x].n, got[y].n); });
     var ops = al.ops;
 
@@ -187,7 +192,9 @@
         eqN++; letterCorrect += e0.n.length;
         var viaPron = !!g0.merged || (e0.n !== g0.n && !spellingEq(e0.n, g0.n));
         if (viaPron) pronN++;
-        push({ k: 'ok', ei: o.ei, text: e0.raw, pron: viaPron || undefined, got: viaPron ? g0.raw : undefined,
+        var whyPron;
+        if (viaPron && !g0.merged && P && P.pronEq) whyPron = P.pronEq(e0.n, g0.n, e0.raw, ctx).why || undefined;
+        push({ k: 'ok', ei: o.ei, gi: o.gi, text: e0.raw, pron: viaPron || undefined, got: viaPron ? g0.raw : undefined, why: whyPron,
                lc: e0.n.length, el: e0.n.length, conf: g0.conf != null ? g0.conf : undefined });
       } else if (o.t === 'sub') {
         var e = exp[o.ei].n, g = got[o.gi];
@@ -198,11 +205,11 @@
         if (uncertain) {
           // לא ודאי: לא מורידה ציון מלא, ונספרת בנפרד
           unsureN++; letterCorrect += e.length;
-          push({ k: 'unsure', ei: o.ei, text: exp[o.ei].raw, got: g.raw, similar: similar,
+          push({ k: 'unsure', ei: o.ei, gi: o.gi, text: exp[o.ei].raw, got: g.raw, similar: similar,
                  letters: similar ? ld.ops : null, conf: Math.round(g.conf * 100) / 100, lc: e.length, el: e.length });
         } else {
           subN++; letterCorrect += lcSub;
-          push({ k: 'wrong', ei: o.ei, text: exp[o.ei].raw, got: g.raw, similar: similar,
+          push({ k: 'wrong', ei: o.ei, gi: o.gi, text: exp[o.ei].raw, got: g.raw, similar: similar,
                  letters: similar ? ld.ops : null, lc: lcSub, el: e.length });
         }
       } else if (o.t === 'del') {
@@ -210,7 +217,7 @@
         push({ k: 'miss', ei: o.ei, text: exp[o.ei].raw, lc: 0, el: exp[o.ei].n.length });
       } else if (o.t === 'ins') {
         insN++;
-        push({ k: 'extra', ei: null, text: got[o.gi].raw, lc: 0, el: 0 });
+        push({ k: 'extra', ei: null, gi: o.gi, text: got[o.gi].raw, lc: 0, el: 0 });
       }
     });
 
@@ -260,7 +267,7 @@
     var letterAcc = letterTotal ? Math.min(1, letterCorrect / letterTotal) : 0;
     var textScore = Math.round(100 * (0.7 * wordAcc + 0.3 * letterAcc));
 
-    return {
+    var out = {
       display: display,
       skips: skips,
       repeats: repeats,
@@ -274,6 +281,9 @@
         textScore: textScore
       }
     };
+    // לדיבוג ולאימות אקוסטי בלבד: המילים שנאמרו אחרי חיבור/פיצול, עם זמנים (gi בכל פריט מצביע לכאן)
+    if (opts.debugTokens) out.gotTokens = got.map(function (t) { return { raw: t.raw, n: t.n, start: t.start, end: t.end, conf: t.conf }; });
+    return out;
   }
 
   // ---------- אימות מול הנוסח הצפוי ----------

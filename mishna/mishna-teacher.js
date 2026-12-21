@@ -269,7 +269,7 @@
 
       '<section class="mt-panel"><h2>תלמידים ותוצאות</h2>' +
         (groups.length
-          ? '<div style="overflow-x:auto"><table class="mt-table" id="stuTable"><thead><tr><th>שם</th><th>כיתה</th><th>ניסיונות</th><th>הכי טוב</th><th>אחרון</th><th>ממוצע</th><th>היסוסים (ממוצע)</th><th>תאריך אחרון</th></tr></thead><tbody id="stuBody"></tbody></table></div>'
+          ? '<div style="overflow-x:auto"><table class="mt-table" id="stuTable"><thead><tr><th>שם</th><th>כיתה</th><th>ניסיונות</th><th>הכי טוב</th><th>אחרון</th><th>ממוצע</th><th>עצירות ארוכות (ממוצע)</th><th>תאריך אחרון</th></tr></thead><tbody id="stuBody"></tbody></table></div>'
           : '<p class="mt-muted">עדיין אין הגשות במבחן הזה.</p>') +
       '</section>' +
       '<section id="detail"></section>';
@@ -349,7 +349,7 @@
 
   // ייצוא CSV של טבלת התלמידים (עם BOM כדי שאקסל יקרא עברית)
   function exportCsv(t, groups) {
-    var head = ['שם', 'כיתה', 'הגשות שהושלמו', 'הכי טוב', 'אחרון', 'ממוצע', 'היסוסים בממוצע'];
+    var head = ['שם', 'כיתה', 'הגשות שהושלמו', 'הכי טוב', 'אחרון', 'ממוצע', 'עצירות ארוכות בממוצע'];
     var lines = [head.map(csvCell).join(',')];
     groups.forEach(function (g) {
       var s2 = summaryOf(g);
@@ -390,7 +390,7 @@
           '<p>' + (change == null ? 'יש ניסיון אחד בלבד, אין השוואה.' :
             (change > 0 ? 'שיפור של ' + change + ' נקודות מהניסיון הראשון.' : change < 0 ? 'ירידה של ' + (-change) + ' נקודות מהניסיון הראשון.' : 'הציון לא השתנה מהניסיון הראשון.')) + '</p>'
         : '<p class="mt-muted">אין עדיין ניסיון שהושלם.</p>') +
-      '<div style="overflow-x:auto;margin-top:12px"><table class="mt-table"><thead><tr><th>תאריך</th><th>ציון</th><th>דיוק מילים / אותיות</th><th>קצב</th><th>היסוסים</th><th>תמלול</th><th>יציאות מהלשונית</th><th></th></tr></thead><tbody>' + list + '</tbody></table></div>' +
+      '<div style="overflow-x:auto;margin-top:12px"><table class="mt-table"><thead><tr><th>תאריך</th><th>ציון</th><th>דיוק מילים / אותיות</th><th>קצב (מילים בדקה)</th><th>עצירות ארוכות</th><th>תמלול</th><th>יציאות מהלשונית</th><th></th></tr></thead><tbody>' + list + '</tbody></table></div>' +
       '<div id="errs"></div></section>';
     Array.prototype.forEach.call(document.querySelectorAll('[data-att]'), function (b) {
       b.addEventListener('click', function () {
@@ -447,13 +447,13 @@
     var st = r.stats || {};
     var appeals = Array.isArray(r.appeals) ? r.appeals : [];
     var test = window.__mtTest;
+    var pace = r.pace || (r.words && window.MTP ? window.MTP.analyzePace(r.words, (test && test.body) || '', { targetWpm: r.targetWpm, recordSec: r.durationSec }) : null);
 
     function render() {
       var kpis = [
         ['ציון כללי', r.overall], ['דיוק מילים', st.wordAccuracy + '%'], ['דיוק אותיות', st.letterAccuracy + '%'],
-        ['קצב (מילים בדקה)', an.wpmNet != null ? an.wpmNet + ' (יעד ' + r.targetWpm + ')' : '—'],
-        ['עוצמה ממוצעת', an.volume && an.volume.medianDb != null ? an.volume.medianDb + ' dB' : '—'],
-        ['הפסקות ארוכות', an.longPauseCount != null ? String(an.longPauseCount) : '—'],
+        ['מילים נכונות', (st.correctWords || 0) + ' מתוך ' + (st.expectedWords || 0)],
+        ['עוצמה ממוצעת', an.volume && an.volume.medianDb != null ? '\u200E' + an.volume.medianDb + ' dB' : '—'],
         ['לא ברור', String(st.unsureWords || 0)],
         ['יציאות מהלשונית', String(a.focus_lost || 0)]
       ];
@@ -485,13 +485,14 @@
         '<div class="mt-kpis">' + kpis.map(function (k) {
           return '<div class="mt-kpi"><span>' + esc(k[0]) + '</span><b>' + esc(String(k[1])) + '</b></div>';
         }).join('') + '</div>' +
-        '<h3>משוב</h3><ul class="mt-list">' + MTV.feedbackLines(r, an).map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>' +
+        MTV.paceTeacherHtml(pace) +
+        '<h3>משוב</h3><ul class="mt-list">' + MTV.feedbackLines(r, an, pace).map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>' +
         '<h3>הנוסח, בצבעים</h3>' + MTV.legendHtml() + '<div class="mt-res-text">' + MTV.renderText(r.display) + '</div>' +
         ap2 + appealHtml +
         '<h3>ציר זמן והאודיו</h3>' +
-        (r.timing ? '<p class="mt-muted">זמן כולל: ' + r.timing.totalSec + ' שנ׳ · זמן דיבור: ' + r.timing.speakingSec + ' שנ׳ · הפסקות/היסוסים: ' + (r.hesitationCount || 0) + '</p>' : '') +
+
         '<div id="aud"><p class="mt-muted">טוען הקלטה...</p></div>' +
-        MTV.timelineHtml(r.words, r.timing) +
+        MTV.timelineHtml(r.words, pace ? window.MTP.timelinePauses(pace, false) : r.timing) +
         '<h3>עוצמה וגובה צליל</h3>' + MTV.graphSvg(an.series) +
         '<details style="margin-top:12px"><summary>התמלול המלא</summary><p style="white-space:pre-wrap">' + esc(r.transcript || '') + '</p></details>' +
         '<p class="mt-foot">הציון מתייחס לדיוק המילים והאותיות (80%) ולקצב ועוצמה (20%). הגייה, ניקוד וגוון אינם נכנסים לציון. הגייה אשכנזית וספרדית מתקבלות. התמלול הוא של שרת התמלול של המערכת או של מנוע המכשיר, ועלול לטעות; לכן ההקלטה כאן.</p>' +

@@ -27,7 +27,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 .mt-bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--primary-dark);color:#fff}
 .mt-bar h1{font-size:19px;margin:0;flex:1}
-.mt-iconbtn{background:transparent;border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:10px;padding:6px 10px;cursor:pointer;min-height:40px;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+.mt-iconbtn{background:transparent;border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:10px;padding:6px 10px;cursor:pointer;min-height:44px;min-width:44px;justify-content:center;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 .mt-wrap{max-width:860px;margin:0 auto;padding:16px 14px 48px}
 .mt-panel{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px;margin:0 0 16px}
 .mt-panel h2{margin:0 0 8px;font-size:20px}
@@ -148,3 +148,9 @@ html,body{overflow-x:hidden}
   .mt-tl-w{font-size:16px}
 }
 body.dark .mt-heat-w{color:#fff}
+
+/* תוצאה: כותרת "X מתוך Y" ובלוק מהירות */
+.mt-headline{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:6px 0 12px;font-size:20px}
+.mt-headline b{font-size:34px;line-height:1.1;color:var(--primary)}
+.mt-headline small{flex-basis:100%;color:var(--muted,#667);font-size:14px}
+.mt-pace{margin:4px 0 8px}

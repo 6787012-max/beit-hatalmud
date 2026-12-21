@@ -33,7 +33,7 @@ globalThis.fetch = async (url, init) => {
   if (u.includes('/rest/v1/mt_asr_endpoint')) return new Response(JSON.stringify([{ url: 'https://unit-test.trycloudflare.com' }]), { status: 200 });
   if (u.includes('/rest/v1/mt_audio')) return new Response('', { status: 201 });
   if (u.endsWith('/asr')) {
-    if (asrDown) return new Response('', { status: 503 });
+    if (asrDown) return new Response('', { status: 500 });   // 503 מהשירות = עמוס (mt_asr_busy), נבדק ב-eval-practice
     return new Response(JSON.stringify({ text: 'בימי רבי', words: [{ w: 'בימי', start: 0, end: 0.4, conf: 0.9 }, { w: 'רבי', start: 0.5, end: 0.8, conf: 0.9 }], computeMs: 5 }), { status: 200 });
   }
   return new Response('not mocked: ' + u, { status: 500 });

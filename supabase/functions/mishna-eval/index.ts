@@ -13,6 +13,8 @@
 // פעולות לשירות (הטוקן בכותרת x-mishna-asr-token, אותו ערך כמו בשרת):
 //   {action:"asr_register", url}  המפקח של המנהרה רושם כתובת חדשה (רק https://*.trycloudflare.com) בטבלה mt_asr_endpoint.
 //   {action:"asr_health"}         בדיקת חיות: מחזיר {ok, ms} בלבד (בלי כתובת).
+//   {action:"practice", code, audio}  תרגול חופשי: תמלול בלבד, בלי כרטיס ובלי ניסיון. דורש קוד של מבחן פעיל שמותר בו לימוד.
+//                                 לא שומרת הקלטה, תמליל או ניסיון בשום מקום (גם לא ביומן).
 //
 // סודות: MISHNA_ASR_TOKEN (Supabase secret). הפונקציה משתמשת ב-SUPABASE_SERVICE_ROLE_KEY שמוזרק אוטומטית.
 // שום מפתח לא נכתב כאן ולא נשלח ללקוח.
@@ -22,9 +24,12 @@ const SB_SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
 const MAX_SECONDS = 130;                 // תקרה לאורך הקלטה (המסך עוצר ב-120 שנ׳)
 const MAX_B64 = 6_000_000;              // תקרה לגוף הבקשה (base64 של WAV 16kHz עד ~2 דקות)
-const ASR_TIMEOUT_MS = 25_000;           // זמן מקסימלי לקריאה אחת לשירות התמלול
-const TOTAL_BUDGET_MS = 37_000;          // תקציב כולל לתמלול (הלקוח מוותר אחרי 40 שניות)
+const ASR_TIMEOUT_MS = 34_000;           // זמן מקסימלי לקריאה אחת לשירות התמלול (כולל המתנה בתור שלו, עד 25 שנ׳)
+const TOTAL_BUDGET_MS = 40_000;          // תקציב כולל לתמלול (הלקוח מוותר אחרי 45 שניות לפחות)
 const RATE_MAX = 12;                     // בקשות לכל כרטיס בחלון
+const PRACTICE_IP_MAX = 40;              // תרגולים לכל כתובת בחלון (בזיכרון המופע)
+const PRACTICE_CODE_MAX = 400;           // תרגולים לכל קוד מבחן בחלון (בזיכרון המופע)
+const EP_TABLE = 'mt_asr_endpoint';      // בגרסת הבדיקה (staging) מוחלף לטבלה נפרדת, כדי שהחי לא ישתנה
 const RATE_WINDOW_MS = 10 * 60_000;
 const ENDPOINT_TTL_MS = 15_000;
 const HEALTH_ID = 'mishna-asr';
@@ -147,7 +152,7 @@ let epCache: { url: string; at: number } | null = null;
 async function getEndpoint(force = false): Promise<string | null> {
   if (!force && epCache && Date.now() - epCache.at < ENDPOINT_TTL_MS) return epCache.url;
   try {
-    const rows = await sbGet('mt_asr_endpoint?id=eq.1&select=url');
+    const rows = await sbGet(EP_TABLE + '?id=eq.1&select=url');
     const u = rows?.[0]?.url;
     if (typeof u === 'string' && ENDPOINT_RE.test(u)) { epCache = { url: u, at: Date.now() }; return u; }
   } catch (e) { console.warn('mishna-eval: endpoint read failed', String((e as Error).message || e)); }
@@ -157,10 +162,11 @@ async function getEndpoint(force = false): Promise<string | null> {
 
 // ---- קריאה לשירות התמלול ----
 type AsrWord = { w: string; start: number; end: number; conf: number };
-type AsrResult = { text: string; words: AsrWord[]; computeMs: number };
+type AsrResult = { text: string; words: AsrWord[]; computeMs: number; queueMs: number; queueAhead: number };
 
 class AsrBadInput extends Error {}
 class AsrUnavailable extends Error {}
+class AsrBusy extends Error {}           // השירות עמוס: התור שלו מלא או שההמתנה בו ארכה מדי
 
 function cleanWords(v: unknown): AsrWord[] {
   if (!Array.isArray(v)) return [];
@@ -182,16 +188,19 @@ async function callAsr(url: string, wav: Uint8Array, timeoutMs: number): Promise
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (r.status === 400 || r.status === 413) { await r.body?.cancel(); throw new AsrBadInput('asr ' + r.status); }
+  if (r.status === 429 || r.status === 503) { await r.body?.cancel(); throw new AsrBusy('asr ' + r.status); }
   if (!r.ok) { await r.body?.cancel(); throw new Error('asr ' + r.status); }
   const d = await r.json();
   if (typeof d?.text !== 'string') throw new Error('asr bad body');
-  return { text: d.text.slice(0, 20000), words: cleanWords(d.words), computeMs: typeof d.computeMs === 'number' ? d.computeMs : 0 };
+  const num = (v: unknown) => (typeof v === 'number' && isFinite(v) ? v : 0);
+  return { text: d.text.slice(0, 20000), words: cleanWords(d.words), computeMs: num(d.computeMs), queueMs: num(d.queueMs), queueAhead: num(d.queueAhead) };
 }
 
 // עד שתי קריאות: אחרי כשל קוראים את הכתובת מחדש (ייתכן שהמנהרה הוחלפה) ומנסים פעם נוספת, בתוך תקציב זמן כולל.
 async function transcribe(wav: Uint8Array): Promise<AsrResult> {
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   let last = 'unknown';
+  let busy = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining < 3000) break;
@@ -203,24 +212,26 @@ async function transcribe(wav: Uint8Array): Promise<AsrResult> {
         return await callAsr(url, wav, Math.min(ASR_TIMEOUT_MS, remaining));
       } catch (e) {
         if (e instanceof AsrBadInput) throw e;
+        if (e instanceof AsrBusy) busy = true;
         last = String((e as Error).name === 'TimeoutError' ? 'timeout' : (e as Error).message || e).slice(0, 80);
       }
     }
-    if (attempt === 0) await sleep(1200);
+    if (attempt === 0) await sleep(busy ? 2500 : 1200);
   }
   console.warn('mishna-eval: asr unavailable: ' + last);
+  if (busy) throw new AsrBusy(last);
   throw new AsrUnavailable(last);
 }
 
 // ---- הגבלת עומס לכל כרטיס (בזיכרון של המופע: הגנה סבירה מפני לולאות, לא מכסה קשיחה) ----
 const rate = new Map<string, { n: number; t0: number }>();
-function rateOk(key: string): boolean {
+function rateOk(key: string, max = RATE_MAX): boolean {
   const now = Date.now();
   if (rate.size > 500) for (const [k, v] of rate) if (now - v.t0 > RATE_WINDOW_MS) rate.delete(k);
   const e = rate.get(key);
   if (!e || now - e.t0 > RATE_WINDOW_MS) { rate.set(key, { n: 1, t0: now }); return true; }
   e.n++;
-  return e.n <= RATE_MAX;
+  return e.n <= max;
 }
 
 // ---- פעולות לשירות ----
@@ -234,7 +245,7 @@ async function handleRegister(req: Request, payload: { url?: string }): Promise<
     const t = (await r.text()).trim();
     if (!r.ok || t !== HEALTH_ID) return fail('not_ready', 503, 'הכתובת לא עונה');
   } catch { return fail('not_ready', 503, 'הכתובת לא עונה'); }
-  const r = await fetch(SB_URL + '/rest/v1/mt_asr_endpoint?on_conflict=id', {
+  const r = await fetch(SB_URL + '/rest/v1/' + EP_TABLE + '?on_conflict=id', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE,
@@ -261,16 +272,77 @@ async function handleHealth(req: Request): Promise<Response> {
   } catch { return json({ ok: false, ms: Date.now() - t0 }); }
 }
 
+// עותק להשמעה לרב: נשמר במקביל לתמלול. כשל בתמלול לא מאבד את ההקלטה, וכשל בשמירה לא עוצר את התמלול.
+async function saveAudio(attemptId: string, wav: { samples: Int16Array; rate: number }): Promise<boolean> {
+  try {
+    const play = makePlaybackWav(wav.samples, wav.rate);
+    const r = await fetch(SB_URL + '/rest/v1/mt_audio?on_conflict=attempt_id', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify([{ attempt_id: attemptId, mime: 'audio/wav', data: '\\x' + bytesToHex(play) }]),
+    });
+    if (!r.ok) await r.body?.cancel();
+    return r.ok;
+  } catch { return false; }
+}
+
+// בדיקת הקלטה (משותפת למבחן ולתרגול): WAV 16kHz מונו, לא ארוכה מדי ולא קצרה מדי. מחזיר תשובת שגיאה או את ההקלטה.
+function checkAudio(audio: string): Response | { bytes: Uint8Array; wav: { samples: Int16Array; rate: number } } {
+  if (!audio || audio.length > MAX_B64) return fail('mt_bad_input', 400, 'ההקלטה חסרה או גדולה מדי');
+  let bytes: Uint8Array;
+  try { bytes = b64ToBytes(audio); } catch { return fail('mt_bad_input', 400, 'קידוד ההקלטה לא תקין'); }
+  const wav = readWav16Mono(bytes);
+  if (!wav) return fail('mt_bad_input', 400, 'פורמט ההקלטה לא נתמך');
+  if (wav.samples.length / wav.rate > MAX_SECONDS) return fail('mt_bad_input', 400, 'ההקלטה ארוכה מדי');
+  if (wav.samples.length < wav.rate * 0.5) return fail('mt_too_short', 400, 'ההקלטה קצרה מדי');
+  return { bytes, wav };
+}
+
+function asrFailResponse(e: unknown, extra: Record<string, unknown>): Response {
+  if (e instanceof AsrBadInput) return fail('mt_bad_input', 400, 'ההקלטה לא התקבלה לעיבוד', extra);
+  if (e instanceof AsrBusy) return fail('mt_asr_busy', 503, 'הרבה תלמידים מסיימים עכשיו. ממתינים בתור', { ...extra, retryAfterSec: 5 });
+  return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע', extra);
+}
+
+// ---- תרגול חופשי: תמלול בלבד. שום דבר לא נשמר (לא הקלטה, לא תמליל, לא ניסיון) ----
+async function handlePractice(req: Request, payload: { code?: string; audio?: string }): Promise<Response> {
+  const code = String(payload.code || '');
+  if (!/^[0-9]{6}$/.test(code)) return fail('mt_not_found', 404, 'לא נמצא מבחן פעיל עם הקוד הזה');
+  // הגבלה לפי כתובת (בזיכרון המופע בלבד). בלי כותרת כתובת: לא מגבילים לפי כתובת (שלא כל המשתמשים יתחלקו בדלי אחד), רק לפי קוד המבחן.
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+  if ((ip && !rateOk('p:' + (await sha256Hex(ip)), PRACTICE_IP_MAX)) || !rateOk('c:' + code, PRACTICE_CODE_MAX)) {
+    return fail('mt_rate', 429, 'יותר מדי בקשות. נסו שוב בעוד כמה דקות');
+  }
+  // רק מבחן פעיל שמותר בו לימוד (אותו כלל כמו mt_get_task: allowStudy, ברירת מחדל מותר)
+  let t: Array<{ settings: { allowStudy?: unknown } | null }>;
+  try { t = await sbGet('mt_tests?task_code=eq.' + code + '&active=eq.true&select=settings'); }
+  catch { return fail('server', 500, 'שגיאה בשרת'); }
+  if (!t.length) return fail('mt_not_found', 404, 'לא נמצא מבחן פעיל עם הקוד הזה');
+  const allow = t[0].settings && t[0].settings.allowStudy !== undefined ? (t[0].settings.allowStudy === true || t[0].settings.allowStudy === 'true') : true;
+  if (!allow) return fail('mt_practice_denied', 403, 'תרגול חופשי לא מותר במבחן הזה');
+  const chk = checkAudio(String(payload.audio || ''));
+  if (chk instanceof Response) return chk;
+  try {
+    const res = await transcribe(chk.bytes);
+    const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(res.text);
+    return json({ transcript: res.text, words: res.words, foreign_script, model: 'zipformer', computeMs: res.computeMs, queueMs: res.queueMs, practice: true });
+  } catch (e) { return asrFailResponse(e, {}); }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return fail('method', 405, 'POST בלבד');
 
-  let payload: { ticket?: string; audio?: string; store_only?: boolean; action?: string; url?: string };
+  let payload: { ticket?: string; audio?: string; store_only?: boolean; action?: string; url?: string; code?: string };
   try { payload = await req.json(); } catch { return fail('bad_json', 400, 'גוף בקשה לא תקין'); }
 
   if (payload.action !== undefined) {
     if (payload.action === 'asr_register') return handleRegister(req, payload);
     if (payload.action === 'asr_health') return handleHealth(req);
+    if (payload.action === 'practice') return handlePractice(req, payload);
     return fail('bad_action', 400, 'פעולה לא מוכרת');
   }
 
@@ -294,43 +366,25 @@ Deno.serve(async (req) => {
   if (!rateOk(hash)) return fail('mt_rate', 429, 'יותר מדי בקשות. נסו שוב בעוד כמה דקות');
 
   // 2. ההקלטה: WAV 16kHz מונו, לא ארוכה מדי
-  let wavBytes: Uint8Array;
-  try { wavBytes = b64ToBytes(audio); } catch { return fail('mt_bad_input', 400, 'קידוד ההקלטה לא תקין'); }
-  const wav = readWav16Mono(wavBytes);
-  if (!wav) return fail('mt_bad_input', 400, 'פורמט ההקלטה לא נתמך');
-  if (wav.samples.length / wav.rate > MAX_SECONDS) return fail('mt_bad_input', 400, 'ההקלטה ארוכה מדי');
-  if (wav.samples.length < wav.rate * 0.5) return fail('mt_too_short', 400, 'ההקלטה קצרה מדי');
+  const chk = checkAudio(audio);
+  if (chk instanceof Response) return chk;
 
-  // 3. עותק להשמעה למורה: נשמר לפני התמלול, כדי שכשל בתמלול לא יאבד את ההקלטה
-  let audioStored = false;
-  try {
-    const play = makePlaybackWav(wav.samples, wav.rate);
-    const r = await fetch(SB_URL + '/rest/v1/mt_audio?on_conflict=attempt_id', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json', apikey: SB_SERVICE, Authorization: 'Bearer ' + SB_SERVICE,
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify([{ attempt_id: att[0].id, mime: 'audio/wav', data: '\\x' + bytesToHex(play) }]),
-    });
-    audioStored = r.ok;
-    if (!r.ok) await r.body?.cancel();
-  } catch { audioStored = false; }
-
-  if (storeOnly) return json({ transcript: '', words: [], audioStored, foreign_script: false, storeOnly: true });
-
-  // 4. תמלול בשירות העצמאי. נשלחת ההקלטה בלבד: שום טקסט צפוי של המשנה לא יוצא מכאן.
-  let res: AsrResult;
-  try { res = await transcribe(wavBytes); }
-  catch (e) {
-    if (e instanceof AsrBadInput) return fail('mt_bad_input', 400, 'ההקלטה לא התקבלה לעיבוד', { audioStored });
-    return fail('mt_ai_failed', 502, 'התמלול נכשל. נסה שוב עוד רגע', { audioStored });
+  // 3. שמירת העותק לרב ותמלול רצים במקביל (קודם הם רצו בזה אחר זה). כשל באחד לא עוצר את השני.
+  const savePromise = saveAudio(att[0].id, chk.wav);
+  if (storeOnly) {
+    const audioStored = await savePromise;
+    return json({ transcript: '', words: [], audioStored, foreign_script: false, storeOnly: true });
   }
+  // נשלחת ההקלטה בלבד: שום טקסט צפוי של המשנה לא יוצא מכאן.
+  const asrPromise = transcribe(chk.bytes).then((r) => ({ r }), (e) => ({ e }));
+  const [audioStored, out] = await Promise.all([savePromise, asrPromise]);
+  if ('e' in out) return asrFailResponse(out.e, { audioStored });
+  const res = out.r;
 
   // תמלול שמכיל אותיות שאינן עבריות (למשל ערבית או לטינית) כנראה לא מדויק: מסמנים כדי שהתלמיד והמורה יראו אזהרה
   const foreign_script = /[\p{Script=Arabic}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(res.text);
 
   return json({
-    transcript: res.text, words: res.words, audioStored, foreign_script, model: 'zipformer', computeMs: res.computeMs,
+    transcript: res.text, words: res.words, audioStored, foreign_script, model: 'zipformer', computeMs: res.computeMs, queueMs: res.queueMs,
   });
 });

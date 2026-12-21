@@ -23,6 +23,9 @@ class B(E.Backend):
         self.starts = 0
         self.hold_model = hold_model
         self.model_missing = True
+        self.practice = []                      # בקשות {action:'practice'}
+        self.practice_calls = 0
+        self.practice_handler = lambda n, body: ('ok', dict(OK_EVAL, practice=True))
 
     def handle(self, route, request):
         url = request.url
@@ -32,6 +35,15 @@ class B(E.Backend):
             self.starts += 1
         if '/functions/v1/mishna-eval' in url:
             body = json.loads(request.post_data or '{}')
+            if body.get('action') == 'practice':
+                self.practice.append(body)
+                self.practice_calls += 1
+                r = self.practice_handler(self.practice_calls, body)
+                if r == 'hang':
+                    return
+                if r[0] == 'ok':
+                    return E.ok_json(route, r[1])
+                return route.fulfill(status=r[1], body=json.dumps(r[2]), headers={'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*'})
             self.evaluate.append(body)
             if body.get('store_only'):
                 return E.ok_json(route, {'transcript': '', 'audioStored': True, 'storeOnly': True})
@@ -47,11 +59,12 @@ class B(E.Backend):
         return super().handle(route, request)
 
 
-def launch(p, backend, audio=AUDIO_OK, mic_init=None):
+def launch(p, backend, audio=AUDIO_OK, mic_init=None, touch=False):
     browser = p.chromium.launch(headless=True, args=[
         '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
         '--use-file-for-fake-audio-capture=' + audio, '--autoplay-policy=no-user-gesture-required'])
-    ctx = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['microphone'])
+    ctx = browser.new_context(viewport={'width': 390, 'height': 844}, permissions=['microphone'],
+                              has_touch=touch, is_mobile=touch, device_scale_factor=2 if touch else 1)
     if mic_init:
         ctx.add_init_script(mic_init)
     page = ctx.new_page()
@@ -164,7 +177,8 @@ def sc_hang(p, port):
     b = B(lambda n, body: 'hang' if state['mode'] == 'hang' else ('ok', OK_EVAL))
     br, page, errors = launch(p, b)
     enter(page, port)
-    page.evaluate('() => { MTS.EVAL_TIMEOUT_MS = 3000; }')   # רק כדי לקצר את הבדיקה (ברירת המחדל 40 שניות נבדקת ב-ok_server)
+    # רק כדי לקצר את הבדיקה (ברירת המחדל 40 שניות נבדקת ב-ok_server). transcribe מעביר timeoutMs משלו (45 שנ׳ ומעלה), לכן עוטפים את evaluate.
+    page.evaluate('() => { MTS.EVAL_TIMEOUT_MS = 3000; const f = MTS.evaluate; MTS.evaluate = (t, a, o) => f(t, a, Object.assign({}, o, { timeoutMs: 3000 })); }')
     record(page, 8)
     page.wait_for_selector('#again', timeout=120000)
     check('תקיעה: timeout בכל ניסיון, 4 בקשות, ואז כפתור', b.eval_calls == 4, b.eval_calls)
@@ -344,8 +358,246 @@ def sc_no_words(p, port):
     check('words חסר: אין שגיאות קונסול', not errors, errors[:3])
     br.close()
 
+# ---------- סבב 4: מהירות, תרגול דרך השרת, תור, טלפון ----------
+UI_DIR = 'H:/mishna-baalpe/work/r4/ui'
 
-SCEN = {'lost_reply': sc_lost_reply, 'decode': sc_decode, 'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
+
+def words_with_pause(after_idx, gap):
+    """מילים רגילות (0.4 שנ׳ למילה, רווח 0.1), ועצירה של gap שניות אחרי המילה after_idx."""
+    out, t = [], 0.4
+    for i, w in enumerate(BODY.split()):
+        w2 = w.strip('.,')
+        out.append({'w': w2, 'start': round(t, 2), 'end': round(t + 0.35, 2), 'conf': 0.9})
+        t += 0.45 + (gap if i == after_idx else 0)
+    return out
+
+
+def sc_pace(p, port):
+    ws = words_with_pause(5, 3.2)
+    ev = dict(OK_EVAL, words=ws)
+    b = B(lambda n, body: ('ok', ev))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    txt = page.inner_text('#app')
+    r = last_finish(b)
+    pc = r.get('pace') or {}
+    check('מהירות: נשמר pace בתוצאה (זמן כולל, מילים בדקה, עצירות)', bool(pc) and pc.get('wpm') and pc.get('totalSec') and pc.get('longCount') == 1, {k: pc.get(k) for k in ('wpm', 'totalSec', 'longCount')})
+    check('מהירות: העצירה נמצאה אחרי המילה הנכונה מהנוסח (המילה השישית)', (pc.get('pauses') or [{}])[0].get('afterWord') == BODY.split()[5].strip('.,'), (pc.get('pauses') or [{}])[0].get('afterWord'))
+    i_h = txt.find('מתוך'); i_p = txt.find('מהירות')
+    check('תוצאה: "X מתוך Y מילים נאמרו נכון" מופיע לפני בלוק המהירות', 0 <= i_h < i_p, (i_h, i_p))
+    check('תוצאה: המהירות בשורה או שתיים (זמן וקצב, ועצירה ארוכה)', 'מילים בדקה' in txt and 'עצירה ארוכה אחת' in txt and 'אחרי המילה "' + BODY.split()[5].strip('.,') + '"' in txt, '')
+    n_pace = page.evaluate("() => document.querySelectorAll('.mt-pace li').length")
+    check('תוצאה: בלוק המהירות לתלמיד הוא 2 שורות', n_pace == 2, n_pace)
+    check('תוצאה: הציר מסמן את העצירה הארוכה', page.evaluate("() => document.querySelectorAll('.mt-tl-pause').length") == 1)
+    check('תוצאה: בלי הסימון הישן של "אחרי מילה N" בתוך המשוב', 'בערך אחרי מילה' not in txt)
+    check('מהירות: אין שגיאות קונסול', not errors, errors[:3])
+    br.close()
+
+
+def sc_pace_none(p, port):
+    ev = dict(OK_EVAL, words=words_with_pause(5, 0.9))   # עצירה של 0.9 שנ׳: רגילה, לא מוצגת
+    b = B(lambda n, body: ('ok', ev))
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    txt = page.inner_text('#app')
+    pc = last_finish(b).get('pace') or {}
+    check('עצירה של 0.9 שנ׳ לא מוצגת בכלל', pc.get('shownCount') == 0 and 'לא היו עצירות ארוכות' in txt, pc.get('shownCount'))
+    br.close()
+
+
+def sc_practice_server(p, port):
+    b = B()
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    starts0, fin0, ev0 = b.starts, len(b.finish), len(b.evaluate)
+    page.click('#freePr')
+    page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(7000)
+    page.click('#stop')
+    page.wait_for_selector('text=התרגול לא נשמר', timeout=60000)
+    txt = page.inner_text('#app')
+    check('תרגול בשרת: בקשה אחת {action:practice, code, audio} בלי כרטיס', len(b.practice) == 1 and set(b.practice[0].keys()) == {'action', 'code', 'audio'} and b.practice[0]['code'] == '123456', [list(x.keys()) for x in b.practice])
+    check('תרגול בשרת: לא נפתח ניסיון חדש ולא נשמרה תוצאה', b.starts == starts0 and len(b.finish) == fin0, (b.starts, len(b.finish)))
+    check('תרגול בשרת: לא נשלחה בקשת תמלול של מבחן ולא store_only', len(b.evaluate) == ev0, (ev0, len(b.evaluate)))
+    check('תרגול בשרת: מוצג "X מתוך Y מילים נאמרו נכון"', 'מתוך' in txt and 'נאמרו נכון' in txt, txt[:80])
+    check('תרגול בשרת: נוסח הפרטיות/הסבר "לא נשמר ולא נספר"', 'לא נשמר במערכת' in txt)
+    check('תרגול בשרת: ההקלטה לא נשמרה ב-IndexedDB', idb_has(page) is False)
+    check('תרגול בשרת: אין שגיאות קונסול', not errors, errors[:3])
+    page.click('#again')
+    page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(5000); page.click('#stop')
+    page.wait_for_selector('text=התרגול לא נשמר', timeout=60000)
+    check('תרגול בשרת: "תרגול נוסף" עובד, בקשה שנייה', len(b.practice) == 2 and b.starts == starts0, (len(b.practice), b.starts))
+    br.close()
+
+
+def sc_practice_busy(p, port):
+    def h(n, body):
+        if n <= 2:
+            return ('status', 503, {'error': {'code': 'mt_asr_busy', 'message': 'x'}, 'retryAfterSec': 5})
+        return ('ok', dict(OK_EVAL, practice=True))
+    b = B()
+    b.practice_handler = h
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    record(page, 8)
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    page.click('#freePr')
+    page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(6000); page.click('#stop')
+    seen = ''
+    t0 = time.time()
+    while time.time() - t0 < 60:
+        try:
+            t = page.inner_text('#app')
+        except Exception:
+            t = ''
+        if 'הרבה תלמידים מסיימים עכשיו' in t and not seen:
+            seen = t
+        if 'התרגול לא נשמר' in t:
+            break
+        page.wait_for_timeout(250)
+    check('תרגול עמוס: מוצגת הודעה ברורה על עומס ועל ניסיון חוזר', 'הרבה תלמידים מסיימים עכשיו' in seen and 'מנסים שוב, ניסיון' in seen, seen[:120])
+    check('תרגול עמוס: לא כתוב "ההקלטה שמורה" (בתרגול לא נשמר כלום)', 'ההקלטה שמורה' not in seen)
+    check('תרגול עמוס: אחרי שתי דחיות, הצלחה בניסיון השלישי', b.practice_calls == 3, b.practice_calls)
+    br.close()
+
+
+def sc_queue_hint(p, port):
+    b = B(lambda n, body: 'hang')
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(6000); page.click('#stop')
+    page.wait_for_selector('#busyClock', timeout=30000)
+    page.wait_for_timeout(1500)
+    early = page.inner_text('#busyQueue')
+    page.wait_for_timeout(7000)
+    late = page.inner_text('#busyQueue')
+    check('המתנה בתור: בהתחלה אין הודעת תור', early.strip() == '', early)
+    check('המתנה בתור: אחרי 6 שניות מופיעה הודעה ברורה ("ממתינה בתור, אין צורך לעשות כלום")', 'ממתינה בתור' in late and 'אין צורך לעשות כלום' in late, late)
+    br.close()
+
+
+def sc_queue_busy_eval(p, port):
+    def h(n, body):
+        if n <= 1:
+            return ('status', 503, {'error': {'code': 'mt_asr_busy', 'message': 'x'}, 'audioStored': True, 'retryAfterSec': 5})
+        return ('ok', OK_EVAL)
+    b = B(h)
+    br, page, errors = launch(p, b)
+    enter(page, port)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(6000); page.click('#stop')
+    seen = ''
+    t0 = time.time()
+    while time.time() - t0 < 60:
+        try:
+            t = page.inner_text('#app')
+        except Exception:
+            t = ''
+        if 'הרבה תלמידים מסיימים עכשיו' in t and not seen:
+            seen = t
+        if 'תוצאה:' in t:
+            break
+        page.wait_for_timeout(250)
+    check('מבחן עמוס: הודעה "ההקלטה שמורה" וגם על העומס, ואז הצלחה', 'ההקלטה שמורה' in seen and 'הרבה תלמידים מסיימים עכשיו' in seen and len(b.finish) == 1, seen[:120])
+    br.close()
+
+
+def overflow(page):
+    return page.evaluate("() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})")
+
+
+def small_buttons(page):
+    return page.evaluate("""() => Array.from(document.querySelectorAll('button:not([disabled])')).filter(b => b.offsetParent !== null && !b.classList.contains('mt-tl-w') && !b.classList.contains('mt-btn-sm'))
+      .map(b => { const r = b.getBoundingClientRect(); return {t: (b.textContent || '').trim().slice(0, 20), w: Math.round(r.width), h: Math.round(r.height)}; })
+      .filter(x => x.h < 44 || x.w < 44)""")
+
+
+def sc_ui_phone(p, port):
+    os.makedirs(UI_DIR, exist_ok=True)
+    ws = words_with_pause(5, 3.2)
+    b = B(lambda n, body: ('ok', dict(OK_EVAL, words=ws)))
+    br, page, errors = launch(p, b, touch=True)
+    enter(page, port)
+    o = overflow(page)
+    check('טלפון 390x844: מסך הכניסה בלי גלילה לרוחב', o['sw'] <= o['cw'], o)
+    page.screenshot(path=UI_DIR + '/01-enter.png', full_page=True)
+    sb = small_buttons(page)
+    check('טלפון: כפתורי הכניסה גדולים (לפחות 44 פיקסלים)', not sb, sb)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000)
+    page.wait_for_timeout(2000)
+    o = overflow(page)
+    check('טלפון: מסך ההקלטה בלי גלילה לרוחב, כפתור "סיימתי" גדול ונראה', o['sw'] <= o['cw'] and not small_buttons(page), (o, small_buttons(page)))
+    st = page.evaluate("() => { const r = document.getElementById('stop').getBoundingClientRect(); return {top: r.top, bottom: r.bottom, vh: innerHeight}; }")
+    check('טלפון: כפתור "סיימתי" בתוך המסך בלי גלילה', 0 <= st['top'] and st['bottom'] <= st['vh'], st)
+    page.screenshot(path=UI_DIR + '/02-recording.png')
+    page.wait_for_timeout(5000); page.click('#stop')
+    page.wait_for_selector('text=תוצאה:', timeout=60000)
+    o = overflow(page)
+    check('טלפון: מסך התוצאה בלי גלילה לרוחב', o['sw'] <= o['cw'], o)
+    page.screenshot(path=UI_DIR + '/03-result.png', full_page=True)
+    page.evaluate('window.scrollTo(0,0)')
+    page.screenshot(path=UI_DIR + '/03-result-top.png')
+    hl = page.evaluate("""() => { const h = document.querySelector('.mt-headline'); const r = h.getBoundingClientRect();
+      const b = h.querySelector('b'); return {top: Math.round(r.top), bottom: Math.round(r.bottom), fs: parseFloat(getComputedStyle(b).fontSize), vh: innerHeight}; }""")
+    check('טלפון: "X מתוך Y" גדול (מעל 28px) ונראה בלי גלילה', hl['fs'] >= 28 and hl['bottom'] < hl['vh'], hl)
+    fs = page.evaluate("() => Array.from(document.querySelectorAll('.mt-pace li, .mt-list li, .mt-res-text')).map(e => parseFloat(getComputedStyle(e).fontSize))")
+    check('טלפון: הטקסט קריא (גופן 15px ומעלה)', fs and min(fs) >= 15, min(fs) if fs else None)
+    sb = small_buttons(page)
+    check('טלפון: כפתורי התוצאה גדולים (44px ומעלה)', not sb, sb)
+    page.click('#freePr')
+    page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(5000); page.click('#stop')
+    page.wait_for_selector('text=התרגול לא נשמר', timeout=60000)
+    o = overflow(page)
+    check('טלפון: מסך התרגול בלי גלילה לרוחב וכפתורים גדולים', o['sw'] <= o['cw'] and not small_buttons(page), (o, small_buttons(page)))
+    page.screenshot(path=UI_DIR + '/04-practice.png', full_page=True)
+    check('טלפון: אין שגיאות קונסול', not errors, errors[:3])
+    br.close()
+    # המתנה בתור
+    b2 = B(lambda n, body: 'hang')
+    br, page, errors = launch(p, b2, touch=True)
+    enter(page, port)
+    page.click('#start'); page.wait_for_selector('#stop', timeout=30000); page.wait_for_timeout(5000); page.click('#stop')
+    page.wait_for_selector('#busyClock', timeout=30000); page.wait_for_timeout(8000)
+    o = overflow(page)
+    check('טלפון: מסך המתנה בתור בלי גלילה לרוחב והודעה גלויה', o['sw'] <= o['cw'] and 'ממתינה בתור' in page.inner_text('#busyQueue'), o)
+    page.screenshot(path=UI_DIR + '/05-queue.png')
+    br.close()
+
+def sc_teacher_pace(p, port):
+    """מסך הרב (הדגמה) בגודל טלפון: בלוק המהירות המלא, בלי גלישה לרוחב, צילום מסך."""
+    os.makedirs(UI_DIR, exist_ok=True)
+    browser = p.chromium.launch(headless=True)
+    ctx = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True, device_scale_factor=2)
+    page = ctx.new_page()
+    errors = []
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto('http://127.0.0.1:%d/mishna/teacher.html?demo=1' % port)
+    page.wait_for_selector('.mt-card-item', timeout=20000)
+    page.click('.mt-card-item')
+    page.wait_for_selector('text=לוח המבחן', timeout=20000)
+    page.click('[data-g="0"]')
+    page.wait_for_selector('text=התקדמות', timeout=10000)
+    page.click('[data-att="demo-att-0-0"]')
+    page.wait_for_selector('.mt-overlay .mt-tl', timeout=10000)
+    txt = page.inner_text('.mt-overlay')
+    check('הרב: בלוק מהירות מפורט (זמן קריאה, מילים בדקה ברוטו ונטו, יעד)', 'זמן קריאה' in txt and 'מילים בדקה (כולל עצירות)' in txt and 'בלי העצירות שמוצגות' in txt, '')
+    check('הרב: הספים והנימוק מוצגים', 'ספים (שניות שקט בין מילים)' in txt and 'עד שנייה היא קצב קריאה רגיל' in txt)
+    check('הרב: "מילים נכונות X מתוך Y"', 'מילים נכונות' in txt and 'מתוך' in txt)
+    o = page.evaluate("() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, ow: Math.max(...Array.from(document.querySelectorAll('.mt-overlay *')).map(e => e.getBoundingClientRect().right))})")
+    check('הרב בטלפון: בלי גלישה לרוחב של הדף', o['sw'] <= o['cw'], o)
+    page.screenshot(path=UI_DIR + '/06-teacher-attempt.png')
+    check('הרב: אין שגיאות קונסול', not errors, errors[:3])
+    browser.close()
+
+
+SCEN = {'teacher_pace': sc_teacher_pace, 'pace': sc_pace, 'pace_none': sc_pace_none, 'practice_server': sc_practice_server, 'practice_busy': sc_practice_busy, 'queue_hint': sc_queue_hint, 'queue_busy_eval': sc_queue_busy_eval, 'ui_phone': sc_ui_phone, 'lost_reply': sc_lost_reply, 'decode': sc_decode, 'cut': sc_cut, 'ok_server': sc_ok_server, 'retry_502': sc_retry_502, 'disconnect': sc_disconnect, 'hang': sc_hang, 'mic': sc_mic,
         'silence': sc_silence, 'reload': sc_reload, 'empty': sc_empty, 'engine_loading': sc_engine_loading, 'no_words': sc_no_words}
 
 

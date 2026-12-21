@@ -12,7 +12,9 @@
   }
 
   // משוב בעברית מתוך השוואת הטקסט והניתוח
-  function feedbackLines(res, an) {
+  // pace (אופציונלי): תוצאת MTP.analyzePace. כשיש, העצירות והקצב מוצגים בבלוק "מהירות" נפרד ולא כאן.
+  function feedbackLines(res, an, pace) {
+    var hasPace = !!(pace && !pace.empty);
     var s = res.stats, out = [];
     if (res.transcriptWarning) out.push(res.transcriptWarning);
     if (s.missingWords) out.push('חסרו ' + s.missingWords + ' מילים.');
@@ -23,11 +25,11 @@
     if (s.extraWords) out.push('הוספת ' + s.extraWords + ' מילים שלא בנוסח.');
     if (s.pronWords) out.push(s.pronWords + ' מילים נאמרו בהגייה מקובלת, ולא נספרו כטעות.');
     if (an && !an.empty) {
-      if (an.longPauseCount) {
+      if (!hasPace && an.longPauseCount) {
         out.push(an.longPauseCount + ' הפסקות ארוכות (מעל שנייה וחצי). ' +
           an.pauses.slice(0, 4).map(function (p) { return 'בערך אחרי מילה ' + p.approxWord; }).join(', ') + '.');
       }
-      if (an.paceRatio != null) {
+      if (!hasPace && an.paceRatio != null) {
         if (an.paceRatio < 0.85) out.push('הקצב איטי מהיעד (' + an.targetWpm + ' מילים בדקה).');
         else if (an.paceRatio > 1.15) out.push('הקצב מהיר מהיעד (' + an.targetWpm + ' מילים בדקה).');
       }
@@ -38,6 +40,47 @@
     }
     if (!out.length) out.push('מעולה, לא נמצאו סטיות מהנוסח.');
     return out;
+  }
+
+  // כותרת התוצאה: אילו מילים נאמרו נכון (X מתוך Y). "לא ברור" מוצג בנפרד ולא נספר כטעות.
+  function wordsHeadlineHtml(stats) {
+    var s = stats || {}, y = s.expectedWords || 0, x = s.correctWords || 0;
+    var extra = [];
+    if (s.unsureWords) extra.push(s.unsureWords + ' לא ברורות');
+    if (s.missingWords) extra.push(s.missingWords + ' חסרות');
+    if (s.wrongWords) extra.push(s.wrongWords + ' נאמרו אחרת');
+    return '<div class="mt-headline" role="status"><b>' + x + ' מתוך ' + y + '</b><span> מילים נאמרו נכון</span>' +
+      (extra.length ? '<small>' + esc(extra.join(' · ')) + '</small>' : '') + '</div>';
+  }
+
+  // מהירות לתלמיד: שורה או שתיים פשוטות
+  function paceStudentHtml(pace) {
+    var lines = (window.MTP && pace) ? window.MTP.studentLines(pace) : [];
+    if (!lines.length) return '<h3>מהירות</h3><p class="mt-muted">אין מספיק מילים כדי למדוד מהירות.</p>';
+    return '<h3>מהירות</h3><ul class="mt-list mt-pace">' + lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>';
+  }
+
+  // מהירות לרב: פירוט מלא (זמנים, קצב ברוטו ונטו, כל העצירות מעל הסף, והספים)
+  function paceTeacherHtml(pace) {
+    if (!pace || pace.empty) return '<h3>מהירות</h3><p class="mt-muted">אין מספיק מילים כדי למדוד מהירות.</p>';
+    var MTP = window.MTP, TH = MTP.TH, KT = MTP.KIND_TEXT;
+    var rows = pace.pauses.map(function (p) {
+      return '<tr><td>' + esc(MTP.where(p)) + '</td><td>' + p.atSec + ' שנ׳</td><td><b>' + p.sec + ' שנ׳</b>' + (p.long ? ' (ארוכה)' : '') +
+        '</td><td>' + esc(KT[p.kind]) + '</td><td>מעל ' + p.showAbove + ' מוצגת, מעל ' + p.longAbove + ' ארוכה</td></tr>';
+    }).join('');
+    return '<h3>מהירות</h3>' +
+      '<div class="mt-kpis">' +
+      '<div class="mt-kpi"><span>זמן קריאה (מהמילה הראשונה עד האחרונה)</span><b>' + pace.totalSec + ' שנ׳</b></div>' +
+      (pace.recordSec != null ? '<div class="mt-kpi"><span>אורך ההקלטה</span><b>' + pace.recordSec + ' שנ׳</b></div>' : '') +
+      '<div class="mt-kpi"><span>מילים בדקה (כולל עצירות)</span><b>' + pace.wpm + '</b></div>' +
+      '<div class="mt-kpi"><span>מילים בדקה (בלי העצירות שמוצגות)</span><b>' + pace.wpmNet + ' (יעד ' + pace.targetWpm + ')</b></div>' +
+      '<div class="mt-kpi"><span>עצירות מעל הסף / ארוכות</span><b>' + pace.shownCount + ' / ' + pace.longCount + '</b></div>' +
+      '</div>' +
+      '<p class="mt-muted">' + esc(MTP.STATUS_TEXT[pace.status]) + '. ' + pace.wordCount + ' מילים נשמעו, סך העצירות המוצגות: ' + pace.pauseSec + ' שנ׳.</p>' +
+      (rows ? '<div style="overflow-x:auto"><table class="mt-table"><thead><tr><th>מיקום</th><th>בשנייה</th><th>אורך</th><th>סוג</th><th>סף</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+            : '<p class="mt-muted">לא היו עצירות מעל הסף.</p>') +
+      '<p class="mt-foot">ספים (שניות שקט בין מילים): באמצע משפט ' + TH.mid.show + ' מוצגת ו-' + TH.mid.long + ' ארוכה; אחרי פסיק ' + TH.clause.show + ' ו-' + TH.clause.long +
+      '; בסוף משפט ' + TH.sentence.show + ' ו-' + TH.sentence.long + '. עד שנייה היא קצב קריאה רגיל ואינה מוצגת. הזמנים מהמנוע מדויקים בערך, והמקום נקבע לפי המילה האחרונה בנוסח שתאמה למה שנאמר.</p>';
   }
 
   // טקסט צבוע: ירוק נכון, אדום חסר (או אות שגויה), כתום שגוי עם מה שנאמר, כחול נוסף, מקווקו לא ברור
@@ -135,7 +178,7 @@
   }
 
   window.MTV = {
-    esc: esc, feedbackLines: feedbackLines, renderText: renderText, legendHtml: legendHtml,
+    esc: esc, feedbackLines: feedbackLines, wordsHeadlineHtml: wordsHeadlineHtml, paceStudentHtml: paceStudentHtml, paceTeacherHtml: paceTeacherHtml, renderText: renderText, legendHtml: legendHtml,
     graphSvg: graphSvg, progressSvg: progressSvg, timelineHtml: timelineHtml, heatHtml: heatHtml
   };
 })();
