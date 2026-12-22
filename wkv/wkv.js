@@ -99,7 +99,8 @@
       s.sums.forEach(sm => {
         sm.html = sanitizeSum(String(sm.html || ''));
         if (!sm.kind) sm.kind = /^סיכום\s+קצר/.test(sm.name || '') ? 'short' : 'sum';
-        if (sm.kind === 'short') { const nm = String(sm.name || '').trim(); sm.name = /^סיכום\s+קצר/.test(nm) ? nm : 'סיכום קצר'; }   // שם עם המשך ("סיכום קצר – ...") נשמר כמו שהוא
+        if (sm.kind === 'short') { const nm = String(sm.name || '').trim(); sm.name = /^סיכום\s+קצר/.test(nm) ? nm : 'סיכום קצר'; }
+        if (sm.num !== 'dec' || sm.kind !== 'short') delete sm.num;   // num='dec': סיכום קצר ממוספר 1. 2. 3. (בלי: אותיות א. ב. ג. כמו תמיד)   // שם עם המשך ("סיכום קצר – ...") נשמר כמו שהוא
         if (sm.tbl) {
           const t = sm.tbl;
           if (!t || !Array.isArray(t.grid) || !Array.isArray(t.rows) || !t.rows.length) delete sm.tbl;
@@ -492,7 +493,7 @@
     const html = open ? parasHtml(openSumParas(sm.html)) : sm.html;
     const ctl = showCtl ? `<span class="lctl" style="left:-26px;top:0"><button data-act="delsum" title="${DEL_TIP.sum}">✕</button></span>` : '';
     if (isShort(sm) && sm.tbl) return `<div class="shortbox stbox" data-si="${si}" data-xi="${xi}">${tblHtml(sm, ce)}${ctl}</div>`;
-    if (isShort(sm)) return `<div class="shortbox" data-si="${si}" data-xi="${xi}"><div class="stl">${esc(sm.name)}</div><div class="sumtext short-t" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
+    if (isShort(sm)) return `<div class="shortbox" data-si="${si}" data-xi="${xi}"><div class="stl">${esc(sm.name)}</div><div class="sumtext short-t" data-f="sum"${ce}${sm.num === 'dec' ? ' data-num="dec"' : ''}>${html}</div>${ctl}</div>`;
     return `<div class="sumbox" data-xi="${xi}"><span class="sn">${esc(sm.name)}:</span><div class="sumtext" data-f="sum"${ce}>${html}</div>${ctl}</div>`;
   }
   const slotOf = (st, sm) => (sm.at == null || sm.at > st.lines.length) ? st.lines.length : sm.at;
@@ -1010,6 +1011,10 @@
   /* ---------- תצוגה לפני הדפסה, הדפסה ישירה, ושמירה כקובץ PDF ---------- */
   const modeName = m => m === 'open' ? 'פתוח' : 'סגור';
   const nextPaint = () => new Promise(r => { let d = false; const f = () => { if (!d) { d = true; r(); } }; requestAnimationFrame(() => setTimeout(f, 30)); setTimeout(f, 250); });
+  // הנחיה להדפסה עם הגדרות מדפסת. דפדפן לא יכול לפתוח את חלון המדפסת של חלונות מתוך קוד, ולכן מסבירים את הקיצור של כרום.
+  const PRINT_HELP_RB = 'הגדרות מדפסת (חוברת, הידוק, עותקים): במקום הכפתור לוחצים <bdi dir="ltr">Ctrl+Shift+P</bdi>';
+  const PRINT_HELP_PV = '<b>להגדרות מדפסת (חוברת, הידוק, כמה עותקים):</b> לוחצים במקלדת <bdi dir="ltr"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></bdi> במקום על כפתור ההדפסה. ' +
+    'כמה עותקים: בחלון הזה העותקים עוברים למדפסת עצמה, ובדרך כלל זה מהיר יותר. אפשר גם להוריד PDF ולהדפיס ממנו כמה עותקים.';
   let PV = null;   // { bg, mode }
   function closePreview() { if (PV) { PV.bg.remove(); PV = null; document.body.classList.remove('wkv-pv-open'); } }
   function fillPreview(mode) {
@@ -1024,7 +1029,8 @@
     closePreview();
     const bg = document.createElement('div'); bg.id = 'wkv-print-host'; bg.setAttribute('role', 'dialog'); bg.setAttribute('aria-label', 'תצוגה לפני הדפסה');
     bg.innerHTML = `<div class="pv-bar"><b>תצוגה לפני הדפסה</b><span class="pv-seg"><button data-pv-mode="closed">סגור (עם תשובות)</button><button data-pv-mode="open">פתוח (לתלמיד)</button></span><span class="pv-n"></span><span class="pv-sp"></span>` +
-      `<button class="pv-main" data-pv="print">הדפסה</button><button data-pv="pdf">שמירה כ-PDF</button><button data-pv="word">הורדה לוורד</button><button data-pv="close">סגירה</button></div><div class="pv-pages"></div>`;
+      `<button class="pv-main" data-pv="print">הדפסה</button><button data-pv="pdf">שמירה כ-PDF</button><button data-pv="word">הורדה לוורד</button><button data-pv="close">סגירה</button>` +
+      `<div class="pv-help" id="wkPvHelp">${PRINT_HELP_PV}</div></div><div class="pv-pages"></div>`;
     document.body.appendChild(bg); document.body.classList.add('wkv-pv-open');
     PV = { bg, mode };
     bg.querySelectorAll('[data-pv-mode]').forEach(b => { b.onclick = () => fillPreview(b.dataset.pvMode); });
@@ -1036,16 +1042,28 @@
   }
   document.addEventListener('keydown', e => { if (PV && e.key === 'Escape') closePreview(); });
   window.addEventListener('hashchange', closePreview);
-  function printNow() {
-    // הגדרת הדף חלה רק בזמן ההדפסה הזאת, כדי לא להשפיע על הדפסות אחרות באתר
-    const st = document.createElement('style'); st.textContent = '@page{size:A4;margin:0}'; document.head.appendChild(st);
+  // מצב הדפסה: מחלקה על הגוף וגודל דף A4 בלי שוליים, רק בזמן ההדפסה, כדי לא להשפיע על הדפסות אחרות באתר.
+  // מופעל גם כשהרב מדפיס בקיצור של המערכת (Ctrl+Shift+P או Ctrl+P) בזמן שהתצוגה פתוחה, לכן דרך האירוע beforeprint ולא רק בלחיצה על הכפתור.
+  let PRINT_ST = null;
+  function printOn() {
+    if (PRINT_ST || !PV) return;
+    PRINT_ST = document.createElement('style'); PRINT_ST.textContent = '@page{size:A4;margin:0}'; document.head.appendChild(PRINT_ST);
     document.body.classList.add('wkv-printing');
-    const done = () => { document.body.classList.remove('wkv-printing'); st.remove(); window.removeEventListener('afterprint', done); };
-    window.addEventListener('afterprint', done);
-    window.print();
   }
+  function printOff() {
+    if (!PRINT_ST) return;
+    document.body.classList.remove('wkv-printing'); PRINT_ST.remove(); PRINT_ST = null;
+  }
+  window.addEventListener('beforeprint', printOn);
+  window.addEventListener('afterprint', printOff);
+  function printNow() { printOn(); window.print(); }
   // לחיצה אחת: הדף מוצג, ומיד נפתח חלון ההדפסה
   async function printMode(mode) { endTextBurst(); openPreview(mode); await nextPaint(); if (PV) printNow(); }
+  // "הדפסה עם הגדרות מדפסת": מציג את הדף ואת ההנחיה (Ctrl+Shift+P), בלי לפתוח את חלון ההדפסה הרגיל
+  function printSettings() {
+    endTextBurst(); openPreview(MODE === 'open' ? 'open' : 'closed');
+    const h = $('#wkPvHelp') || (PV && PV.bg.querySelector('.pv-help')); if (h) h.classList.add('hl');
+  }
 
   /* קובץ PDF אמיתי, נבנה כולו בדפדפן (בלי שרת ובלי ספרייה): כל עמוד מצויר ב-400 נקודות לאינץ' באותם גופנים שבמסך,
      ומעליו שכבת טקסט שקופה, כדי שאפשר יהיה לחפש ולהעתיק בעברית תקינה. */
@@ -1384,7 +1402,7 @@
         if (sm.tbl) { parts.push(tblXml(sm, open)); parts.push(P('', { line: 120 })); return; }
         const paras = sumParas(sm.html, open, true);
         parts.push(P(R(sm.name || 'סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center', before: 120 }, bx)));
-        paras.forEach((p, i) => parts.push(P(R(heNum(i + 1) + '. ', { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + p.s, Object.assign({ keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') }, bx))));
+        paras.forEach((p, i) => parts.push(P(R((sm.num === 'dec' ? String(i + 1) : heNum(i + 1)) + '. ', { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + p.s, Object.assign({ keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') }, bx))));
         if (q < shorts.length - 1) parts.push(P('', { after: 120, line: 120 }));
       });
       final = SECT_COMMON(COLS1, 'continuous');
@@ -1831,6 +1849,7 @@
     heading: '<path d="M4 5v14M12 5v14M4 12h8"/><path d="M16 9h5M18.5 9v10"/>',
     addstage: '<rect x="3" y="4" width="18" height="6" rx="1"/><path d="M3 15h10M3 19h10M18 14v6M15 17h6"/>',
     addsum: '<rect x="3" y="4" width="18" height="12" rx="1" stroke-dasharray="3 2"/><path d="M7 9h10M7 12h6M17 18v4M15 20h4"/>',
+    num: '<path d="M4 5.5l1.5-1V10M4 14.5h3l-3 4h3M10 7h10M10 13h10M10 19h10"/>',
     short: '<rect x="5" y="3" width="14" height="13" rx="0.5"/><path d="M8 8h8M8 11h6M17 18v4M15 20h4"/>',
     mishna: '<rect x="5" y="4" width="14" height="14" rx="0.5"/><path d="M8 8h8M8 11h8M8 14h5"/><path d="M12 20v3M10.5 21.5h3"/>',
     mishnaoff: '<rect x="5" y="4" width="14" height="14" rx="0.5"/><path d="M8 8h8M8 11h8M8 14h5"/><path d="M10 21.5h4"/>',
@@ -1877,6 +1896,22 @@
     const q = act === 'addstage' ? `.stage[data-si="${si + 1}"]` : (kind === 'short' ? '.shorts' : `.stage[data-si="${si}"]`);
     const el = ROOT.querySelector(q);
     if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  // סיכום קצר (לא טבלה) שבו עומד הסמן
+  function curShort() {
+    const A = ACT; if (A.kind !== 'sum' || A.si < 0 || A.si >= S.stages.length) return null;
+    const sm = S.stages[A.si].sums[A.xi];
+    return sm && isShort(sm) && !sm.tbl ? sm : null;
+  }
+  // מספור הסיכום הקצר: מספרים 1. 2. 3. או אותיות א. ב. ג. (ברירת המחדל). נשמר עם הדף
+  function toggleShortNum() {
+    if (!needEdit()) return;
+    const sm = curShort();
+    if (!sm) { toast('עומדים עם הסמן בתוך סיכום קצר, ואז לוחצים על "מספור 1. 2. 3.".', 4000); return; }
+    beforeStructural();
+    if (sm.num === 'dec') delete sm.num; else sm.num = 'dec';
+    render(); scheduleSave();
+    const bn = $('#wkNum'); if (bn) bn.classList.toggle('on', sm.num === 'dec');
   }
   /* שורה חדשה או כותרת חדשה במקום הסמן, כמו בוורד: מתחת לשורה שבה עומד הסמן (או מעליה, לפי הבחירה "מעל"),
      ואם הסמן בתיבת סיכום, במשנה, בשם הנושא או בכותרת של שלב: בהתאם למקום. */
@@ -2065,6 +2100,8 @@
     ACT = { kind, r: c.r, si: c.si, li: c.li, xi: c.xi };
     const bb = $('#wkBold');
     if (bb) { let on = false; try { on = !!el.closest('.lt, .sumtext, .stbl td') && document.queryCommandState('bold'); } catch (e) { } bb.classList.toggle('on', on); }
+    const nb = $('#wkNum');
+    if (nb) { const sm = (kind === 'sum' && ACT.si >= 0 && S.stages[ACT.si]) ? S.stages[ACT.si].sums[ACT.xi] : null; nb.classList.toggle('on', !!(sm && isShort(sm) && sm.num === 'dec')); }
     const sz = $('#wkSize');
     if (sz && document.activeElement !== sz) { const pt = Math.round(parseFloat(getComputedStyle(el).fontSize) * 72 / 96); sz.value = SIZES.indexOf(pt) >= 0 ? String(pt) : ''; }
     const ab = ROOT.querySelectorAll('[data-al-btn]');
@@ -2087,10 +2124,10 @@
           <div class="rg">${alb('r', 'alr', 'יישור לימין', 'מיישר לימין את הפסקה שבה עומד הסמן (או את כל הפסקאות שבבחירה)')}${alb('c', 'alc', 'מרכז', 'ממרכז את הפסקה שבה עומד הסמן')}${alb('l', 'all', 'יישור לשמאל', 'מיישר לשמאל את הפסקה שבה עומד הסמן')}${alb('j', 'alj', 'יישור לשני הצדדים', 'מיישר לשני הצדדים (כמו בוורד)')}</div>
           <div class="rg">${letters}</div>
           <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה במקום הסמן, מתחת לשורה שבה אתם עומדים (או מעליה, לפי הבחירה משמאל). קיצור: Enter באמצע שורה מפצל אותה', { attr: 'data-edit' })}${rb('wkAddHead', ic('heading'), 'כותרת', 'מוסיף שורת כותרת מודגשת במקום הסמן: למשל מתחת לכותרת הנושא או מעל שורה', { attr: 'data-edit' })}<div class="rb rb-seg" title="היכן תיכנס שורה או כותרת חדשה ביחס לסמן"><span class="seg"><button data-ins="below" class="on">מתחת לסמן</button><button data-ins="above">מעל הסמן</button></span><span class="rl">מקום ההוספה</span></div></div>
-          <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
+          <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
           <div class="rg rg-mode"><div class="rg-cap">מעבר בין שני הדפים</div><div class="rg-row">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}</div></div>
-          <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}</div></div>
+          <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintSet', ic('print'), 'הדפסה עם הגדרות מדפסת', 'מציג את הדף ואת ההנחיה: להגדרות מדפסת (חוברת, הידוק, כמה עותקים) לוחצים Ctrl+Shift+P', { cls: 'rb-mode' })}</div><div class="rg-help" id="wkPrintHelp">${PRINT_HELP_RB}</div></div>
           <div class="rg">${rb('wkWordC', ic('word'), 'וורד סגור', 'מוריד קובץ וורד של הדף הסגור (עם תשובות)', { cls: 'rb-big' })}${rb('wkWordO', ic('word'), 'וורד פתוח', 'מוריד קובץ וורד של הדף הפתוח (לתלמיד)', { cls: 'rb-big' })}${rb('wkPdfC', ic('pdf'), 'PDF סגור', 'מוריד קובץ PDF של הדף עם התשובות', { cls: 'rb-big' })}${rb('wkPdfO', ic('pdf'), 'PDF פתוח', 'מוריד קובץ PDF של הדף לתלמיד', { cls: 'rb-big' })}</div>
           <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
         </div>
@@ -2146,6 +2183,7 @@
     $('#wkAddStage').onclick = () => ribbonAdd('addstage');
     $('#wkAddSum').onclick = () => ribbonAdd('addsum', 'sum');
     $('#wkAddShort').onclick = () => ribbonAdd('addsum', 'short');
+    $('#wkNum').onclick = toggleShortNum;
     $('#wkMishnaOn').onclick = mishnaOn;
     $('#wkMishnaOff').onclick = mishnaOff;
     $('#wkMpR').onclick = () => mishnaPos('r');
@@ -2163,6 +2201,7 @@
     $('#wkPdfO').onclick = e => exportPdf('open', e.currentTarget);
     $('#wkPrintOpen').onclick = () => printMode('open');
     $('#wkPrintClosed').onclick = () => printMode('closed');
+    $('#wkPrintSet').onclick = printSettings;
     $('#wkInsert').onclick = () => { if (needEdit()) openInsertDialog(); };
     $('#wkSuggest').onclick = suggestLetters;
     $('#wkSaveJson').onclick = saveJson;
