@@ -24,6 +24,8 @@
     { id: 'weekly',        label: 'סיכום שבועי',      icon: 'bi-calendar-week',   group: G1, color: '#1d6fa5' },
     { id: 'tla',           label: 'תל"א',             icon: 'bi-journal-bookmark', group: G1, color: '#8a5a2b' },
     { id: 'passport',      label: 'דרכון',            icon: 'bi-passport',        group: G1, color: '#b7791f' },
+    // הגעה לתפילת שחרית: תלמיד מול פרשה, סיכום שבועי וסימנים יומיים (22/12/2026, בקשת יוסף).
+    { id: 'shacharit',     label: 'הגעה לתפילת שחרית', icon: 'bi-sunrise',         group: G1, color: '#d97706' },
     { id: 'students',      label: 'תלמידים',          icon: 'bi-people-fill',     group: G2, color: '#2b7c98' },
     // פרטי תלמידים: שם התלמיד ושמות/טלפונים/מיילים של האב והאם, קריאה בלבד (js/student-contacts.js).
     // מוצג למי שמורשה למעקב ההתנהגות (ראו auth.js).

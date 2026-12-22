@@ -10,8 +10,8 @@ window.CV3_GUIDE = {
   roles: {
     'מנהל':  { label: 'מנהל', screens: 'all' },
     'מפקח':  { label: 'מפקח', screens: 'all', note: 'צפייה בלבד — אלא אם המנהל הרחיב את ההרשאות באופן פרטני.' },
-    'מחנך':  { label: 'מחנך', screens: ['behavior', 'followup', 'attendance', 'tests', 'weekly', 'students', 'medical', 'incidents', 'forms', 'calendar', 'reports'], note: 'רואה את תלמידי כיתתו בלבד.' },
-    'מלמד':  { label: 'מלמד', screens: ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'weekly', 'passport'], note: 'רואה ומזין לתלמידי השיעורים שהוקצו לו (בלי הקצאה — לכל המכינה). מתקן ומוחק רק רישומים שהוא עצמו רשם.' },
+    'מחנך':  { label: 'מחנך', screens: ['behavior', 'followup', 'attendance', 'tests', 'weekly', 'shacharit', 'students', 'medical', 'incidents', 'forms', 'calendar', 'reports'], note: 'רואה את תלמידי כיתתו בלבד.' },
+    'מלמד':  { label: 'מלמד', screens: ['behavior', 'followup', 'attendance', 'tests', 'readassess', 'writetrack', 'weekly', 'passport', 'shacharit'], note: 'רואה ומזין לתלמידי השיעורים שהוקצו לו (בלי הקצאה — לכל המכינה). מתקן ומוחק רק רישומים שהוא עצמו רשם.' },
     'מזכירה': { label: 'מזכירה', screens: ['pettycash'], note: 'כספים בלבד.' },
   },
   common: {
@@ -193,6 +193,20 @@ window.CV3_GUIDE = {
       tips: [
         'בתצוגת הסיכום העמודה האחרונה מציגה מגמה: פס לכל אחד מ-22 השבועות.',
         'השדות זהים לחוברת הדרכון המודפסת, כדי שהמעקב והחוברת ידברו באותה שפה.',
+      ],
+    },
+    shacharit: {
+      title: 'הגעה לתפילת שחרית', icon: 'bi-sunrise',
+      intro: 'טבלה של תלמיד מול פרשה: בכל תא הסיכום השבועי של ההגעה לשחרית, ובסוף סה"כ ואחוז.',
+      steps: [
+        'בוחרים שיעור בסינון למעלה, או משאירים "כל השיעורים" (הטבלה מקובצת לפי שיעור).',
+        'לוחצים על מספר בטבלה כדי לראות את הסימנים של כל יום באותו שבוע.',
+        'מי שמורשה לכתוב יכול לשנות סימנים וסיכום, וזה נשמר.',
+        '"הוספת שבוע" פותחת עמודה חדשה: פרשה, תאריכים ומקסימום ימים.',
+      ],
+      tips: [
+        'הסיכום שנכתב ביד הוא המספר שנספר. אם הוא שונה מספירת ה-✓ בסימנים, התא צהוב ומופיע "הספירה: X".',
+        'האחוז הוא סה"כ חלקי המקסימום של השבועות שיש לתלמיד בהם שורה.',
       ],
     },
     pettycash: {
