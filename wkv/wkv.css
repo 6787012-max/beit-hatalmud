@@ -28,6 +28,9 @@
 .wkv-root .wk-seg button{border:0;background:transparent;border-radius:999px;padding:6px 14px}
 .wkv-root .wk-seg button.on{background:var(--primary,#0a4256);color:#fff}
 .wkv-root .wk-status{font-size:.82rem;color:var(--muted,#5f6f7e);min-width:90px}
+.wkv-root .wk-net{font-size:.82rem;font-weight:700;color:#7a2e00;background:#ffe9c7;border-radius:6px;padding:2px 10px;max-width:60vw;white-space:normal}
+.wkv-root .wk-net[hidden]{display:none !important}
+.wkv-root .wk-gmbar .wk-net{color:#7a2e00}
 .wkv-root .wk-hint{background:var(--accent-soft,#f3e7cf);border-bottom:1px solid #e6d3aa;padding:8px 16px;font-size:.85rem;color:#5a4318;line-height:1.6}
 .wkv-root .wk-note{background:#fff4e5;border-bottom:1px solid #f0d9b5;padding:6px 16px;font-size:.84rem;color:#7a4b00}
 .wkv-root .wk-legend{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.8rem;color:var(--muted,#5f6f7e)}
@@ -70,7 +73,7 @@
 .wkv-root .ptable td{padding:0;vertical-align:top}
 .wkv-root .phead{display:grid;grid-template-columns:40mm minmax(0,1fr) 40mm;width:150mm;max-width:none;margin-inline:calc((100% - 150mm) / 2);align-items:end;margin-bottom:5mm}
 .wkv-root .phead .w{font:400 16pt var(--wk-head);text-align:center;white-space:nowrap}
-.wkv-root .phead .c{text-align:center;font-size:6.7pt;line-height:1.35;transform:translateY(-1.4mm)}
+.wkv-root .phead .c{text-align:center;font-family:var(--wk-head);font-size:6.7pt;line-height:1.35;transform:translateY(-1.4mm)}
 /* משנה: תיבה ממורכזת ברוחב 111 מ"מ, Times New Roman 12 (כמו בקובץ של הרב) */
 .wkv-root .mishna{position:relative;border:1px solid #000;padding:2mm 4mm 2mm;margin:0 auto 5mm;line-height:1.35;font-family:"Times New Roman","Liberation Serif",serif;font-size:12pt;max-width:100%}
 .wkv-root .mishna[data-pos="r"]{margin-right:0;margin-left:auto}
@@ -122,7 +125,7 @@
 /* ===== מראה "וורד": רקע אפור, עמוד לבן, סרגל עליון וחלונית ניווט בצד ===== */
 .wkv-root.wk-ed{margin:-18px -8px 0;background:#e8e8e8;font-family:var(--ui)}
 .wkv-root .wk-top{position:sticky;top:0;z-index:20}
-.wkv-root .wk-title{display:flex;align-items:center;gap:12px;padding:5px 14px;background:#2b579a;color:#fff;font-size:.85rem;min-height:34px}
+.wkv-root .wk-title{display:flex;align-items:center;gap:12px;padding:2px 12px;background:#2b579a;color:#fff;font-size:.85rem;min-height:28px}
 .wkv-root .wk-tt{font-weight:800;font-size:.95rem}
 .wkv-root .wk-doc{opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
 .wkv-root .wk-title .wk-status{color:#dbe6f6;min-width:0}
@@ -197,12 +200,29 @@
 .wkv-root .rb-mode .rl{font-weight:800;font-size:.78rem;max-width:90px}
 .wkv-root .rb-mode-c.on{background:#ffe08a;border-color:#c9902f}
 .wkv-root .rb-mode-o.on{background:#bde7c4;border-color:#2e8b45}
-.wkv-root .wk-banner{display:flex;align-items:center;gap:10px;padding:7px 16px;background:#fff;border-bottom:2px solid #2b579a;font:600 1rem var(--ui)}
+.wkv-root .wk-banner{display:flex;align-items:center;gap:10px;padding:3px 14px;background:#fff;border-bottom:2px solid #2b579a;font:600 .95rem var(--ui)}
 .wkv-root .wk-banner .wb-l{color:#5f6f7e;font-size:.88rem}
 .wkv-root .wk-banner b{font-size:1.15rem;color:#1d3f73}
 .wkv-root .wk-banner .wk-sp{flex:1}
 .wkv-root .wk-banner .wb-mode{font-weight:800;font-size:.9rem;padding:3px 12px;border-radius:999px;background:#ffe08a}
 .wkv-root.mode-open .wk-banner .wb-mode{background:#bde7c4}
+/* לשוניות הסרגל: שורה קבועה למעלה (ביטול, חזרה, סגור/פתוח, לרשימה), ומתחתיה לשונית אחת פתוחה בכל פעם */
+.wkv-root .wk-banner .wb-edit{color:#1d3f73;background:#e8f0fb;border:1px solid #b7cdee;font:700 .8rem var(--ui);padding:2px 10px;border-radius:6px;cursor:pointer}
+.wkv-root .wk-banner .wb-edit:hover{background:#d6e5f8}
+.wkv-root .wk-quick{display:flex;align-items:center;gap:4px;background:#ececec;border-bottom:1px solid #d0d0d0;padding:2px 8px}
+.wkv-root .wk-quick .rb{flex-direction:row;min-width:0;padding:2px 8px;gap:4px}
+.wkv-root .wk-quick .rb .ri{height:20px}
+.wkv-root .wk-quick .rb .rl{max-width:none;white-space:nowrap}
+.wkv-root .wk-quick .rb-mode{min-width:0;padding:2px 10px}
+.wkv-root .wk-qsep{width:1px;align-self:stretch;background:#c8c8c8;margin:2px 6px}
+.wkv-root .wk-tabs{display:flex;gap:2px;background:#f7f7f7;border-bottom:1px solid #d0d0d0;padding:0 8px}
+.wkv-root .wk-tab{font:700 .84rem var(--ui);padding:3px 14px;border:1px solid transparent;border-bottom:0;background:transparent;color:#2b579a;cursor:pointer;border-radius:6px 6px 0 0;margin-top:3px}
+.wkv-root .wk-tab:hover{background:#e9eef6}
+.wkv-root .wk-tab.on{background:#f3f3f3;border-color:#d0d0d0;color:#1d3f73;margin-bottom:-1px;padding-bottom:4px}
+.wkv-root .wk-tabpanel{display:flex;flex-wrap:wrap;align-items:stretch;gap:2px 0}
+.wkv-root .wk-tabpanel[hidden]{display:none !important}
+.wkv-root .wk-ribbon{padding:2px 8px}
+.wkv-root .nv-ch{font:800 .78rem var(--ui);color:#7a5a10;padding:7px 8px 2px;margin-top:4px;border-top:1px solid #e3e3e3}
 /* מסך הרשימה */
 .wkv-root .wk-bigger{font-size:1.15rem!important;padding:12px 26px!important;border-radius:12px!important}
 .wkv-root .wk-sub{margin:0 4px 10px;color:#5f6f7e;font-size:.92rem}
@@ -216,7 +236,7 @@
 .wkv-root .pg .phead .w{font:400 16pt/1.15 var(--wk-head);white-space:nowrap}
 .wkv-root .pg .phead .w1{text-align:right}
 .wkv-root .pg .phead .w2{text-align:left}
-.wkv-root .pg .phead .c{text-align:center;font:400 10pt/10.7pt var(--wk-body);transform:none}
+.wkv-root .pg .phead .c{text-align:center;font:400 10pt/10.7pt var(--wk-head);transform:none}
 .wkv-root .pg .pbody{flex:1 0 auto;margin-top:4.5pt;min-height:691.9pt}
 .wkv-root .pg .pfoot{width:290.2pt;margin:18.5pt auto 0;border:.75pt solid #000;padding:1.6pt 0 1pt;text-align:center;font-size:13pt;line-height:1}
 .wkv-root .pg .pfoot .l1{line-height:18.6pt;white-space:nowrap}
@@ -256,6 +276,8 @@
 .wkv-root .pg .short-t>div{padding-inline-start:0}
 .wkv-root .pg .short-t>div::before{content:counter(shc,hebrew) ". ";position:static;font-weight:700}
 .wkv-root .short-t[data-num=dec]>div::before{content:counter(shc,decimal) "."}
+.wkv-root .short-t[data-hang]>div,.wkv-root .pg .short-t[data-hang]>div{padding-inline-start:20pt}
+.wkv-root .short-t[data-hang]>div::before,.wkv-root .pg .short-t[data-hang]>div::before{position:absolute;inset-inline-start:0}
 .wkv-root .pg .short-t[data-num=dec]>div::before{content:counter(shc,decimal) ". "}
 /* קו התשובה: גבול תחתון לכל אורך התשובה, גם על הרווחים. המילים עצמן הן רווחים ריקים ברוחב המדויק */
 .wkv-root .ans{border-bottom:1px solid #000;padding:0;margin:0}
