@@ -1,0 +1,50 @@
+// בדיקות למעקב הכתיבה: הרצה עם node --test tests/writing-track.test.js
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+function load() {
+  const window = { UI: { fullName: s => s.name } };
+  const ctx = { window, localStorage: { getItem: () => null, setItem: () => {} }, document: {} };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'writing-track.js'), 'utf8'), ctx);
+  return window.cv3WriteTrack;
+}
+const M = [
+  { id: 1, name: 'א', options: [{ k: 'g', t: 'טוב', tone: 'good' }, { k: 'm', t: 'בינוני', tone: 'mid' }, { k: 'b', t: 'חלש', tone: 'bad' }] },
+  { id: 2, name: 'ב', options: [{ k: 'g', t: 'טוב', tone: 'good' }, { k: 'b', t: 'חלש', tone: 'bad' }] },
+  { id: 3, name: 'תיאורי', options: [{ k: 'x', t: 'איקס' }] },
+];
+const plain = v => JSON.parse(JSON.stringify(v));
+
+test('ציון: ממוצע המדדים עם גוון בלבד', () => {
+  const T = load();
+  assert.strictEqual(T.scoreOf(M, { 1: 'm', 2: 'g', 3: 'x' }), 75);
+  assert.strictEqual(T.scoreOf(M, { 3: 'x' }), null);
+});
+
+test('סידור לפי שיעורים ואז לפי שם', () => {
+  const T = load();
+  const classes = [{ id: 3, name: 'שיעור ב' }, { id: 2, name: 'שיעור א' }];
+  const kids = [{ id: 10, class_id: 3, name: 'אבג' }, { id: 11, class_id: 2, name: 'תשר' }, { id: 12, class_id: 2, name: 'בגד' }, { id: 13, class_id: 99, name: 'אאא' }];
+  assert.deepStrictEqual(plain(T.orderKids(classes, kids).map(k => k.id)), [12, 11, 10]);
+});
+
+test('מפת התקדמות: טווח תאריכים, שינוי בציון וימים מאז הבדיקה', () => {
+  const T = load();
+  const rows = [
+    { id: 3, date: '2026-12-20', vals: { 1: 'g', 2: 'g', task: 'לתרגל שורה' } },
+    { id: 2, date: '2026-12-10', vals: { 1: 'b', 2: 'b' } },
+    { id: 1, date: '2026-11-01', vals: { 1: 'g' } },
+  ];
+  const p = T.progressOf(M, rows, '2026-12-01', '2026-12-31', '2026-12-27');
+  assert.strictEqual(p.count, 2);
+  assert.strictEqual(p.first, 0);
+  assert.strictEqual(p.last, 100);
+  assert.strictEqual(p.delta, 100);
+  assert.strictEqual(p.days, 7);
+  assert.strictEqual(p.task, 'לתרגל שורה');
+  assert.strictEqual(T.progressOf(M, [], '', '', '2026-12-27').count, 0);
+});

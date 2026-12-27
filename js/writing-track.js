@@ -67,6 +67,42 @@
     return parts.slice(0, 4).join(' · ') + (parts.length > 4 ? ' · ועוד ' + (parts.length - 4) : '');
   }
 
+  // ── סידור, ציון והתקדמות (פונקציות טהורות, נבדקות ב-tests/) ──
+  const ALL = 'all';
+  const SCORE = { good: 100, mid: 50, bad: 0 };
+  function scoreOf(ms, vals) {
+    const xs = [];
+    ms.forEach(m => { const t = vals && hasVal(vals[m.id]) ? toneOf(m, vals[m.id]) : null; if (t) xs.push(SCORE[t]); });
+    return xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
+  }
+  // לפי שיעורים (שם הכיתה) ובתוך השיעור לפי שם; תלמיד בלי כיתה מוכרת לא נכלל
+  function orderKids(classes, students) {
+    const rank = new Map(classes.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'he')).map((c, i) => [String(c.id), i]));
+    return students.filter(s => rank.has(String(s.class_id)))
+      .sort((a, b) => rank.get(String(a.class_id)) - rank.get(String(b.class_id)) || String(window.UI.fullName(a)).localeCompare(String(window.UI.fullName(b)), 'he'));
+  }
+  const dayDiff = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+  // rows: הדיווחים של תלמיד אחד, מהחדש לישן
+  function progressOf(ms, rows, from, to, today) {
+    const inRange = rows.filter(r => (!from || r.date >= from) && (!to || r.date <= to));
+    const scores = inRange.map(r => scoreOf(ms, r.vals)).filter(v => v !== null);
+    const lastRow = inRange[0], first = scores.length ? scores[scores.length - 1] : null, last = scores.length ? scores[0] : null;
+    const withTask = inRange.find(r => r.vals && r.vals.task);
+    return {
+      count: inRange.length,
+      from: inRange.length ? inRange[inRange.length - 1].date : null,
+      to: lastRow ? lastRow.date : null,
+      first, last,
+      delta: scores.length > 1 ? last - first : null,
+      days: rows.length ? dayDiff(rows[0].date, today) : null,
+      task: withTask ? withTask.vals.task : '',
+      taskDone: withTask ? (withTask.vals.taskDone || '') : '',
+    };
+  }
+  const TASK_DONE = [{ k: 'yes', t: 'בוצעה', tone: 'good' }, { k: 'part', t: 'בוצעה חלקית', tone: 'mid' }, { k: 'no', t: 'לא בוצעה', tone: 'bad' }];
+  const taskDoneText = k => (TASK_DONE.find(o => o.k === k) || {}).t || '';
+  const STALE_DAYS = 14;
+
   // ── עיצוב (מוזרק פעם אחת; לא נוגעים ב-main.css) ──
   function injectCss() {
     if (document.getElementById('wt-css')) return;
@@ -125,6 +161,12 @@
       '.wt-tw td:first-child,.wt-tw th:first-child{position:sticky;right:0;background:var(--card);font-weight:800;z-index:1}',
       '.wt-tw tr.go{cursor:pointer}.wt-tw tr.go:hover td{background:var(--accent-soft)}',
       '.wt-tw td.good{color:var(--g);font-weight:700}.wt-tw td.mid{color:var(--m);font-weight:700}.wt-tw td.bad{color:var(--b);font-weight:700}',
+      '.wt-grp{font-weight:800;color:var(--primary-dark);padding:8px 4px 2px;font-size:.9rem}',
+      '.wt-tw tr.grp td{background:var(--accent-soft);font-weight:800;position:static}',
+      '.wt-range{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:.84rem}',
+      '.wt-range input{border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:4px 6px;font-family:inherit}',
+      '.wt-task{width:100%;margin:10px 0 0}',
+      '.wt-prevtask{margin:0 0 10px;padding:9px 11px;border:1.5px dashed var(--primary-light);border-radius:10px;font-size:.88rem}',
       '.wt-empty{padding:34px 14px;text-align:center;color:var(--muted)}',
       '.wt-empty i{font-size:2rem;display:block;margin-bottom:8px}',
       '.wm{border:1px solid var(--line);border-radius:12px;margin-bottom:8px;background:var(--bg)}',
@@ -149,10 +191,11 @@
   // ── המסך ──
   async function renderPage(target) {
     injectCss();
-    const S = { cls: '', kids: [], rows: new Map(), metrics: [], sel: null, view: 'form', draft: {}, base: {}, editRow: null, saving: false, canWrite: !isReadonly() };
+    const S = { cls: '', kids: [], rows: new Map(), metrics: [], sel: null, view: 'form', from: '', to: '', draft: {}, base: {}, editRow: null, saving: false, canWrite: !isReadonly() };
 
     target.innerHTML = '<div class="wt"><div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button><h2>מעקב כתיבה</h2>' +
       '<div class="head-actions"><button class="btn-ghost sm" id="wtTable"><i class="bi bi-table"></i> מבט כיתתי</button> ' +
+      '<button class="btn-ghost sm" id="wtProg"><i class="bi bi-graph-up"></i> התקדמות לפי תאריכים</button> ' +
       (isAdmin() ? '<button class="btn-ghost sm" id="wtCfg"><i class="bi bi-gear"></i> מדדים</button>' : '') + '</div></div>' +
       '<div class="wt-bar"><select class="inp" id="wtClass"><option value="">בחר כיתה…</option></select></div>' +
       '<div class="wt-main"><aside class="wt-list" id="wtList"></aside><section class="wt-pane" id="wtPane"></section></div></div>';
@@ -181,9 +224,14 @@
     // כיתות: רק אלה שיש בהן תלמידים שהמשתמש רואה; כיתה אחת — נבחרת אוטומטית
     const useful = classes.filter(c => students.some(s => String(s.class_id) === String(c.id)));
     const sel = $('#wtClass');
-    sel.innerHTML = (useful.length === 1 ? '' : '<option value="">בחר כיתה…</option>') + useful.map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
+    useful.sort((a, b) => String(a.name).localeCompare(String(b.name), 'he'));
+    sel.innerHTML = (useful.length === 1 ? '' : '<option value="">בחר כיתה…</option><option value="' + ALL + '">כל השיעורים</option>') + useful.map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
+    const className = cid => (classes.find(c => String(c.id) === String(cid)) || {}).name || '';
+    // כותרת שיעור לפני התלמיד הראשון של כל שיעור, רק בתצוגת "כל השיעורים"
+    const groupBefore = i => S.cls === ALL && (i === 0 || String(S.kids[i - 1].class_id) !== String(S.kids[i].class_id)) ? className(S.kids[i].class_id) : '';
+    const groupRow = (i, cols) => { const g = groupBefore(i); return g ? '<tr class="grp"><td colspan="' + cols + '">' + esc(g) + '</td></tr>' : ''; };
     const saved = lsGet(LS_CLASS);
-    const initial = useful.length === 1 ? String(useful[0].id) : (useful.some(c => String(c.id) === saved) ? saved : '');
+    const initial = useful.length === 1 ? String(useful[0].id) : (saved === ALL || useful.some(c => String(c.id) === saved) ? saved : '');
     sel.value = initial;
 
     if (!metrics.length) {
@@ -196,11 +244,12 @@
       const list = $('#wtList');
       if (!S.cls) { list.innerHTML = ''; return; }
       const today = todayStr();
-      list.innerHTML = S.kids.map(s => {
+      list.innerHTML = S.kids.map((s, i) => {
+        const g = groupBefore(i);
         const r = rowsOf(s.id)[0];
         const done = r && r.date === today;
         const sub = r ? (done ? 'דווח היום' : 'דווח ' + (window.UI.relativeDay ? (window.UI.relativeDay(r.date) || r.date) : r.date)) : 'עדיין לא דווח';
-        return '<button type="button" class="wt-st' + (String(S.sel) === String(s.id) ? ' on' : '') + '" data-sid="' + s.id + '"><span><span class="nm">' + esc(window.UI.fullName(s)) +
+        return (g ? '<div class="wt-grp">' + esc(g) + '</div>' : '') + '<button type="button" class="wt-st' + (String(S.sel) === String(s.id) ? ' on' : '') + '" data-sid="' + s.id + '"><span><span class="nm">' + esc(window.UI.fullName(s)) +
           '</span><span class="sub">' + esc(sub) + '</span></span>' + (done ? '<i class="bi bi-check-circle-fill ok"></i>' : '<i class="bi bi-chevron-left" style="color:var(--muted)"></i>') + '</button>';
       }).join('') || '<div class="wt-empty">אין תלמידים בכיתה</div>';
     }
@@ -212,6 +261,7 @@
       if (!S.metrics.length) return;
       if (!S.cls) { pane.innerHTML = '<div class="wt-empty"><i class="bi bi-people"></i>בחר כיתה כדי להתחיל</div>'; setOpen(false); return; }
       if (S.view === 'table') { drawTable(); return; }
+      if (S.view === 'progress') { drawProgress(); return; }
       if (!S.sel) { pane.innerHTML = '<div class="wt-empty"><i class="bi bi-hand-index"></i>בחר תלמיד מהרשימה</div>'; setOpen(false); return; }
       drawForm();
     }
@@ -220,7 +270,7 @@
     function drawTable() {
       setOpen(true);
       const head = '<tr><th>תלמיד</th>' + S.metrics.map(m => '<th>' + esc(m.name) + '</th>').join('') + '<th>עודכן</th></tr>';
-      const body = S.kids.map(s => {
+      const body = S.kids.map((s, i) => {
         const rs = rowsOf(s.id), last = rs[0];
         const cells = S.metrics.map(m => {
           const r = rs.find(x => x.vals && hasVal(x.vals[m.id]) && shown(m, x.vals[m.id]).length);
@@ -229,10 +279,32 @@
           return '<td class="' + (toneOf(m, v) || '') + '">' + esc(shown(m, v).map(o => o.t).join(' / ')) +
             (t === 'up' ? ' <i class="bi bi-arrow-up-short"></i>' : t === 'down' ? ' <i class="bi bi-arrow-down-short"></i>' : '') + '</td>';
         }).join('');
-        return '<tr class="go" data-sid="' + s.id + '"><td>' + esc(window.UI.fullName(s)) + '</td>' + cells + '<td>' + (last ? esc(last.date) : '—') + '</td></tr>';
+        return groupRow(i, S.metrics.length + 2) + '<tr class="go" data-sid="' + s.id + '"><td>' + esc(window.UI.fullName(s)) + '</td>' + cells + '<td>' + (last ? esc(last.date) : '—') + '</td></tr>';
       }).join('');
       $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>מבט כיתתי</h3>' +
         '<button type="button" class="btn-ghost sm" id="wtToForm"><i class="bi bi-pencil"></i> חזרה לדיווח</button></div>' +
+        '<div class="wt-tw" style="margin-bottom:14px"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+    }
+
+    // ── מפת התקדמות: מחושבת אוטומטית מהדיווחים בטווח התאריכים ──
+    function drawProgress() {
+      setOpen(true);
+      const today = todayStr();
+      const head = '<tr><th>תלמיד</th><th>בדיקות</th><th>ציון בהתחלה</th><th>ציון אחרון</th><th>שינוי</th><th>בדיקה אחרונה</th><th>משימה אחרונה</th></tr>';
+      const body = S.kids.map((s, i) => {
+        const p = progressOf(S.metrics, rowsOf(s.id), S.from, S.to, today);
+        const stale = p.days === null || p.days > STALE_DAYS;
+        const delta = p.delta === null ? '—' : (p.delta > 0 ? '+' : '') + p.delta;
+        return groupRow(i, 7) + '<tr class="go" data-sid="' + s.id + '"><td>' + esc(window.UI.fullName(s)) + '</td><td>' + p.count + '</td><td>' +
+          (p.first === null ? '—' : p.first) + '</td><td>' + (p.last === null ? '—' : p.last) + '</td>' +
+          '<td class="' + (p.delta > 0 ? 'good' : p.delta < 0 ? 'bad' : '') + '" dir="ltr">' + delta + '</td>' +
+          '<td class="' + (stale ? 'mid' : '') + '">' + (p.days === null ? 'עוד לא נבדק' : esc(hdate(rowsOf(s.id)[0].date)) + ' · לפני ' + p.days + ' ימים') + '</td>' +
+          '<td style="white-space:normal;min-width:140px">' + esc(p.task || '—') + (p.taskDone ? ' (' + esc(taskDoneText(p.taskDone)) + ')' : '') + '</td></tr>';
+      }).join('');
+      $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>התקדמות לפי תאריכים</h3>' +
+        '<button type="button" class="btn-ghost sm" id="wtToForm"><i class="bi bi-pencil"></i> חזרה לדיווח</button></div>' +
+        '<div class="wt-range"><label>מתאריך: <input type="date" id="wtFrom" value="' + esc(S.from) + '"></label><label>עד תאריך: <input type="date" id="wtTo" value="' + esc(S.to) + '"></label>' +
+        '<span style="color:var(--muted)">ציון 0 עד 100 לפי צבעי המדדים. בדיקה ישנה מ-' + STALE_DAYS + ' ימים מסומנת.</span></div>' +
         '<div class="wt-tw" style="margin-bottom:14px"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
     }
 
@@ -254,6 +326,12 @@
       S.src = src;
       S.date = S.editRow ? S.editRow.date : today;
       S.note = S.editRow ? (S.editRow.note || '') : '';
+      const ev = (S.editRow && S.editRow.vals) || {};
+      S.task = ev.task || '';
+      S.taskDone = ev.taskDone || '';
+      // המשימה מהדיווח האחרון שלפני הנוכחי, כדי לסמן אם בוצעה
+      const prev = rs.find(r => r !== S.editRow && r.vals && r.vals.task);
+      S.prevTask = prev ? { task: prev.vals.task, date: prev.date } : null;
     }
 
     function rowHtml(m, rs) {
@@ -279,8 +357,11 @@
           return '<span class="wt-chip ' + (toneOf(m, r.vals[m.id]) || '') + '">' + esc(m.name) + ': <b>' + esc(sh.map(o => o.t).join(' / ')) + '</b></span>';
         }).join('');
         const mine = isAdmin() || (me && String(r.created_by) === String(me));
+        const sc = scoreOf(S.metrics, r.vals);
+        const task = r.vals && r.vals.task, done = r.vals && r.vals.taskDone;
         return '<details class="wt-h"><summary><b>' + esc(r.date) + '</b><span style="color:var(--muted)">' + esc(hdate(r.date) !== r.date ? hdate(r.date) : '') + '</span>' +
-          '<span style="color:var(--muted)"><i class="bi bi-person-badge"></i> ' + (window.Author ? window.Author.cell(r.created_by) : '') + '</span></summary><div class="bd">' +
+          '<span style="color:var(--muted)"><i class="bi bi-person-badge"></i> ' + (window.Author ? window.Author.cell(r.created_by) : '') + '</span>' + (sc === null ? '' : '<span class="wt-chip">ציון ' + sc + '</span>') + '</summary><div class="bd">' +
+          (done ? '<div><b>המשימה הקודמת:</b> ' + esc(taskDoneText(done)) + '</div>' : '') + (task ? '<div><b>משימה:</b> ' + esc(task) + '</div>' : '') +
           (chips || '<span style="color:var(--muted)">אין ערכים</span>') + (r.note ? '<div style="margin-top:6px"><b>הערה:</b> ' + esc(r.note) + '</div>' : '') +
           (mine && S.canWrite ? '<div style="margin-top:8px"><button type="button" class="btn-ghost sm" data-del="' + r.id + '" style="color:var(--danger)"><i class="bi bi-trash"></i> מחיקת הדיווח</button></div>' : '') + '</div></details>';
       }).join('') + '</div>';
@@ -299,7 +380,10 @@
         '<button type="button" class="btn-ghost xs" id="wtNext"' + (idx >= S.kids.length - 1 ? ' disabled' : '') + ' title="דלג לתלמיד הבא"><i class="bi bi-chevron-left"></i></button></div>' +
         '<div class="wt-meta"><span class="pre"><i class="bi bi-magic"></i> ' + esc(pre) + '</span><label>תאריך: <input type="date" id="wtDate" value="' + esc(S.date) + '"></label>' +
         '<button type="button" class="btn-ghost xs" id="wtClear">ניקוי הכול</button></div>' +
+        (S.prevTask ? '<div class="wt-prevtask"><b>המשימה מ-' + esc(S.prevTask.date) + ':</b> ' + esc(S.prevTask.task) + '<div class="wt-opts" style="margin-top:6px">' +
+          TASK_DONE.map(o => '<button type="button" class="wt-o ' + o.tone + (S.taskDone === o.k ? ' on' : '') + '" data-done="' + o.k + '" aria-pressed="' + (S.taskDone === o.k) + '">' + o.t + '</button>').join('') + '</div></div>' : '') +
         S.metrics.map(m => rowHtml(m, rs)).join('') +
+        '<input class="inp wt-task" id="wtTask" placeholder="משימה או מטלה עד הבדיקה הבאה (רשות)" value="' + esc(S.task) + '">' +
         '<textarea class="inp wt-note" id="wtNote" rows="2" placeholder="הערה חופשית (רשות)">' + esc(S.note) + '</textarea>' +
         '<div class="wt-bottom">' + (S.canWrite
           ? '<button type="button" class="btn-primary" id="wtSave"><i class="bi bi-check2-circle"></i> ' + (idx < S.kids.length - 1 ? 'שמירה והבא' : 'שמירה וסיום') + '</button>' +
@@ -314,6 +398,9 @@
       const vals = {};
       S.metrics.forEach(m => { const v = S.draft[m.id]; if (hasVal(v)) vals[m.id] = m.kind === 'multi' ? asArr(v) : asArr(v)[0]; });
       if (!Object.keys(vals).length) { window.UI.toast('נא לבחור לפחות ערך אחד', 'err'); return; }
+      const task = (($('#wtTask') || {}).value || '').trim();
+      if (task) vals.task = task;
+      if (S.taskDone) vals.taskDone = S.taskDone;
       const note = (($('#wtNote') || {}).value || '').trim();
       const date = (($('#wtDate') || {}).value || '') || todayStr();
       const rowData = { student_id: Number(s.id), date, vals, level: summarize(S.metrics, vals), note: note || null };
@@ -362,7 +449,7 @@
 
     function pickClass(cid) {
       S.cls = cid || ''; lsSet(LS_CLASS, S.cls);
-      S.kids = students.filter(s => String(s.class_id) === String(S.cls));
+      S.kids = orderKids(classes, students).filter(s => S.cls === ALL || String(s.class_id) === String(S.cls));
       S.sel = null; S.draftFor = null; S.view = 'form';
       drawList(); drawPane();
     }
@@ -375,6 +462,11 @@
       if (t.matches('tr.go')) { S.sel = t.dataset.sid; S.view = 'form'; S.draftFor = null; drawList(); drawPane(); return; }
       if (t.classList.contains('wt-o')) {
         if (!S.canWrite) return;
+        if (t.dataset.done) {
+          S.taskDone = S.taskDone === t.dataset.done ? '' : t.dataset.done;
+          t.parentNode.querySelectorAll('.wt-o').forEach(b => { const on = b.dataset.done === S.taskDone; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+          return;
+        }
         const m = S.metrics.find(x => String(x.id) === t.dataset.mid); if (!m) return;
         const k = t.dataset.k;
         if (m.kind === 'multi') {
@@ -392,6 +484,7 @@
         case 'wtSaveStay': save(false); return;
         case 'wtBack': setOpen(false); S.sel = null; S.draftFor = null; drawList(); return;
         case 'wtTable': if (!S.cls) { window.UI.toast('בחר כיתה קודם', 'err'); return; } S.view = 'table'; S.sel = null; drawList(); drawPane(); return;
+        case 'wtProg': if (!S.cls) { window.UI.toast('בחר כיתה או "כל השיעורים" קודם', 'err'); return; } S.view = 'progress'; S.sel = null; drawList(); drawPane(); return;
         case 'wtToForm': S.view = 'form'; drawPane(); setOpen(false); return;
         case 'wtCfg': editMetrics(async () => { S.metrics = await loadMetrics(false); S.draftFor = null; drawPane(); }); return;
         case 'wtClear': S.draft = {}; drawForm(); return;
@@ -402,8 +495,11 @@
       }
       if (t.dataset.del) delRow(t.dataset.del);
     });
-    root.addEventListener('input', e => { if (e.target.id === 'wtNote') S.note = e.target.value; });
-    root.addEventListener('change', e => { if (e.target.id === 'wtDate') S.date = e.target.value; });
+    root.addEventListener('input', e => { if (e.target.id === 'wtNote') S.note = e.target.value; if (e.target.id === 'wtTask') S.task = e.target.value; });
+    root.addEventListener('change', e => {
+      if (e.target.id === 'wtDate') S.date = e.target.value;
+      if (e.target.id === 'wtFrom' || e.target.id === 'wtTo') { S[e.target.id === 'wtFrom' ? 'from' : 'to'] = e.target.value; drawProgress(); }
+    });
 
     if (initial && metrics.length) pickClass(initial); else drawList();
   }
@@ -483,7 +579,7 @@
     });
   }
 
-  window.cv3WriteTrack = { render: renderPage, editMetrics, loadMetrics, trendOf, summarize };
+  window.cv3WriteTrack = { render: renderPage, editMetrics, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf };
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.writetrack = renderPage;
 })();
