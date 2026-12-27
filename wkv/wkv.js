@@ -41,6 +41,8 @@
   let saveTimer = null;
   let saving = false, pendingSave = false;
   let dirty = false;        // יש שינוי שעוד לא נשמר
+  let OPEN_SEQ = 0;         // מונה פתיחות: טעינה של דף שכבר לא רלוונטית (נבחר דף אחר, חזרו לרשימה) נזרקת
+  let SHORT_ASK = false;    // שאלת "סיכום קצר נוסף" פתוחה
   let changeSeq = 0;        // מונה שינויים, כדי לדעת אם שמירה שהסתיימה כבר ישנה
   let ACT = { si: -1, li: -1 };   // המקום שבו נמצא הסמן: שלב ושורה (לכפתורי הסרגל העליון)
   let NAVLIST = [];         // רשימת הסוגיות השמורות לחלונית הצד
@@ -218,11 +220,20 @@
   }
   const got = (rq, fn) => { rq.onsuccess = () => fn(rq.result); };
 
+  // תוכן שהגיע עם מילים שהוחלפו באותיות x בדרך (סינון האינטרנט): שתי מילים סמוכות של x בלבד, שאחת מהן באורך 3 ומעלה
+  const MASK_INSERT_MSG = 'חלק מהמילים בקטע הזה הוחלפו באותיות x בדרך למחשב, כנראה בגלל סינון האינטרנט, ולכן הוא לא הוכנס. אפשר לבחור קטע אחר, או להקליד אותו.';
+  const MASKED_MSG = 'הדף לא הגיע שלם למחשב, ולכן לא נפתח. הטקסט שלך שמור באתר. חלק מהמילים הוחלפו בדרך באותיות x, כנראה בגלל סינון האינטרנט.';
+  function isMasked(data) {
+    const re = /(?<![A-Za-z])([xX]+)((?:[\s\p{P}]|<[^>]*>)+)([xX]+)(?![A-Za-z])/gu;
+    const inStr = s => { re.lastIndex = 0; let m; while ((m = re.exec(s))) { if (m[1].length >= 3 || m[3].length >= 3) return true; } return false; };
+    const walk = v => typeof v === 'string' ? inStr(v) : (v && typeof v === 'object') ? Object.values(v).some(walk) : false;
+    return walk(data);
+  }
   // בקשה לשרת עם מהלך זמן מוגבל. מחזיר { ok, data } או { ok:false, net, code, msg }. net=true: אין רשת (לא שגיאה של הנתונים)
-  async function remote(fn) {
+  async function remote(fn, ms) {
     let t = null;
     try {
-      const r = await Promise.race([Promise.resolve(fn()), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), NET_MS); })]);
+      const r = await Promise.race([Promise.resolve(fn()), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms || NET_MS); })]);
       clearTimeout(t);
       if (r && r.error) { const m = String(r.error.message || ''); return { ok: false, code: r.error.code || '', msg: m, net: !r.error.code && NET_RE.test(m) }; }
       return { ok: true, data: (r && r.data) || [] };
@@ -231,7 +242,9 @@
   const T = () => window.sb.from('wkv_sheets');
   const RS = {
     list: owner => remote(() => T().select('id,title,updated_at').eq('owner', owner).order('updated_at', { ascending: false })),
-    get: id => remote(() => T().select('id,title,data,updated_at').eq('id', id)),
+    // שרת שהחזיר תוכן עם מילים מוחלפות: לא מתייחסים אליו כגרסה תקינה
+    get: (id, ms) => remote(() => T().select('id,title,data,updated_at').eq('id', id), ms).then(r => (r.ok && r.data[0] && isMasked(r.data[0].data)) ? { ok: false, net: false, masked: true, msg: 'masked' } : r),
+    light: id => remote(() => T().select('id,updated_at').eq('id', id)),
     insert: (id, title, data, now) => remote(() => T().insert({ id, title, data, updated_at: now }).select('id,updated_at')),
     updateIf: (id, title, data, now, base) => remote(() => T().update({ title, data, updated_at: now }).eq('id', id).eq('updated_at', base).select('id,updated_at')),
     remove: id => remote(() => T().delete().eq('id', id))
@@ -261,6 +274,7 @@
   const enqueue = (owner, kind, pg) => idbBoth((q, p) => mergeQueue(q, p, owner, kind, pg));
 
   const COPY_MARK = ' (עותק ממצב לא מקוון)';
+  const MASK_MARK = ' (עותק, חלק מהמילים הוחלפו ב-x)';
   // הדף באתר שונה ממה שהתחלנו ממנו: הגרסה של האתר נשארת, והשינוי נשמר כדף נוסף
   async function saveAsCopy(it, srv) {
     const now = new Date().toISOString(), copyId = uuid(), copyTitle = it.title + COPY_MARK;
@@ -269,14 +283,32 @@
     it.moved = { id: copyId, title: copyTitle, base: c.data[0] ? c.data[0].updated_at : now, srv, at: now };
     return 'done';
   }
+  // שינוי עם מילים מוחלפות בדרך לשרת: לא דורס את הדף באתר. נשמר כדף נוסף עם סימון, והעותק המקומי של המקור נמחק (הוא מכיל את המילים המוחלפות)
+  async function saveMaskedCopy(owner, it) {
+    const now = new Date().toISOString(), copyId = uuid(), copyTitle = it.title + MASK_MARK;
+    const c = await RS.insert(copyId, copyTitle, it.data, now);
+    if (!c.ok) return c.net ? 'net' : 'fail';
+    it.moved = { id: copyId, title: copyTitle, base: c.data[0] ? c.data[0].updated_at : now, srv: null, at: now, masked: true };
+    return 'done';   // המקור המקומי נמחק בתוך העסקה של finalize, כדי ששמירה שנכנסת בינתיים לא תקבל "לא נטען"
+  }
 
   // מבצע פריט אחד מהתור: 'done' | 'net' (אין רשת, נשארים בתור) | 'fail' (שגיאה אחרת, נשארים בתור)
   async function applyOp(owner, it) {
     if (it.kind === 'create') {
       let r = await RS.insert(it.id, it.title, it.data, it.updated_at);
       if (!r.ok && r.code === '23505') {   // כבר נוצר בניסיון קודם שנקטע
-        const g = await RS.get(it.id);
-        if (!g.ok) return g.net ? 'net' : 'fail';
+          const g = await RS.get(it.id);
+          if (g.masked) {   // השרת החזיר תוכן מוחלף: משתמשים באותו updated_at בלבד, בלי לקרוא את התוכן
+            const lt = await RS.light(it.id);
+            if (!lt.ok) return lt.net ? 'net' : 'fail';
+            if (!lt.data[0] || new Date(lt.data[0].updated_at).getTime() !== new Date(it.updated_at).getTime()) return saveAsCopy(it, null);
+            r = await RS.updateIf(it.id, it.title, it.data, new Date().toISOString(), lt.data[0].updated_at);
+            if (!r.ok) return r.net ? 'net' : 'fail';
+            if (!r.data.length) return 'net';
+            it.newBase = r.data[0].updated_at;
+            return 'done';
+          }
+          if (!g.ok) return g.net ? 'net' : 'fail';
         const srv = g.data[0];
         // מאז הניסיון שנקטע אולי ערכו כאן: מה שבתור חדש יותר ממה שהגיע לאתר
         if (srv && (srv.title !== it.title || canonJson(srv.data) !== canonJson(it.data))) {
@@ -291,11 +323,14 @@
     }
     if (it.kind === 'update') {
       const now = new Date().toISOString();
+      // תוכן עם מילים מוחלפות לא דורס את הדף באתר. העותק שנוצר כך (עם הסימון) מתעדכן רגיל
+      if (isMasked(it.data) && !String(it.title || '').endsWith(MASK_MARK)) return saveMaskedCopy(owner, it);
       const r = await RS.updateIf(it.id, it.title, it.data, now, it.base);
       if (!r.ok) return r.net ? 'net' : 'fail';
       if (r.data.length) { it.newBase = r.data[0].updated_at; return 'done'; }
       // לא עודכנה שורה: או שהדף נמחק באתר, או שמישהו שינה אותו
       const g = await RS.get(it.id);
+      if (g.masked) return saveAsCopy(it, null);   // השורה בשרת קיימת ושונה: התנגשות רגילה, בלי למחוק כלום לפני שהעותק נשמר
       if (!g.ok) return g.net ? 'net' : 'fail';
       if (!g.data.length) {   // נמחק באתר: יוצרים אותו מחדש עם השינוי
         const c = await RS.insert(it.id, it.title, it.data, now);
@@ -321,19 +356,20 @@
       if (m) {
         const srv = m.srv, title = (cur && cur.rev !== it.rev) ? cur.title + COPY_MARK : m.title;
         pages.put({ key: pageKey(owner, m.id), owner, id: m.id, title, data: latest.data, base: m.base, local_at: m.at });
-        if (cur) pages.put({ key: pageKey(owner, it.id), owner, id: it.id, title: srv.title, data: srv.data, base: srv.updated_at, local_at: srv.updated_at });
+        if (cur && srv) pages.put({ key: pageKey(owner, it.id), owner, id: it.id, title: srv.title, data: srv.data, base: srv.updated_at, local_at: srv.updated_at });
+        else if (cur) pages.delete(pageKey(owner, it.id));   // שינוי מוחלף נשמר כעותק: המקור המקומי נמחק (הוא מכיל את המילים המוחלפות)
       } else if (it.newBase) got(pages.get(pageKey(owner, it.id)), p => { if (p) { p.base = it.newBase; pages.put(p); } });
       if (!cur) return;   // נמחק מהתור בזמן השליחה (הדף נמחק)
       if ((cur.rev || 0) === (it.rev || 0)) { queue.delete(it.qid); return; }
       cur.kind = 'update'; cur.base = m ? m.base : it.newBase;
-      if (m) { cur.id = m.id; cur.title = cur.title + COPY_MARK; }
+      if (m) { cur.id = m.id; cur.title = cur.title + (m.masked ? MASK_MARK : COPY_MARK); }
       queue.put(cur);
     }));
     if (!m) return;
-    const title = latest === it || latest.rev === it.rev ? m.title : latest.title + COPY_MARK;
+    const title = latest === it || latest.rev === it.rev ? m.title : latest.title + (m.masked ? MASK_MARK : COPY_MARK);
     // הדף הפתוח בעורך מכיל את השינוי שלנו, ולכן מעכשיו הוא העותק (אחרת השמירה הבאה הייתה דורסת את האתר)
     if (CUR && CUR.id === it.id) { CUR.id = m.id; CUR.title = title; }
-    NOTICE = 'הדף השתנה באתר בזמן שעבדתם במצב לא מקוון. השינוי שלכם נשמר כדף נוסף בשם "' + m.title + '", והגרסה מהאתר נשארה כמו שהיא.';
+    NOTICE = m.masked ? 'חלק מהמילים בשינוי שלכם הוחלפו באותיות x בדרך לאתר. השינוי נשמר כדף נוסף בשם "' + m.title + '", והדף המקורי באתר לא השתנה.' : 'הדף השתנה באתר בזמן שעבדתם במצב לא מקוון. השינוי שלכם נשמר כדף נוסף בשם "' + m.title + '", והגרסה מהאתר נשארה כמו שהיא.';
   }
   async function flushOnce() {
     const owner = (await sessionOwner()).id; if (!owner) return;   // שולחים רק עם חיבור אמיתי
@@ -386,18 +422,26 @@
   function download1(uid, rows, byId) {
     if (!rows.length) return;
     BG = BG.then(async () => {
-      for (const x of rows) {
-        const g = await RS.get(x.id);
-        if (!g.ok) { if (g.net) break; continue; }
-        const row = g.data[0], was = byId.get(x.id);
-        if (!row) continue;
-        await idbBoth((queue, pages) => got(queue.getAll(), all => {
-          if (all.some(q => q.owner === uid && q.id === x.id)) return;
-          got(pages.get(pageKey(uid, x.id)), p => {
-            if (p ? (!was || p.base !== was.base || p.local_at !== was.local_at) : !!was) return;
-            pages.put({ key: pageKey(uid, x.id), owner: uid, id: x.id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
-          });
-        }));
+      // כישלון של דף לא עוצר את השאר. עוצרים אחרי 3 כישלונות רשת ברצף או בלי רשת במחשב. סבב שני אחד על מה שנכשל
+      let todo = rows, stop = false;
+      for (let round = 0; round < 2 && todo.length && !stop; round++) {
+        const failed = []; let netRun = 0;
+        for (const x of todo) {
+          if (navigator.onLine === false) { stop = true; break; }
+          const g = await RS.get(x.id);
+          if (!g.ok) { failed.push(x); netRun = g.net ? netRun + 1 : 0; if (netRun >= 3) { stop = true; break; } continue; }
+          netRun = 0;
+          const row = g.data[0], was = byId.get(x.id);
+          if (!row) continue;
+          await idbBoth((queue, pages) => got(queue.getAll(), all => {
+            if (all.some(q => q.owner === uid && q.id === x.id)) return;
+            got(pages.get(pageKey(uid, x.id)), p => {
+              if (p ? (!was || p.base !== was.base || p.local_at !== was.local_at) : !!was) return;
+              pages.put({ key: pageKey(uid, x.id), owner: uid, id: x.id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+            });
+          }));
+        }
+        todo = failed;
       }
     }).catch(e => console.warn('[wkv] download', e));
   }
@@ -427,7 +471,8 @@
       NET_OK = false; refreshNet();
       return { ok: true, offline: true, data: sortSheets(local.filter(p => !delIds.has(p.id)).map(p => ({ id: p.id, title: p.title, updated_at: p.local_at || p.base || '' }))) };
     },
-    async get(id) {
+    async get(id, opt) {
+      opt = opt || {};
       if (isLocal()) { const r = localAll().find(x => x.id === id); return r ? { ok: true, data: r.data } : { ok: false, error: 'לא נמצא' }; }
       const uid = await curOwner();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
@@ -435,18 +480,57 @@
       if (pend.some(x => x.id === id && x.kind === 'delete')) return { ok: false, error: 'לא נמצא' };
       const p = await pageGet(uid, id);
       if (p && pend.some(x => x.id === id)) return { ok: true, data: p.data };   // שינוי שמחכה לאתר: הגרסה המקומית היא העדכנית
-      const r = OFFLINE_ID ? { ok: false, net: true } : await RS.get(id);
-      if (r.ok && r.data[0]) {
-        NET_OK = true;
-        const row = r.data[0];
-        await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
-        refreshNet();
-        return { ok: true, data: row.data };
+      const mine = p && !isMasked(p.data) ? p : null;   // עותק במחשב בלי מילים מוחלפות
+      if (p) {
+        // יש עותק במחשב: בקשה אחת, ואם אין רשת פותחים את העותק
+        const r = OFFLINE_ID ? { ok: false, net: true } : await RS.get(id);
+        if (r.masked) return mine ? { ok: true, data: mine.data } : { ok: false, error: MASKED_MSG, retry: true, masked: true };
+        if (r.ok && r.data[0]) {
+          NET_OK = true;
+          const row = r.data[0];
+          await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+          refreshNet();
+          return { ok: true, data: row.data };
+        }
+        if (r.ok) { await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
+        if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
+        NET_OK = false; refreshNet();
+        if (mine) return { ok: true, data: mine.data };
+        return { ok: false, error: 'הדף שמור במחשב עם מילים שהוחלפו באותיות x, ולכן לא נפתח. נסו שוב כשהרשת תחזור', retry: true };
       }
-      if (r.ok) { if (p) await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
-      if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
+      // אין עותק במחשב: עד כמה ניסיונות (opt.tries), עם זמן שגדל והמתנה קצרה ביניהם
+      const tries = opt.tries || 3, MULT = [1, 2, 2], WAIT = [700, 2000];
+      for (let i = 0; i < tries; i++) {
+        if (i > 0) {
+          await new Promise(res => setTimeout(res, WAIT[i - 1] || 2000));
+          const o = await curOwner();
+          if (!o) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+        }
+        const r = OFFLINE_ID ? { ok: false, net: true } : await RS.get(id, NET_MS * MULT[Math.min(i, MULT.length - 1)]);
+        if (r.masked) return { ok: false, error: MASKED_MSG, retry: true, masked: true };   // בלי ניסיונות חוזרים
+        if (r.ok && r.data[0]) {
+          NET_OK = true;
+          const row = r.data[0];
+          await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+          refreshNet();
+          return { ok: true, data: row.data };
+        }
+        if (r.ok) return { ok: false, error: 'לא נמצא' };
+        if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
+        NET_OK = false; refreshNet();
+        if (navigator.onLine === false) return { ok: false, error: 'אין רשת במחשב, והדף הזה עוד לא נשמר בו', retry: true };
+        if (i === 0 && opt.open && ROOT) toast('טוען את הדף, הרשת איטית...', 6000);
+      }
+      // כל הניסיונות נכשלו: בקשה קלה בלי תוכן, כדי לדעת אם האתר עונה
+      const lt = await RS.light(id);
+      if (lt.ok) {
+        NET_OK = true; refreshNet();
+        if (lt.data[0]) return { ok: false, error: 'הדף לא הגיע למחשב. הטקסט שלך שמור באתר.', retry: true };
+        return { ok: false, error: 'לא נמצא' };
+      }
+      if (!lt.net) return { ok: false, error: lt.msg || 'שגיאה' };
       NET_OK = false; refreshNet();
-      return p ? { ok: true, data: p.data } : { ok: false, error: 'אין חיבור לאתר, והדף הזה לא נשמר במחשב' };
+      return { ok: false, error: 'האתר לא ענה בזמן. כדאי לנסות שוב בעוד רגע', retry: true };
     },
     async create(title, data) {
       if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: new Date().toISOString() }); localPut(arr); return { ok: true, id }; }
@@ -513,7 +597,7 @@
     const cur = CUR, snap = JSON.parse(JSON.stringify(S));
     try {
       // דף שהוא עותק של התנגשות שומר על הסימון בשם, כדי שלא יהיו שני דפים עם אותו שם
-      const title = recordTitle(snap) + (String(cur.title || '').endsWith(COPY_MARK) ? COPY_MARK : '');
+      const title = recordTitle(snap) + ([COPY_MARK, MASK_MARK].find(m => String(cur.title || '').endsWith(m)) || '');
       let r;
       const sentId = cur.id;
       if (!cur.id) {
@@ -1276,7 +1360,7 @@
     bg.querySelector('#wkCancel').onclick = close;
     bg.addEventListener('click', e => { if (e.target === bg) close(); });
 
-    let rec = null, segs = [], seq = 0;
+    let rec = null, segs = [], seq = 0, maskedSel = false, maskedMsg = '';
     const sel = bg.querySelector('#wkBook'), mas = bg.querySelector('#wkMas');
     const pl = bindPlace(mas, sel, shas, place.mas, place.ch);
     const loadSel = async () => {
@@ -1337,7 +1421,10 @@
         else { b = Math.min(all.length - 1, a + 9); note = ' "עד איפה" ריק, ולכן לא ייכנס הכול. לפרק שלם מסמנים "כל הפרק".'; }
       }
       segs = all.slice(a, b + 1);
-      count.textContent = 'ייכנסו ' + segs.length + ' קטעים.' + note;
+      const bad = segs.find(s => isMasked(s.text));   // קטע עם מילים מוחלפות: לא מכניסים כלום, ואומרים מאיזה דף
+      maskedSel = !!bad;
+      maskedMsg = bad ? MASK_INSERT_MSG + ' הקטע המוחלף בדף ' + bad.daf + '.' : '';
+      count.textContent = maskedSel ? maskedMsg : 'ייכנסו ' + segs.length + ' קטעים.' + note;
       const prev = segs.map(s => '<p>' + (q && s.text.indexOf(q) !== -1 ? esc(s.text).split(esc(q)).join('<mark>' + esc(q) + '</mark>') : esc(s.text)) + '</p>');
       bg.querySelector('#wkPrev').innerHTML = segs.length ? `<div style="font-size:.8rem;color:#5f6f7e">${segs.length} קטעים · ${esc(segs[0].daf)} עד ${esc(segs[segs.length - 1].daf)}</div>` + prev.join('') : '<p>אין קטעים לטווח הזה.</p>';
     }
@@ -1353,6 +1440,7 @@
     };
 
     bg.querySelector('#wkOk').onclick = () => {
+      if (maskedSel && segs.length) { toast(maskedMsg, 9000); return; }
       if (!segs.length) { toast('אין טקסט לטווח שנבחר.'); return; }
       beforeStructural();
       const pickSt = bg.querySelector('#wkStage').value;
@@ -1865,11 +1953,17 @@
       if (seen.has(key)) return;
       seen.add(key); pick.push(x);
     });
-    const out = [];
-    for (const x of pick) {
-      const g = await Store.get(x.id);
+    const out = [], miss = [];
+    let netMiss = 0;
+    for (let i = 0; i < pick.length; i++) {
+      // אחרי שניים שנכשלו מכישלון רשת עוצרים, כדי לא להמתין על כל הרשימה. דף עם מילים מוחלפות לא נספר לעצירה
+      if (netMiss >= 2) { miss.push(...pick.slice(i).map(x => x.title || x.id)); break; }
+      const g = await Store.get(pick[i].id);
       if (g.ok && g.data) out.push(normalize(JSON.parse(JSON.stringify(g.data))));
+      else { miss.push(pick[i].title || pick[i].id); if (!g.masked) netMiss++; }
     }
+    // דף עם מילים מוחלפות לא ייטען לעולם בלי לשנות את האתר: שואלים אם להכין את החוברת בלעדיו
+    if (miss.length && (await askTwo('לא נטענו: ' + miss.join(', ') + '. להכין את החוברת בלעדיהן?', 'ביטול', 'להכין בלעדיהן'))) throw new Error('החוברת לא הוכנה.');
     if (!out.length) throw new Error('אין עדיין סוגיות שמורות');
     return out;
   }
@@ -2136,6 +2230,7 @@
   function setMode(m) { MODE = m; render(); }
 
   function showEditor(data, rec) {
+    OPEN_SEQ++;   // טעינה שעוד ממתינה לא תחליף את העורך הזה
     // הטיימר של הסוגיה הקודמת מתבטל: הוא לא ימשיך לכתוב את התוכן החדש לרשומה הלא נכונה
     clearTimeout(saveTimer); saveTimer = null;
     clearTimeout(txtTimer); txtTimer = null; TXT_BASE = null;
@@ -2186,11 +2281,28 @@
     if (dirty) return confirm('השמירה לא הצליחה. לעבור בכל זאת ולוותר על השינוי האחרון?');
     return true;
   }
+  // פתיחת דף: כישלון שאפשר לנסות שוב מציג "נסה שוב"; שאר הכישלונות כמו היום (alert). מחזיר את הדף, או null.
+  // אם בזמן הטעינה עברו למסך אחר, או נבחר דף אחר (seq השתנה), התשובה נזרקת בשקט ולא נשאלת שאלה על דף שכבר לא רלוונטי
+  async function getPage(id, pre, seq = OPEN_SEQ) {
+    const here = () => seq === OPEN_SEQ && ROOT && ROOT.isConnected && ROOT.querySelector('.wkv-root');
+    for (;;) {
+      const g = await Store.get(id, { open: true });
+      if (!here()) return null;
+      if (g.ok) return g;
+      if (!g.retry) { alert(pre + g.error); return null; }
+      const again = await askTwo(pre + g.error, 'נסה שוב', 'ביטול');
+      if (!again || !here()) return null;
+    }
+  }
   async function openFromNav(id) {
-    if (CUR && CUR.id === id) return;
+    const seq = ++OPEN_SEQ;   // פתיחה חדשה מבטלת טעינה קודמת שעוד ממתינה
+    if (CUR && CUR.id === id) return;   // חזרה לדף הנוכחי מבטלת את הטעינה שמחכה
     if (!(await flush())) return;
-    const g = await Store.get(id);
-    if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+    if (seq !== OPEN_SEQ) return;
+    const g = await getPage(id, 'לא הצלחתי לפתוח: ');
+    if (!g || seq !== OPEN_SEQ) return;
+    if (!(await flush())) return;   // מה שהוקלד בדף הנוכחי בזמן ההמתנה נשמר לפני המעבר
+    if (seq !== OPEN_SEQ) return;
     dirty = false;
     const row = NAVLIST.find(x => x.id === id);
     showEditor(g.data, { id, title: row ? row.title : '' });
@@ -2437,10 +2549,23 @@
   function curPlace() { const p = parseTitle((S && S.chapter) || ''); return { mas: p.mas, ch: p.ch <= MAX_CH ? p.ch : 1 }; }
 
   // הוספת שלב או סיכום (לשלב שבו עומד הסמן)
-  function ribbonAdd(act, kind) {
+  function ribbonAdd(act, kind, si0) {
     if (!needEdit()) return;
+    // סיכום קצר שני: שואלים לפני שמשנים משהו (בלי רישום בביטול). "להשאיר" רק גולל לקיים. לא חוסמים
+    if (act === 'addsum' && kind === 'short' && si0 === undefined && S.stages.some(s => s.sums.some(isShort))) {
+      if (SHORT_ASK) return;   // לחיצה כפולה: שאלה אחת בלבד
+      const S0 = S, si1 = curSi();
+      SHORT_ASK = true;
+      askTwo('כבר יש סיכום קצר בדף הזה. להוסיף עוד אחד?', 'להשאיר כמו שהוא', 'להוסיף עוד אחד').then(keep => {
+        SHORT_ASK = false;
+        if (S !== S0 || view !== 'editor' || !ROOT || !S.stages[si1]) return;   // הדף הוחלף בזמן השאלה
+        if (keep) { const el = ROOT.querySelector('.shorts'); if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+        ribbonAdd(act, kind, si1);
+      });
+      return;
+    }
     beforeStructural();
-    const si = curSi(), st = S.stages[si];
+    const si = si0 !== undefined ? si0 : curSi(), st = S.stages[si];
     if (act === 'addsum') { resolveSlots(st); st.sums.push(newSum(st, kind || 'sum')); }
     else if (act === 'addstage') { S.stages.splice(si + 1, 0, newStage()); ACT.si = si + 1; }
     render(); scheduleSave();
@@ -2848,8 +2973,12 @@
     return useExisting ? { id } : { copy: true };
   }
   async function openRecord(id) {
-    const g = await Store.get(id);
-    if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+    const seq = ++OPEN_SEQ;
+    const g = await getPage(id, 'לא הצלחתי לפתוח: ');
+    if (!g || seq !== OPEN_SEQ) return;
+    if (!(await flush())) return;   // מה שהוקלד בדף הנוכחי בזמן ההמתנה נשמר לפני המעבר
+    if (seq !== OPEN_SEQ) return;
+    dirty = false;
     showEditor(g.data, { id, title: recordTitle(g.data) });
   }
   async function openJsonFile(f) {
@@ -2878,6 +3007,7 @@
 
   /* ---------- רשימת הדפים השמורים ---------- */
   async function showList() {
+    OPEN_SEQ++;   // טעינה של דף שעוד ממתינה לא תחזיר את העורך אחרי החזרה לרשימה
     view = 'list'; S = null; CUR = null;
     ROOT.innerHTML = `<div class="wkv-root"><header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם</h1><span class="wk-net" id="wkNet" hidden></span><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header><div class="wk-list">
       <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
@@ -2929,19 +3059,20 @@
   async function rowAction(a, id, list) {
     const row = list.find(x => x.id === id);
     if (a === 'open') {
-      const g = await Store.get(id);
-      if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+      const seq = ++OPEN_SEQ;
+      const g = await getPage(id, 'לא הצלחתי לפתוח: ');
+      if (!g || seq !== OPEN_SEQ) return;
       showEditor(g.data, { id, title: row.title });
     } else if (a === 'rename') {
-      const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+      const g = await getPage(id, 'לא הצלחתי לפתוח: '); if (!g) return;
       const data = normalize(copyOf(g.data));
       const v = await titleDialog(data); if (!v) return;
       applyTitleToData(data, v);
-      const u = await Store.update(id, recordTitle(data), data);
+      const u = await Store.update(id, recordTitle(data) + ([COPY_MARK, MASK_MARK].find(m => String(row.title || '').endsWith(m)) || ''), data);
       if (!u.ok) { alert('השינוי לא נשמר: ' + u.error); return; }
       toast(v.msg || 'הכותרת עודכנה.', v.msg ? 6000 : 2600); showList();
     } else if (a === 'dup') {
-      const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לשכפל: ' + g.error); return; }
+      const g = await getPage(id, 'לא הצלחתי לשכפל: '); if (!g) return;
       const c = await Store.create(row.title + ' (העתק)', g.data);
       if (!c.ok) { alert('השכפול נכשל: ' + c.error); return; }
       toast('נוצר עותק.'); showList();
@@ -2988,5 +3119,5 @@
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.wkv = mount;
   // שכבת המצב הלא מקוון: לבדיקות בלבד (המסך לא צריך אותה מבחוץ)
-  window.__wkvOffline = { Store, idle: () => BG, flush: syncNow, flushOnce, runFlush, applyOp, RS, ownerId, queueOf, pagesOf, pageGet, idbOpen, owner: () => OWNER, netOk: () => NET_OK, notice: () => NOTICE, setNetMs: v => { NET_MS = v; } };
+  window.__wkvOffline = { isMasked, Store, idle: () => BG, flush: syncNow, flushOnce, runFlush, applyOp, RS, ownerId, queueOf, pagesOf, pageGet, idbOpen, owner: () => OWNER, netOk: () => NET_OK, notice: () => NOTICE, setNetMs: v => { NET_MS = v; } };
 })();
