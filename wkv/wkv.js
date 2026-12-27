@@ -1263,6 +1263,9 @@
       <label>פרק</label><select id="wkBook"></select>
       <label>מאיפה (מילים מתחילת הקטע)</label><input id="wkFrom" placeholder="למשל: השור">
       <label>עד איפה (מילים מסוף הקטע)</label><input id="wkTo" placeholder="למשל: כהרי הבור">
+      <div class="wk-daf"><span><label for="wkDafFrom">או: מדף</label><select id="wkDafFrom"><option value="">לא נבחר</option></select></span><span><label for="wkDafTo">עד דף</label><select id="wkDafTo"><option value="">לא נבחר</option></select></span></div>
+      <label class="wk-check"><input type="checkbox" id="wkWhole"> כל הפרק</label>
+      <div class="wk-count" id="wkCount"></div>
       <label>שלב שאליו מוסיפים את השורות</label><select id="wkStage">${stagesOpts}<option value="new">+ שלב חדש בסוף הדף</option></select>
       <label>סימון מילה בתוך הקטע שנבחר</label><input id="wkSearch" placeholder="מילה שתסומן בתצוגה המקדימה (לא מחפש בפרק)">
       <div class="wk-prev" id="wkPrev">בחרו פרק כדי לראות את הטקסט.</div>
@@ -1279,11 +1282,15 @@
     const loadSel = async () => {
       const my = ++seq;
       rec = null; segs = [];
+      bg.querySelector('#wkCount').textContent = '';
       bg.querySelector('#wkPrev').innerHTML = '<p>טוען את הפרק...</p>';
       const got = await loadChapter(+sel.value, mas.value);
       if (my !== seq) return;   // בינתיים נבחר פרק אחר
       rec = got;
       if (!rec) { bg.querySelector('#wkPrev').innerHTML = '<p>לא הצלחתי לטעון את הפרק. נסו שוב.</p>'; return; }
+      const keys = [], opts = ['<option value="">לא נבחר</option>'];
+      allSegs().forEach(sg => { const k = sg.dafNum + sg.amud; if (keys.indexOf(k) < 0) { keys.push(k); opts.push(`<option value="${k}">${esc(heNum(sg.dafNum))} ${sg.amud === 'a' ? 'ע"א' : 'ע"ב'}</option>`); } });
+      bg.querySelector('#wkDafFrom').innerHTML = bg.querySelector('#wkDafTo').innerHTML = opts.join('');
       update();
     };
     sel.onchange = loadSel;
@@ -1310,19 +1317,40 @@
       const all = allSegs();
       const from = clean(bg.querySelector('#wkFrom').value), to = clean(bg.querySelector('#wkTo').value);
       const q = clean(bg.querySelector('#wkSearch').value);
-      let a = from ? findIdx(all, from, 0) : 0;
-      let b = -1;
-      if (a >= 0 && to) { b = findIdx(all, to, a); }
-      else if (a >= 0) b = Math.min(all.length - 1, a + 9);
-      if (a < 0) { segs = []; bg.querySelector('#wkPrev').innerHTML = '<p>לא נמצא "' + esc(from) + '" בפרק.</p>'; return; }
-      // "עד איפה" שלא נמצא: לא מכניסים קטע אחד בשקט, אלא מודיעים
-      if (to && b < 0) { segs = []; bg.querySelector('#wkPrev').innerHTML = '<p>לא נמצא "' + esc(to) + '" אחרי "' + esc(from) + '" בפרק.</p>'; return; }
-      if (b < 0) b = a;
+      const whole = bg.querySelector('#wkWhole').checked;
+      const dFrom = bg.querySelector('#wkDafFrom').value, dTo = bg.querySelector('#wkDafTo').value;
+      ['#wkFrom', '#wkTo', '#wkDafFrom', '#wkDafTo'].forEach(s => { bg.querySelector(s).disabled = whole; });
+      const count = bg.querySelector('#wkCount');
+      const fail = msg => { segs = []; count.textContent = 'לא ייכנס כלום.'; bg.querySelector('#wkPrev').innerHTML = '<p>' + msg + '</p>'; };
+      let a = 0, b = all.length - 1, note = '';
+      if (!whole) {
+        const keyOf = sg => sg.dafNum + sg.amud;
+        const lo = dFrom ? all.findIndex(sg => keyOf(sg) === dFrom) : 0;
+        let hi = all.length - 1;
+        if (dTo) while (hi >= 0 && keyOf(all[hi]) !== dTo) hi--;
+        if (lo < 0 || hi < lo) return fail('"עד דף" נמצא לפני "מדף".');
+        a = from ? findIdx(all, from, lo) : lo;
+        if (a < 0 || a > hi) return fail('לא נמצא "' + esc(from) + '" בפרק.');
+        // "עד איפה" שלא נמצא: לא מכניסים קטע אחד בשקט, אלא מודיעים
+        if (to) { b = findIdx(all, to, a); if (b < 0 || b > hi) return fail('לא נמצא "' + esc(to) + '" אחרי "' + esc(from) + '" בפרק.'); }
+        else if (dTo) b = hi;
+        else { b = Math.min(all.length - 1, a + 9); note = ' "עד איפה" ריק, ולכן לא ייכנס הכול. לפרק שלם מסמנים "כל הפרק".'; }
+      }
       segs = all.slice(a, b + 1);
+      count.textContent = 'ייכנסו ' + segs.length + ' קטעים.' + note;
       const prev = segs.map(s => '<p>' + (q && s.text.indexOf(q) !== -1 ? esc(s.text).split(esc(q)).join('<mark>' + esc(q) + '</mark>') : esc(s.text)) + '</p>');
       bg.querySelector('#wkPrev').innerHTML = segs.length ? `<div style="font-size:.8rem;color:#5f6f7e">${segs.length} קטעים · ${esc(segs[0].daf)} עד ${esc(segs[segs.length - 1].daf)}</div>` + prev.join('') : '<p>אין קטעים לטווח הזה.</p>';
     }
     ['#wkFrom', '#wkTo', '#wkSearch'].forEach(s => bg.querySelector(s).addEventListener('input', update));
+    bg.querySelector('#wkWhole').onchange = update;
+    bg.querySelector('#wkDafTo').onchange = update;
+    bg.querySelector('#wkDafFrom').onchange = () => {
+      // בחירת "מדף" בלבד: עד סוף אותו עמוד, עד שבוחרים "עד דף" אחר
+      const f0 = bg.querySelector('#wkDafFrom'), t0 = bg.querySelector('#wkDafTo');
+      if (f0.value && (!t0.value || t0.selectedIndex < f0.selectedIndex)) t0.value = f0.value;
+      if (!f0.value) t0.value = '';
+      update();
+    };
 
     bg.querySelector('#wkOk').onclick = () => {
       if (!segs.length) { toast('אין טקסט לטווח שנבחר.'); return; }
@@ -1784,7 +1812,8 @@
     const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
     const noB = '<w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/></w:tcBorders>';
     const cell = (w, inner) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${noB}<w:vAlign w:val="center"/></w:tcPr>${inner}</w:tc>`;
-    const wd = 2000, mid = CW - 2 * wd, TW = CW;
+    // עמודות הצד צרות ככל שהמילים מאפשרות, כדי ששם הנושא לא יישבר. מילים ארוכות שהרב כתב: הרוחב הקודם
+    const wd = Math.max((S.hw1 || 'וקשרתם').length, (S.hw2 || 'וכתבתם').length) <= 7 ? 1240 : 2000, mid = CW - 2 * wd, TW = CW;
     const sup = { sz: 20, font: HEAD_FONT };
     const c = P(R(S.chapter, sup), { jc: 'center' }) + P(R(`נושא ${topicNum(S.number)} – ${S.title}`, sup), { jc: 'center' });
     const word = (t, jc) => P(R(t, { font: HEAD_FONT, sz: 32 }), { jc });
