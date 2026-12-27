@@ -122,7 +122,7 @@
 /* ===== מראה "וורד": רקע אפור, עמוד לבן, סרגל עליון וחלונית ניווט בצד ===== */
 .wkv-root.wk-ed{margin:-18px -8px 0;background:#e8e8e8;font-family:var(--ui)}
 .wkv-root .wk-top{position:sticky;top:0;z-index:20}
-.wkv-root .wk-title{display:flex;align-items:center;gap:12px;padding:5px 14px;background:#2b579a;color:#fff;font-size:.85rem;min-height:34px}
+.wkv-root .wk-title{display:flex;align-items:center;gap:12px;padding:2px 12px;background:#2b579a;color:#fff;font-size:.85rem;min-height:28px}
 .wkv-root .wk-tt{font-weight:800;font-size:.95rem}
 .wkv-root .wk-doc{opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
 .wkv-root .wk-title .wk-status{color:#dbe6f6;min-width:0}
@@ -197,12 +197,29 @@
 .wkv-root .rb-mode .rl{font-weight:800;font-size:.78rem;max-width:90px}
 .wkv-root .rb-mode-c.on{background:#ffe08a;border-color:#c9902f}
 .wkv-root .rb-mode-o.on{background:#bde7c4;border-color:#2e8b45}
-.wkv-root .wk-banner{display:flex;align-items:center;gap:10px;padding:7px 16px;background:#fff;border-bottom:2px solid #2b579a;font:600 1rem var(--ui)}
+.wkv-root .wk-banner{display:flex;align-items:center;gap:10px;padding:3px 14px;background:#fff;border-bottom:2px solid #2b579a;font:600 .95rem var(--ui)}
 .wkv-root .wk-banner .wb-l{color:#5f6f7e;font-size:.88rem}
 .wkv-root .wk-banner b{font-size:1.15rem;color:#1d3f73}
 .wkv-root .wk-banner .wk-sp{flex:1}
 .wkv-root .wk-banner .wb-mode{font-weight:800;font-size:.9rem;padding:3px 12px;border-radius:999px;background:#ffe08a}
 .wkv-root.mode-open .wk-banner .wb-mode{background:#bde7c4}
+/* לשוניות הסרגל: שורה קבועה למעלה (ביטול, חזרה, סגור/פתוח, לרשימה), ומתחתיה לשונית אחת פתוחה בכל פעם */
+.wkv-root .wk-banner .wb-edit{color:#1d3f73;background:#e8f0fb;border:1px solid #b7cdee;font:700 .8rem var(--ui);padding:2px 10px;border-radius:6px;cursor:pointer}
+.wkv-root .wk-banner .wb-edit:hover{background:#d6e5f8}
+.wkv-root .wk-quick{display:flex;align-items:center;gap:4px;background:#ececec;border-bottom:1px solid #d0d0d0;padding:2px 8px}
+.wkv-root .wk-quick .rb{flex-direction:row;min-width:0;padding:2px 8px;gap:4px}
+.wkv-root .wk-quick .rb .ri{height:20px}
+.wkv-root .wk-quick .rb .rl{max-width:none;white-space:nowrap}
+.wkv-root .wk-quick .rb-mode{min-width:0;padding:2px 10px}
+.wkv-root .wk-qsep{width:1px;align-self:stretch;background:#c8c8c8;margin:2px 6px}
+.wkv-root .wk-tabs{display:flex;gap:2px;background:#f7f7f7;border-bottom:1px solid #d0d0d0;padding:0 8px}
+.wkv-root .wk-tab{font:700 .84rem var(--ui);padding:3px 14px;border:1px solid transparent;border-bottom:0;background:transparent;color:#2b579a;cursor:pointer;border-radius:6px 6px 0 0;margin-top:3px}
+.wkv-root .wk-tab:hover{background:#e9eef6}
+.wkv-root .wk-tab.on{background:#f3f3f3;border-color:#d0d0d0;color:#1d3f73;margin-bottom:-1px;padding-bottom:4px}
+.wkv-root .wk-tabpanel{display:flex;flex-wrap:wrap;align-items:stretch;gap:2px 0}
+.wkv-root .wk-tabpanel[hidden]{display:none !important}
+.wkv-root .wk-ribbon{padding:2px 8px}
+.wkv-root .nv-ch{font:800 .78rem var(--ui);color:#7a5a10;padding:7px 8px 2px;margin-top:4px;border-top:1px solid #e3e3e3}
 /* מסך הרשימה */
 .wkv-root .wk-bigger{font-size:1.15rem!important;padding:12px 26px!important;border-radius:12px!important}
 .wkv-root .wk-sub{margin:0 4px 10px;color:#5f6f7e;font-size:.92rem}

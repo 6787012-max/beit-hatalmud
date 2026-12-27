@@ -117,7 +117,7 @@
   function oldRecordTitle(d) {
     return clean((d.chapter || '') + ' ' + (d.number ? 'נושא ' + d.number + "'" : '') + ' ' + (d.title || '')) || 'סוגיה ללא שם';
   }
-  window.__wkvTitles = { recordTitle, oldRecordTitle, topicNum, numStore, gem };
+  window.__wkvTitles = { recordTitle, oldRecordTitle, topicNum, numStore, gem, parseTitle, sortSheets, splitNumberInput, resolveNumberInput, applyTitleToData };
 
   /* ---------- שכבת שמירה: ענן (wkv_sheets) או localStorage במצב הדגמה ---------- */
   function localAll() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { return []; } }
@@ -828,6 +828,8 @@
         render(); if (list.length) focusLine(c.si, Math.max(0, c.li - 1), c.r); scheduleSave();
       }
     }
+    const nEl = e.target.closest && e.target.closest('[data-f="number"]');
+    if (nEl && e.key === 'Enter') { e.preventDefault(); applyNumberField(nEl); nEl.blur(); return; }
     if (e.target.closest('[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]') && e.key === 'Enter') e.preventDefault();
   }
   function onPaste(e) {
@@ -837,6 +839,8 @@
     const txt = (e.clipboardData || window.clipboardData).getData('text/plain');
     const single = el.closest('[data-f="line"],[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
     document.execCommand('insertText', false, single ? txt.replace(/\s*\n\s*/g, ' ') : txt);
+    // הדבקה בשדה המספר: מפרקים מיד ("נושא ה - ..." נכנס למספר ולשם), כי ההדבקה היא הקלט המלא
+    if (el.dataset.f === 'number') setTimeout(() => applyNumberField(el), 0);
   }
   function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b || MODE === 'open') return;
@@ -1765,7 +1769,13 @@
     const r = await Store.list();
     if (!ROOT || !ROOT.contains(box) || view !== 'editor') return;
     NAVLIST = r.ok ? r.data : [];
-    let h = NAVLIST.map(x => `<button class="nv-item${CUR && CUR.id === x.id ? ' on' : ''}" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc(x.title)}</button>`).join('');
+    // מקובצים לפי פרק: כותרת פרק קטנה, ובכל שורה רק "נושא ..." (בלי לחזור על שם הפרק)
+    let h = '', lastCh = null;
+    NAVLIST.forEach(x => {
+      const p = parseTitle(x.title);
+      if (p.ch !== lastCh) { lastCh = p.ch; h += `<div class="nv-ch">${esc(p.ch < UNKNOWN_NO ? p.chapterText : 'אחר')}</div>`; }
+      h += `<button class="nv-item${CUR && CUR.id === x.id ? ' on' : ''}" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc(p.topicText || x.title)}</button>`;
+    });
     if (CUR && !CUR.id) h = `<button class="nv-item on" disabled>${esc(recordTitle(S))} (טרם נשמרה)</button>` + h;
     box.innerHTML = h || '<div class="nv-empty">אין עדיין סוגיות שמורות.</div>';
     box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openFromNav(b.dataset.id));
@@ -1805,6 +1815,7 @@
     dirty = false;
     showEditor(newSugyaData(v.chapter, v.number, v.title), { id: null, title: '' });
     scheduleSave();   // הדף החדש נשמר מיד, עם הכותרות שנבחרו
+    if (v.msg) toast(v.msg, 6000);
   }
   // "סוגיה חדשה": שואלים איזה פרק ואיזה נושא, ואז נפתח דף חדש עם הכותרות האלה
   function newSugyaDialog() {
@@ -1829,20 +1840,142 @@
       d.addEventListener('click', e => { if (e.target === d) done(null); });
       d.querySelector('#wkNsOk').onclick = () => {
         const n = +chSel.value;
-        done({ chapter: `פרק ${heNum(n)}'`, number: numStore(no.value), title: clean(d.querySelector('#wkNsTitle').value) });
+        const titleIn = clean(d.querySelector('#wkNsTitle').value);
+        const rr = resolveNumberInput(no.value, titleIn);
+        done({ chapter: `פרק ${heNum(n)}'`, number: rr.num === null ? '' : numStore(rr.num), title: rr.title !== null ? rr.title : titleIn, msg: rr.msg });
       };
       no.focus();
     });
   }
+  // חלון "עריכת כותרת": פרק, מספר נושא, שם הנושא והמילים בשני הצדדים. מחזיר את הערכים, או null בביטול
+  function titleDialog(cur) {
+    return new Promise(res => {
+      const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
+      d.innerHTML = `<div class="wk-modal"><h3>עריכת כותרת</h3>
+        <div style="font-size:.88rem;color:#5f6f7e">השינוי נשמר מיד, ואפשר לבטל אותו עם Ctrl+Z.</div>
+        <label for="wkTdCh">פרק</label><input id="wkTdCh" value="${esc(cur.chapter || '')}">
+        <label for="wkTdNo">מספר הנושא (למשל ה' או י"ח)</label><input id="wkTdNo" value="${esc(topicNum(cur.number))}">
+        <label for="wkTdTi">שם הנושא</label><input id="wkTdTi" value="${esc(cur.title === DEFAULT_TITLE ? '' : (cur.title || ''))}">
+        <label for="wkTdH1">מילה בצד ימין (בדרך כלל וקשרתם)</label><input id="wkTdH1" value="${esc(cur.hw1 || 'וקשרתם')}">
+        <label for="wkTdH2">מילה בצד שמאל (בדרך כלל וכתבתם)</label><input id="wkTdH2" value="${esc(cur.hw2 || 'וכתבתם')}">
+        <div class="wk-actions" style="margin-top:12px"><button class="wk-ok" id="wkTdOk">שמירה</button><button id="wkTdCancel">ביטול</button></div></div>`;
+      document.body.appendChild(d);
+      const done = v => { d.remove(); res(v); };
+      d.querySelector('#wkTdCancel').onclick = () => done(null);
+      d.addEventListener('click', e => { if (e.target === d) done(null); });
+      d.querySelector('#wkTdOk').onclick = () => {
+        const ti = clean(d.querySelector('#wkTdTi').value);
+        const rr = resolveNumberInput(d.querySelector('#wkTdNo').value, ti);
+        done({
+          chapter: clean(d.querySelector('#wkTdCh').value),
+          number: rr.num === null ? cur.number : rr.num,
+          title: rr.title !== null ? rr.title : ti,
+          hw1: clean(d.querySelector('#wkTdH1').value) || 'וקשרתם',
+          hw2: clean(d.querySelector('#wkTdH2').value) || 'וכתבתם',
+          msg: rr.msg
+        });
+      };
+      d.querySelector('#wkTdCh').focus();
+    });
+  }
+  // עריכת כותרת מתוך העורך: נרשם בביטול/חזרה, ונשמר כמו כל שינוי
+  async function editTitleInEditor() {
+    if (!needEdit() || !S) return;
+    const v = await titleDialog(S);
+    if (!v) return;
+    beforeStructural();
+    applyTitleToData(S, v);
+    render(); updateRecordName(); fillNav(); scheduleSave();
+    if (v.msg) toast(v.msg, 6000);
+  }
+
+  /* ---------- פרק ונושא: פירוק כותרת הדף, ופירוק הקלט של שדה המספר ---------- */
+  const UNKNOWN_NO = 999;                // "לא ידוע": מסודר בסוף, תחת "אחר"
+  const ORD_CH = { 'ראשון': 1, 'שני': 2, 'שלישי': 3, 'רביעי': 4, 'חמישי': 5, 'שישי': 6, 'ששי': 6, 'שביעי': 7, 'שמיני': 8, 'תשיעי': 9, 'עשירי': 10 };
+  // ערך של מספר פרק (1-10): באותיות (ב', ב) או במילים (שני). 0 = לא מספר פרק
+  function chapterVal(tok) {
+    const c = numCore(tok);
+    if (Object.prototype.hasOwnProperty.call(ORD_CH, c)) return ORD_CH[c];
+    if (!/^[א-ת]{1,2}$/.test(c)) return 0;
+    const v = gem(c); return v >= 1 && v <= 10 ? v : 0;
+  }
+  // ערך של מספר נושא (1-999): ה', י"ח, קכ"ג, או אות בודדת. 0 = לא מספר נושא
+  function topicVal(tok) {
+    const c = numCore(tok);
+    if (!/^[א-ת]{1,4}$/.test(c)) return 0;
+    const v = gem(c); return v >= 1 && v <= 999 ? v : 0;
+  }
+  // כותרת דף: "פרק X ... נושא Y ..." כאשר שם הפרק יכול להופיע אחרי המספר ("פרק שני – כיצד הרגל נושא ד' ...")
   function parseTitle(title) {
-    const m = /פרק\s+([^\s]+)\s+נושא\s+([^\s]+)/.exec(title || '');
-    return { ch: m ? gem(m[1]) : 999, no: m ? gem(m[2]) : 999 };
+    const s = clean(title || '');
+    const mc = /^פרק\s+([^\s–—\-־:]+)/.exec(s);
+    const ch = mc ? chapterVal(mc[1]) : 0;
+    const from = mc ? mc[0].length : 0;
+    const mt = /(?:^|\s)נושא\s+([^\s–—\-־:]+)/.exec(s.slice(from));
+    const no = mt ? topicVal(mt[1]) : 0;
+    const topicAt = mt ? from + mt.index + mt[0].indexOf('נושא') : -1;
+    return {
+      ch: ch || UNKNOWN_NO, no: no || UNKNOWN_NO,
+      chapterText: topicAt >= 0 ? s.slice(0, topicAt).replace(/[\s–—\-־:]+$/, '') : s,
+      topicText: topicAt >= 0 ? s.slice(topicAt) : ''
+    };
+  }
+  // שדה המספר: "נושא ה - צרורות" → מספר "ה" ושם "צרורות". מספר = אות/אותיות עם גרש, או אות בודדת, או מופרד במקף
+  function splitNumberInput(raw) {
+    const t = clean(raw || '').replace(/^נושא\s+/, '');
+    if (!t) return { num: '', rest: '' };
+    const m = /^([א-ת'׳"״]+)(\s*[-–—־:]\s*|\s+)([\s\S]*)$/.exec(t);
+    if (m && topicVal(m[1]) && (/['׳"״]/.test(m[1]) || /[-–—־:]/.test(m[2]) || numCore(m[1]).length === 1)) {
+      return { num: m[1], rest: clean(m[3]) };
+    }
+    if (topicVal(t)) return { num: t, rest: '' };
+    return { num: '', rest: t };
+  }
+  const DEFAULT_TITLE = 'כותרת הסוגיה';
+  const titleIsEmpty = t => !clean(t || '') || clean(t) === DEFAULT_TITLE;
+  // מה נכנס לאן אחרי שהקלט של המספר נבדק. num=null: המספר לא משתנה. title=null: השם לא משתנה.
+  // שם שכבר מולא לא נדרס: השם החדש נשאר בהודעה, כדי שהרב יעתיק אותו בעצמו.
+  function resolveNumberInput(raw, curTitle) {
+    if (!clean(raw || '')) return { num: '', title: null, msg: '' };
+    const r = splitNumberInput(raw);
+    const num = r.num ? r.num : null;
+    if (!r.rest) return { num, title: null, msg: '' };
+    if (titleIsEmpty(curTitle)) return { num, title: r.rest, msg: '' };
+    return { num, title: null, msg: 'השם "' + r.rest + '" לא נכנס, כי לנושא כבר יש שם. אפשר להעתיק אותו בחלון "עריכת כותרת".' };
+  }
+  // מציג בכל מקום את המספר והשם שב-S (כותרת העמוד, כל העותקים)
+  function syncHeadFields() {
+    if (!ROOT || !S) return;
+    ROOT.querySelectorAll('#wkSheet [data-f="number"]').forEach(o => { o.textContent = topicNum(S.number); });
+    ROOT.querySelectorAll('#wkSheet [data-f="title"]').forEach(o => { o.textContent = S.title; });
+  }
+  // קלט בשדה המספר נבדק כשיוצאים מהשדה (או מודבקים, או Enter), לא באמצע ההקלדה
+  function applyNumberField(el) {
+    if (!S || !el || el.dataset.f !== 'number' || MODE === 'open') return;
+    const r = resolveNumberInput(el.textContent, S.title);
+    if (r.num === null && r.title === null) {
+      if (r.msg) toast(r.msg, 6000);
+      syncHeadFields();
+      return;
+    }
+    noteTextChange();
+    if (r.num !== null) S.number = numStore(r.num);
+    if (r.title !== null) S.title = r.title;
+    syncHeadFields(); updateRecordName(); scheduleSave();
+    if (r.msg) toast(r.msg, 6000);
+  }
+  function onFocusOutNumber(e) { if (e.target && e.target.dataset && e.target.dataset.f === 'number') applyNumberField(e.target); }
+  // מחיל ערכים מחלון "עריכת כותרת" על אובייקט סוגיה (S, או רשומה שנטענה מהשרת)
+  function applyTitleToData(obj, v) {
+    obj.chapter = v.chapter || obj.chapter;
+    obj.number = v.number === null || v.number === undefined ? obj.number : numStore(v.number);
+    obj.title = v.title;
+    obj.hw1 = v.hw1; obj.hw2 = v.hw2;
   }
   // רשימה מסודרת לפי פרק ונושא (ואחר כך לפי זמן עדכון)
   function sortSheets(arr) {
     return arr.slice().sort((a, b) => { const x = parseTitle(a.title), y = parseTitle(b.title); return x.ch - y.ch || x.no - y.no || (b.updated_at || '').localeCompare(a.updated_at || ''); });
   }
-
   /* ---------- כפתורי הסרגל העליון (בסגנון וורד) ---------- */
   const ICONS = {
     addline: '<path d="M3 6h18M3 11h9M3 16h9"/><path d="M18 12v8M14 16h8"/>',
@@ -1883,7 +2016,7 @@
 
   const curSi = () => (ACT.si >= 0 && ACT.si < S.stages.length) ? ACT.si : S.stages.length - 1;
   const needEdit = () => { if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return false; } return true; };
-  function curChapterNum() { const m = /פרק\s+([^\s]+)/.exec((S && S.chapter) || ''); const n = m ? gem(m[1]) : 1; return n >= 1 && n <= 10 ? n : 1; }
+  function curChapterNum() { const n = parseTitle((S && S.chapter) || '').ch; return n >= 1 && n <= 10 ? n : 1; }
 
   // הוספת שלב או סיכום (לשלב שבו עומד הסמן)
   function ribbonAdd(act, kind) {
@@ -2109,6 +2242,19 @@
     ab.forEach(b => b.classList.toggle('on', b.dataset.alBtn === cur));
   });
 
+  // הלשונית שפתוחה בסרגל. נזכרת בין כניסות (במחשב הזה)
+  const RIBBON_TABS = ['edit', 'add', 'file'];
+  function getRibbonTab() {
+    try { const t = localStorage.getItem('wkv-ribbon-tab'); return RIBBON_TABS.indexOf(t) >= 0 ? t : 'edit'; } catch (e) { return 'edit'; }
+  }
+  function setRibbonTab(name) {
+    if (!ROOT) return;
+    const on = RIBBON_TABS.indexOf(name) >= 0 ? name : 'edit';
+    ROOT.querySelectorAll('.wk-tab').forEach(b => { const yes = b.dataset.tab === on; b.classList.toggle('on', yes); b.setAttribute('aria-selected', yes ? 'true' : 'false'); });
+    ROOT.querySelectorAll('.wk-tabpanel').forEach(p => { p.hidden = p.dataset.tab !== on; });
+    try { localStorage.setItem('wkv-ribbon-tab', on); } catch (e) { }
+  }
+
   function editorShell() {
     const letters = LETTERS.filter(Boolean).map(k => `<button class="rb rb-k" data-edit data-k="${k}" title="מחליף את האות של השורה שבה עומד הסמן: ${LETTER_NAMES[k]}"><span class="ri"><b>${k}</b></span><span class="rl">${LETTER_NAMES[k]}</span></button>`).join('');
     const sizes = SIZES.map(n => `<option value="${n}">${n}</option>`).join('');
@@ -2117,27 +2263,45 @@
     return `<div class="wkv-root mode-closed wk-ed" id="wkRoot">
       <div class="wk-top">
         <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
-        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
+        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><button class="wk-tbtn wb-edit" id="wkEditTitle" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים של הדף">עריכת כותרת</button><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
+        <div class="wk-quick" role="toolbar" aria-label="פעולות תמידיות">
+          ${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}
+          <span class="wk-qsep" aria-hidden="true"></span>
+          ${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}
+          <span class="wk-sp"></span>
+          ${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}
+        </div>
+        <div class="wk-tabs" role="tablist" aria-label="לשוניות הסרגל">
+          <button class="wk-tab" role="tab" data-tab="edit" id="wkTabEdit">עריכה</button>
+          <button class="wk-tab" role="tab" data-tab="add" id="wkTabAdd">הוספה</button>
+          <button class="wk-tab" role="tab" data-tab="file" id="wkTabFile">הדפסה וקבצים</button>
+        </div>
         <div class="wk-ribbon" role="toolbar">
-          <div class="rg">${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}</div>
+        <div class="wk-tabpanel" data-tab="edit" id="wkPanelEdit" role="tabpanel">
           <div class="rg">${rb('wkBold', ic('bold'), 'מודגש', 'מדגיש את הטקסט המסומן (קיצור: Ctrl+B). בסיכום: מודגש = קבוע, נשאר גם בדף הפתוח', { attr: 'data-edit' })}<div class="rb rb-sel" title="גודל הגופן של הטקסט המסומן, או של השורה שבה עומד הסמן"><span class="ri"><select id="wkSize" data-edit><option value="">גודל</option>${sizes}</select></span><span class="rl">גודל גופן</span></div></div>
           <div class="rg">${alb('r', 'alr', 'יישור לימין', 'מיישר לימין את הפסקה שבה עומד הסמן (או את כל הפסקאות שבבחירה)')}${alb('c', 'alc', 'מרכז', 'ממרכז את הפסקה שבה עומד הסמן')}${alb('l', 'all', 'יישור לשמאל', 'מיישר לשמאל את הפסקה שבה עומד הסמן')}${alb('j', 'alj', 'יישור לשני הצדדים', 'מיישר לשני הצדדים (כמו בוורד)')}</div>
           <div class="rg">${letters}</div>
           <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה במקום הסמן, מתחת לשורה שבה אתם עומדים (או מעליה, לפי הבחירה משמאל). קיצור: Enter באמצע שורה מפצל אותה', { attr: 'data-edit' })}${rb('wkAddHead', ic('heading'), 'כותרת', 'מוסיף שורת כותרת מודגשת במקום הסמן: למשל מתחת לכותרת הנושא או מעל שורה', { attr: 'data-edit' })}<div class="rb rb-seg" title="היכן תיכנס שורה או כותרת חדשה ביחס לסמן"><span class="seg"><button data-ins="below" class="on">מתחת לסמן</button><button data-ins="above">מעל הסמן</button></span><span class="rl">מקום ההוספה</span></div></div>
+        </div>
+        <div class="wk-tabpanel" data-tab="add" id="wkPanelAdd" role="tabpanel">
           <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
-          <div class="rg rg-mode"><div class="rg-cap">מעבר בין שני הדפים</div><div class="rg-row">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}</div></div>
+        </div>
+        <div class="wk-tabpanel" data-tab="file" id="wkPanelFile" role="tabpanel">
           <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintSet', ic('print'), 'הדפסה עם הגדרות מדפסת', 'מציג את הדף ואת ההנחיה: להגדרות מדפסת (חוברת, הידוק, כמה עותקים) לוחצים Ctrl+Shift+P', { cls: 'rb-mode' })}</div><div class="rg-help" id="wkPrintHelp">${PRINT_HELP_RB}</div></div>
           <div class="rg">${rb('wkWordC', ic('word'), 'וורד סגור', 'מוריד קובץ וורד של הדף הסגור (עם תשובות)', { cls: 'rb-big' })}${rb('wkWordO', ic('word'), 'וורד פתוח', 'מוריד קובץ וורד של הדף הפתוח (לתלמיד)', { cls: 'rb-big' })}${rb('wkPdfC', ic('pdf'), 'PDF סגור', 'מוריד קובץ PDF של הדף עם התשובות', { cls: 'rb-big' })}${rb('wkPdfO', ic('pdf'), 'PDF פתוח', 'מוריד קובץ PDF של הדף לתלמיד', { cls: 'rb-big' })}</div>
-          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
+          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}</div>
+        </div>
         </div>
       </div>
       <div class="wk-intro" id="wkIntro" style="${introOk ? 'display:none' : ''}">
         <div class="wk-intro-l"><b>איך עובדים כאן?</b>
           <div>1. <b>לפתוח נושא:</b> לוחצים על שם הנושא ברשימה שבצד ימין, או על "סוגיה חדשה".</div>
           <div>2. <b>לכתוב:</b> לוחצים על הטקסט בדף וכותבים. לוחצים על הריבוע הקטן כדי להחליף אות. הכול נשמר לבד. Ctrl+Z מבטל, Ctrl+Y מחזיר, Ctrl+S שומר.</div>
-          <div>3. <b>להוריד וורד:</b> לוחצים על "וורד סגור" או על "וורד פתוח" למעלה. כל לחיצה מורידה קובץ אחד. כך גם "PDF סגור" ו"PDF פתוח".</div>
-          <div>4. <b>להדפיס:</b> לוחצים על "הדפסת סגור" או על "הדפסת פתוח". הדף מוצג, וחלון ההדפסה נפתח מיד.</div>
+          <div>3. <b>להוריד וורד:</b> בלשונית <b>"הדפסה וקבצים"</b> לוחצים על "וורד סגור" או על "וורד פתוח". כל לחיצה מורידה קובץ אחד. כך גם "PDF סגור" ו"PDF פתוח".</div>
+          <div>4. <b>להדפיס:</b> בלשונית <b>"הדפסה וקבצים"</b> לוחצים על "הדפסת סגור" או על "הדפסת פתוח". הדף מוצג, וחלון ההדפסה נפתח מיד.</div>
+          <div>5. <b>לשנות כותרת:</b> לוחצים על <b>"עריכת כותרת"</b> ליד שם הסוגיה הפתוחה, או על "שינוי שם" ברשימה. שם, פרק ומספר נושא, ושתי המילים בצדדים.</div>
+          <div>6. <b>לוח הכלים:</b> הכלים מחולקים ללשוניות: <b>עריכה</b> (מודגש, גודל, יישור, אותיות, שורה חדשה), <b>הוספה</b> (שלב, סיכומים, משנה, הכנסת גמרא), <b>הדפסה וקבצים</b>. "ביטול", "חזרה", סגור/פתוח ו"לרשימה" תמיד למעלה.</div>
           <details><summary>עוד הסברים</summary><div class="wk-more">עורכים בלשונית <b>סגור</b>. <b>בסיכום:</b> טקסט <b>מודגש</b> = קבוע, נשאר גם בפתוח. טקסט <b>רגיל (צבוע בצהוב)</b> = תשובה, בפתוח הוא הופך לקו. ריבוע במסגרת מקווקות = הצעה שעוד לא אושרה. <b>Enter</b> בשורת גמרא מפצל אותה במקום הסמן.</div></details>
         </div>
         <button class="wk-ok2" id="wkIntroOk">הבנתי</button>
@@ -2168,10 +2332,19 @@
     sheet.addEventListener('keydown', onKeyDown);
     sheet.addEventListener('paste', onPaste);
     sheet.addEventListener('click', onClick);
+    sheet.addEventListener('focusout', onFocusOutNumber);
     sheet.addEventListener('mousedown', startMishnaDrag);
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
     // לחיצה על כפתור בסרגל לא לוקחת את הסמן מהטקסט (חוץ מתיבת הבחירה של הגודל)
-    ROOT.querySelectorAll('.wk-ribbon button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
+    ROOT.querySelectorAll('.wk-top button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
+    ROOT.querySelectorAll('.wk-tab').forEach(b => b.onclick = () => setRibbonTab(b.dataset.tab));
+    setRibbonTab(getRibbonTab());
+    // חלונית הניווט נצמדת מתחת לסרגל העליון בגובהו האמיתי (הסרגל משתנה לפי הלשונית ורוחב המסך)
+    const topBar = ROOT.querySelector('.wk-top'), navBox = ROOT.querySelector('.wk-nav');
+    const fitNav = () => { if (topBar && navBox) { navBox.style.top = topBar.offsetHeight + 'px'; navBox.style.maxHeight = 'calc(100vh - ' + topBar.offsetHeight + 'px)'; } };
+    fitNav();
+    if (topBar && window.ResizeObserver) new ResizeObserver(fitNav).observe(topBar);
+    $('#wkEditTitle').onclick = editTitleInEditor;
     $('#wkBold').onclick = doBold;
     $('#wkUndo').onclick = undo;
     $('#wkRedo').onclick = redo;
@@ -2308,7 +2481,7 @@
       h += `<div class="wk-row" data-id="${esc(x.id)}">
         <span class="wk-t">${esc(x.title)}</span>
         <span class="wk-d">${x.updated_at ? esc(new Date(x.updated_at).toLocaleDateString('he-IL')) : ''}</span>
-        <button data-a="open">פתח</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
+        <button data-a="open">פתח</button><button data-a="rename" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים">שינוי שם</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
     });
     box.innerHTML = h;
     box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => rowAction(b.dataset.a, b.closest('.wk-row').dataset.id, r.data));
@@ -2318,6 +2491,7 @@
     if (!v) return;
     showEditor(newSugyaData(v.chapter, v.number, v.title), { id: null, title: '' });
     scheduleSave();
+    if (v.msg) toast(v.msg, 6000);
   }
 
   async function rowAction(a, id, list) {
@@ -2326,6 +2500,14 @@
       const g = await Store.get(id);
       if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
       showEditor(g.data, { id, title: row.title });
+    } else if (a === 'rename') {
+      const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
+      const data = normalize(copyOf(g.data));
+      const v = await titleDialog(data); if (!v) return;
+      applyTitleToData(data, v);
+      const u = await Store.update(id, recordTitle(data), data);
+      if (!u.ok) { alert('השינוי לא נשמר: ' + u.error); return; }
+      toast(v.msg || 'הכותרת עודכנה.', v.msg ? 6000 : 2600); showList();
     } else if (a === 'dup') {
       const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לשכפל: ' + g.error); return; }
       const c = await Store.create(row.title + ' (העתק)', g.data);
