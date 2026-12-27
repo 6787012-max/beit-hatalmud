@@ -117,7 +117,7 @@
   function oldRecordTitle(d) {
     return clean((d.chapter || '') + ' ' + (d.number ? 'נושא ' + d.number + "'" : '') + ' ' + (d.title || '')) || 'סוגיה ללא שם';
   }
-  window.__wkvTitles = { recordTitle, oldRecordTitle, topicNum, numStore, gem, parseTitle, sortSheets, splitNumberInput, resolveNumberInput, applyTitleToData };
+  window.__wkvTitles = { recordTitle, oldRecordTitle, topicNum, numStore, gem };
 
   /* ---------- שכבת שמירה: ענן (wkv_sheets) או localStorage במצב הדגמה ---------- */
   function localAll() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { return []; } }
@@ -128,257 +128,39 @@
   async function ownerId() {
     try { const s = await window.sb.auth.getSession(); return s && s.data && s.data.session ? s.data.session.user.id : null; } catch (e) { return null; }
   }
-  /* ---------- מצב לא מקוון: עותק במחשב (IndexedDB), תור שינויים, וסנכרון כשהרשת חוזרת ----------
-     כל כתיבה נשמרת קודם במחשב, ורק אחר כך נשלחת לאתר. שינוי שלא הגיע לאתר נשאר בתור (גם אחרי סגירת הדפדפן).
-     עדכון נשלח עם תנאי: רק אם הדף באתר עדיין באותה גרסה (updated_at). אם לא, השינוי נשמר כדף נוסף ולא דורס. */
-  let NET_MS = 8000;                       // בקשה שלא חוזרת אחרי זמן כזה נחשבת "אין רשת"
-  const NET_RE = /fetch|network|timeout|load failed|aborted|offline|failed to/i;
-  let IDB_P = null, NET_OK = true, NOTICE = '', OWNER = null, flushing = false, SYNC_IV = null;
-  const uuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() :
-    'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
-  function idbOpen() {
-    if (IDB_P) return IDB_P;
-    IDB_P = new Promise((res, rej) => {
-      const r = indexedDB.open('wkv-offline', 1);
-      r.onupgradeneeded = () => {
-        const db = r.result;
-        if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'key' });
-        if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'qid', autoIncrement: true });
-      };
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => { IDB_P = null; rej(r.error); };
-    });
-    return IDB_P;
-  }
-  async function idbRun(store, mode, fn) {
-    const db = await idbOpen();
-    return new Promise((res, rej) => {
-      const tx = db.transaction(store, mode);
-      const rq = fn(tx.objectStore(store));
-      let out;
-      if (rq) rq.onsuccess = () => { out = rq.result; };
-      tx.oncomplete = () => res(out);
-      tx.onerror = () => rej(tx.error);
-      tx.onabort = () => rej(tx.error);
-    });
-  }
-  const pageKey = (owner, id) => owner + '|' + id;
-  const pagesOf = async owner => (await idbRun('pages', 'readonly', st => st.getAll()) || []).filter(p => p.owner === owner);
-  const pageGet = async (owner, id) => (await idbRun('pages', 'readonly', st => st.get(pageKey(owner, id)))) || null;
-  const pagePut = rec => idbRun('pages', 'readwrite', st => st.put(rec));
-  const pageDel = (owner, id) => idbRun('pages', 'readwrite', st => st.delete(pageKey(owner, id)));
-  const queueOf = async owner => ((await idbRun('queue', 'readonly', st => st.getAll())) || []).filter(q => q.owner === owner).sort((a, b) => a.qid - b.qid);
-  const queueAdd = item => idbRun('queue', 'readwrite', st => st.add(item));
-  const queueDel = qid => idbRun('queue', 'readwrite', st => st.delete(qid));
-  const queuePut = item => idbRun('queue', 'readwrite', st => st.put(item));
-
-  // בקשה לשרת עם מהלך זמן מוגבל. מחזיר { ok, data } או { ok:false, net, code, msg }. net=true: אין רשת (לא שגיאה של הנתונים)
-  async function remote(fn) {
-    let t = null;
-    try {
-      const r = await Promise.race([Promise.resolve(fn()), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), NET_MS); })]);
-      clearTimeout(t);
-      if (r && r.error) { const m = String(r.error.message || ''); return { ok: false, code: r.error.code || '', msg: m, net: !r.error.code && NET_RE.test(m) }; }
-      return { ok: true, data: (r && r.data) || [] };
-    } catch (e) { clearTimeout(t); return { ok: false, msg: String(e && e.message || e), net: true }; }
-  }
-  const T = () => window.sb.from('wkv_sheets');
-  const RS = {
-    list: owner => remote(() => T().select('id,title,updated_at').eq('owner', owner).order('updated_at', { ascending: false })),
-    get: id => remote(() => T().select('id,title,data,updated_at').eq('id', id)),
-    insert: (id, title, data, now) => remote(() => T().insert({ id, title, data, updated_at: now }).select('id,updated_at')),
-    updateIf: (id, title, data, now, base) => remote(() => T().update({ title, data, updated_at: now }).eq('id', id).eq('updated_at', base).select('id,updated_at')),
-    remove: id => remote(() => T().delete().eq('id', id))
-  };
-  async function setBase(owner, id, base) { const p = await pageGet(owner, id); if (p) { p.base = base; await pagePut(p); } }
-
-  // התור: שינוי חדש של דף שכבר ממתין מעדכן את הפריט הקיים (לא מוסיף שני עדכונים סותרים)
-  async function enqueue(owner, kind, pg) {
-    const now = new Date().toISOString();
-    const mine = (await queueOf(owner)).filter(x => x.id === pg.id);
-    if (kind === 'delete') {
-      for (const x of mine) await queueDel(x.qid);
-      // דף שמעולם לא הגיע לאתר: אין מה למחוק שם
-      if (mine.some(x => x.kind === 'create')) return;
-      await queueAdd({ owner, kind: 'delete', id: pg.id, title: '', data: null, base: pg.base || null, at: now });
-      return;
-    }
-    const cur = mine.find(x => x.kind === 'create' || x.kind === 'update');
-    if (cur) { cur.title = pg.title; cur.data = pg.data; cur.at = now; await queuePut(cur); return; }
-    await queueAdd({ owner, kind, id: pg.id, title: pg.title, data: pg.data, base: pg.base || null, updated_at: pg.updated_at || now, at: now });
-  }
-
-  // מבצע פריט אחד מהתור: 'done' | 'net' (אין רשת, נשארים בתור) | 'fail' (שגיאה אחרת, נשארים בתור)
-  async function applyOp(owner, it) {
-    if (it.kind === 'create') {
-      let r = await RS.insert(it.id, it.title, it.data, it.updated_at);
-      if (!r.ok && r.code === '23505') {   // כבר נוצר בניסיון קודם שנקטע: לוקחים את הגרסה של השרת
-        const g = await RS.get(it.id);
-        if (!g.ok) return g.net ? 'net' : 'fail';
-        r = { ok: true, data: g.data };
-      }
-      if (!r.ok) return r.net ? 'net' : 'fail';
-      await setBase(owner, it.id, r.data[0] ? r.data[0].updated_at : it.updated_at);
-      return 'done';
-    }
-    if (it.kind === 'update') {
-      const now = new Date().toISOString();
-      const r = await RS.updateIf(it.id, it.title, it.data, now, it.base);
-      if (!r.ok) return r.net ? 'net' : 'fail';
-      if (r.data.length) { await setBase(owner, it.id, r.data[0].updated_at); return 'done'; }
-      // לא עודכנה שורה: או שהדף נמחק באתר, או שמישהו שינה אותו
-      const g = await RS.get(it.id);
-      if (!g.ok) return g.net ? 'net' : 'fail';
-      if (!g.data.length) {   // נמחק באתר: יוצרים אותו מחדש עם השינוי
-        const c = await RS.insert(it.id, it.title, it.data, now);
-        if (!c.ok) return c.net ? 'net' : 'fail';
-        await setBase(owner, it.id, c.data[0] ? c.data[0].updated_at : now);
-        NOTICE = 'הדף נמחק באתר בינתיים. יצרנו אותו מחדש עם השינוי שלכם.';
-        return 'done';
-      }
-      // שונה באתר: הגרסה של האתר נשארת כמו שהיא, והשינוי שלכם נשמר כדף נוסף
-      const srv = g.data[0], copyId = uuid(), copyTitle = it.title + ' (עותק ממצב לא מקוון)';
-      const c = await RS.insert(copyId, copyTitle, it.data, now);
-      if (!c.ok) return c.net ? 'net' : 'fail';
-      await pagePut({ key: pageKey(owner, copyId), owner, id: copyId, title: copyTitle, data: it.data, base: c.data[0] ? c.data[0].updated_at : now, local_at: now });
-      await pagePut({ key: pageKey(owner, it.id), owner, id: it.id, title: srv.title, data: srv.data, base: srv.updated_at, local_at: srv.updated_at });
-      NOTICE = 'הדף השתנה באתר בזמן שעבדתם במצב לא מקוון. השינוי שלכם נשמר כדף נוסף בשם "' + copyTitle + '", והגרסה מהאתר נשארה כמו שהיא.';
-      return 'done';
-    }
-    if (it.kind === 'delete') {
-      const r = await RS.remove(it.id);
-      return r.ok ? 'done' : (r.net ? 'net' : 'fail');
-    }
-    return 'done';
-  }
-  async function flushOnce() {
-    const owner = await ownerId(); if (!owner) return;
-    for (;;) {
-      const q = await queueOf(owner); if (!q.length) break;
-      const res = await applyOp(owner, q[0]);
-      if (res === 'done') { NET_OK = true; await queueDel(q[0].qid); continue; }
-      if (res === 'net') NET_OK = false;
-      break;
-    }
-  }
-  // סנכרון אחד בכל זמן, גם בין לשוניות פתוחות (נעילה של הדפדפן). לשונית שמסנכרנת כבר: השנייה מחכה לתור
-  async function runFlush() {
-    if (flushing) return;
-    flushing = true;
-    try { await flushOnce(); } catch (e) { NET_OK = false; console.warn('[wkv] sync', e); }
-    finally { flushing = false; }
-    refreshNet();
-  }
-  function flush() {
-    if (isLocal()) return Promise.resolve();
-    if (navigator.locks && navigator.locks.request) return navigator.locks.request('wkv-sync', { ifAvailable: true }, lock => lock ? runFlush() : null);
-    return runFlush();
-  }
-  // מציג בשורת הסטטוס: אין רשת, או כמה שינויים מחכים לאתר. והודעה חד-פעמית אם היה קונפליקט
-  async function refreshNet() {
-    const el = document.getElementById('wkNet');
-    let n = 0;
-    try { if (OWNER) n = (await queueOf(OWNER)).length; } catch (e) { }
-    if (el) {
-      const txt = !NET_OK ? 'אין רשת. ממשיכים לעבוד, הכול נשמר במחשב הזה ויעלה לאתר כשתחזור הרשת' + (n ? ' (' + n + ' שינויים ממתינים)' : '')
-        : (n ? 'ממתין לשליחה לאתר: ' + n + ' שינויים' : '');
-      el.hidden = !txt; el.textContent = txt;
-    }
-    if (NOTICE && ROOT) { const m = NOTICE; NOTICE = ''; toast(m, 9000); }
-  }
-  async function curOwner() { OWNER = await ownerId(); return OWNER; }
-  function startSyncTimer() {
-    if (SYNC_IV) return;
-    SYNC_IV = setInterval(() => { if (!isLocal()) flush(); }, 20000);
-    window.addEventListener('online', () => { flush(); });
-    window.addEventListener('offline', () => { NET_OK = false; refreshNet(); });
-  }
-  // השכבה שהשאר של המודול משתמש בה. במצב הדגמה (בלי שרת) נשאר השמירה המקומית הישנה
   const Store = {
     async list() {
       if (isLocal()) return { ok: true, data: sortSheets(localAll().map(r => ({ id: r.id, title: r.title, updated_at: r.updated_at }))) };
-      const uid = await curOwner();
+      const uid = await ownerId();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const r = await RS.list(uid);
-      if (!r.ok && !r.net) return { ok: false, error: r.msg || 'שגיאה' };
-      const pend = await queueOf(uid), pendIds = new Set(pend.map(x => x.id)), delIds = new Set(pend.filter(x => x.kind === 'delete').map(x => x.id));
-      const local = await pagesOf(uid), byId = new Map(local.map(p => [p.id, p]));
-      if (r.ok) {
-        NET_OK = true;
-        // תוכן של דפים שהשתנו באתר מתעדכן במחשב. דפים שנמחקו באתר (ואין להם שינוי בתור) מוסרים מהמחשב
-        const seen = new Set(r.data.map(x => x.id));
-        for (const x of r.data) {
-          if (pendIds.has(x.id)) continue;
-          const p = byId.get(x.id);
-          if (p && p.base === x.updated_at) continue;
-          const g = await RS.get(x.id);
-          if (g.ok && g.data[0]) await pagePut({ key: pageKey(uid, x.id), owner: uid, id: x.id, title: g.data[0].title, data: g.data[0].data, base: g.data[0].updated_at, local_at: g.data[0].updated_at });
-        }
-        for (const p of local) if (!seen.has(p.id) && !pendIds.has(p.id)) await pageDel(uid, p.id);
-        const out = r.data.filter(x => !delIds.has(x.id)).map(x => (pendIds.has(x.id) && byId.get(x.id)) ? { id: x.id, title: byId.get(x.id).title, updated_at: x.updated_at } : { id: x.id, title: x.title, updated_at: x.updated_at });
-        for (const p of local) if (pendIds.has(p.id) && !seen.has(p.id)) out.push({ id: p.id, title: p.title, updated_at: p.local_at || '' });
-        refreshNet();
-        return { ok: true, data: sortSheets(out) };
-      }
-      // אין רשת: מציגים מה שנשמר במחשב (הדפים שנכתבו ונטענו, כולל מה שמחכה לאתר)
-      NET_OK = false; refreshNet();
-      return { ok: true, offline: true, data: sortSheets(local.filter(p => !delIds.has(p.id)).map(p => ({ id: p.id, title: p.title, updated_at: p.local_at || p.base || '' }))) };
+      const r = await window.db.list('wkv_sheets', { select: 'id,title,updated_at', eq: { owner: uid }, order: 'updated_at', asc: false });
+      if (r.ok && Array.isArray(r.data)) r.data = sortSheets(r.data);
+      return r;
     },
     async get(id) {
       if (isLocal()) { const r = localAll().find(x => x.id === id); return r ? { ok: true, data: r.data } : { ok: false, error: 'לא נמצא' }; }
-      const uid = await curOwner();
-      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const pend = await queueOf(uid);
-      if (pend.some(x => x.id === id && x.kind === 'delete')) return { ok: false, error: 'לא נמצא' };
-      const p = await pageGet(uid, id);
-      if (p && pend.some(x => x.id === id)) return { ok: true, data: p.data };   // שינוי שמחכה לאתר: הגרסה המקומית היא העדכנית
-      const r = await RS.get(id);
-      if (r.ok && r.data[0]) {
-        NET_OK = true;
-        const row = r.data[0];
-        await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
-        refreshNet();
-        return { ok: true, data: row.data };
-      }
-      if (r.ok) { if (p) await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
-      if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
-      NET_OK = false; refreshNet();
-      return p ? { ok: true, data: p.data } : { ok: false, error: 'אין חיבור לאתר, והדף הזה לא נשמר במחשב' };
+      const r = await window.db.list('wkv_sheets', { select: 'id,title,data', eq: { id } });
+      if (!r.ok) return r;
+      return r.data && r.data[0] ? { ok: true, data: r.data[0].data } : { ok: false, error: 'לא נמצא' };
     },
     async create(title, data) {
-      if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: new Date().toISOString() }); localPut(arr); return { ok: true, id }; }
-      const uid = await curOwner();
-      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const id = uuid(), now = new Date().toISOString();
-      await pagePut({ key: pageKey(uid, id), owner: uid, id, title, data: copyOf(data), base: null, local_at: now });
-      await enqueue(uid, 'create', { id, title, data: copyOf(data), base: null, updated_at: now });
-      await flush();
-      const pending = (await queueOf(uid)).some(x => x.id === id);
-      return { ok: true, id, pending };
+      const now = new Date().toISOString();
+      if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: now }); localPut(arr); return { ok: true, id }; }
+      const r = await window.db.insert('wkv_sheets', { title, data, updated_at: now });
+      if (!r.ok) return r;
+      return { ok: true, id: r.data && r.data[0] && r.data[0].id };
     },
     async update(id, title, data) {
-      if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); } return { ok: true }; }
-      const uid = await curOwner();
-      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const p = await pageGet(uid, id);
-      if (!p) return { ok: false, error: 'הדף לא נטען מהאתר. צריך חיבור לאתר פעם אחת כדי לפתוח אותו' };
       const now = new Date().toISOString();
-      p.title = title; p.data = copyOf(data); p.local_at = now;
-      await pagePut(p);
-      await enqueue(uid, 'update', { id, title, data: p.data, base: p.base, updated_at: now });
-      await flush();
-      const pending = (await queueOf(uid)).some(x => x.id === id);
-      return { ok: true, pending };
+      if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = now; localPut(arr); } return { ok: true }; }
+      const r = await window.db.update('wkv_sheets', id, { title, data, updated_at: now });
+      // בלי שגיאה אבל בלי שורה שעודכנה = לא נשמר (למשל הרשאה שנלקחה, או דף של מישהו אחר)
+      if (r.ok && (!r.data || r.data.length === 0)) return { ok: false, error: 'לא עודכנה אף שורה' };
+      return r;
     },
     async remove(id) {
       if (isLocal()) { localPut(localAll().filter(x => x.id !== id)); return { ok: true }; }
-      const uid = await curOwner();
-      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const p = await pageGet(uid, id);
-      await pageDel(uid, id);
-      await enqueue(uid, 'delete', { id, base: p ? p.base : null });
-      await flush();
-      return { ok: true };
+      return window.db.remove('wkv_sheets', id);
     }
   };
 
@@ -419,7 +201,7 @@
         try { const b = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); if (b && b.title === title) localStorage.removeItem(BACKUP_KEY); } catch (e) { }
         if (navChanged && view === 'editor') fillNav();
         if (CUR === cur && seq === changeSeq) dirty = false;
-        setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : (r.pending ? 'נשמר במחשב, ממתין לאתר ' : 'נשמר ')) + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
+        setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : 'נשמר ') + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
       } else {
         keepBackup(title, snap);
         setStatus(NOSAVE_MSG);
@@ -1046,8 +828,6 @@
         render(); if (list.length) focusLine(c.si, Math.max(0, c.li - 1), c.r); scheduleSave();
       }
     }
-    const nEl = e.target.closest && e.target.closest('[data-f="number"]');
-    if (nEl && e.key === 'Enter') { e.preventDefault(); applyNumberField(nEl); nEl.blur(); return; }
     if (e.target.closest('[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]') && e.key === 'Enter') e.preventDefault();
   }
   function onPaste(e) {
@@ -1057,8 +837,6 @@
     const txt = (e.clipboardData || window.clipboardData).getData('text/plain');
     const single = el.closest('[data-f="line"],[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
     document.execCommand('insertText', false, single ? txt.replace(/\s*\n\s*/g, ' ') : txt);
-    // הדבקה בשדה המספר: מפרקים מיד ("נושא ה - ..." נכנס למספר ולשם), כי ההדבקה היא הקלט המלא
-    if (el.dataset.f === 'number') setTimeout(() => applyNumberField(el), 0);
   }
   function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b || MODE === 'open') return;
@@ -2024,13 +1802,7 @@
     const r = await Store.list();
     if (!ROOT || !ROOT.contains(box) || view !== 'editor') return;
     NAVLIST = r.ok ? r.data : [];
-    // מקובצים לפי פרק: כותרת פרק קטנה, ובכל שורה רק "נושא ..." (בלי לחזור על שם הפרק)
-    let h = '', lastCh = null;
-    NAVLIST.forEach(x => {
-      const p = parseTitle(x.title);
-      if (p.ch !== lastCh) { lastCh = p.ch; h += `<div class="nv-ch">${esc(p.ch < UNKNOWN_NO ? p.chapterText : 'אחר')}</div>`; }
-      h += `<button class="nv-item${CUR && CUR.id === x.id ? ' on' : ''}" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc(p.topicText || x.title)}</button>`;
-    });
+    let h = NAVLIST.map(x => `<button class="nv-item${CUR && CUR.id === x.id ? ' on' : ''}" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc(x.title)}</button>`).join('');
     if (CUR && !CUR.id) h = `<button class="nv-item on" disabled>${esc(recordTitle(S))} (טרם נשמרה)</button>` + h;
     box.innerHTML = h || '<div class="nv-empty">אין עדיין סוגיות שמורות.</div>';
     box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openFromNav(b.dataset.id));
@@ -2070,7 +1842,6 @@
     dirty = false;
     showEditor(newSugyaData(v.chapter, v.number, v.title), { id: null, title: '' });
     scheduleSave();   // הדף החדש נשמר מיד, עם הכותרות שנבחרו
-    if (v.msg) toast(v.msg, 6000);
   }
   // "סוגיה חדשה": שואלים איזה פרק ואיזה נושא, ואז נפתח דף חדש עם הכותרות האלה
   function newSugyaDialog() {
@@ -2095,142 +1866,20 @@
       d.addEventListener('click', e => { if (e.target === d) done(null); });
       d.querySelector('#wkNsOk').onclick = () => {
         const n = +chSel.value;
-        const titleIn = clean(d.querySelector('#wkNsTitle').value);
-        const rr = resolveNumberInput(no.value, titleIn);
-        done({ chapter: `פרק ${heNum(n)}'`, number: rr.num === null ? '' : numStore(rr.num), title: rr.title !== null ? rr.title : titleIn, msg: rr.msg });
+        done({ chapter: `פרק ${heNum(n)}'`, number: numStore(no.value), title: clean(d.querySelector('#wkNsTitle').value) });
       };
       no.focus();
     });
   }
-  // חלון "עריכת כותרת": פרק, מספר נושא, שם הנושא והמילים בשני הצדדים. מחזיר את הערכים, או null בביטול
-  function titleDialog(cur) {
-    return new Promise(res => {
-      const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
-      d.innerHTML = `<div class="wk-modal"><h3>עריכת כותרת</h3>
-        <div style="font-size:.88rem;color:#5f6f7e">השינוי נשמר מיד, ואפשר לבטל אותו עם Ctrl+Z.</div>
-        <label for="wkTdCh">פרק</label><input id="wkTdCh" value="${esc(cur.chapter || '')}">
-        <label for="wkTdNo">מספר הנושא (למשל ה' או י"ח)</label><input id="wkTdNo" value="${esc(topicNum(cur.number))}">
-        <label for="wkTdTi">שם הנושא</label><input id="wkTdTi" value="${esc(cur.title === DEFAULT_TITLE ? '' : (cur.title || ''))}">
-        <label for="wkTdH1">מילה בצד ימין (בדרך כלל וקשרתם)</label><input id="wkTdH1" value="${esc(cur.hw1 || 'וקשרתם')}">
-        <label for="wkTdH2">מילה בצד שמאל (בדרך כלל וכתבתם)</label><input id="wkTdH2" value="${esc(cur.hw2 || 'וכתבתם')}">
-        <div class="wk-actions" style="margin-top:12px"><button class="wk-ok" id="wkTdOk">שמירה</button><button id="wkTdCancel">ביטול</button></div></div>`;
-      document.body.appendChild(d);
-      const done = v => { d.remove(); res(v); };
-      d.querySelector('#wkTdCancel').onclick = () => done(null);
-      d.addEventListener('click', e => { if (e.target === d) done(null); });
-      d.querySelector('#wkTdOk').onclick = () => {
-        const ti = clean(d.querySelector('#wkTdTi').value);
-        const rr = resolveNumberInput(d.querySelector('#wkTdNo').value, ti);
-        done({
-          chapter: clean(d.querySelector('#wkTdCh').value),
-          number: rr.num === null ? cur.number : rr.num,
-          title: rr.title !== null ? rr.title : ti,
-          hw1: clean(d.querySelector('#wkTdH1').value) || 'וקשרתם',
-          hw2: clean(d.querySelector('#wkTdH2').value) || 'וכתבתם',
-          msg: rr.msg
-        });
-      };
-      d.querySelector('#wkTdCh').focus();
-    });
-  }
-  // עריכת כותרת מתוך העורך: נרשם בביטול/חזרה, ונשמר כמו כל שינוי
-  async function editTitleInEditor() {
-    if (!needEdit() || !S) return;
-    const v = await titleDialog(S);
-    if (!v) return;
-    beforeStructural();
-    applyTitleToData(S, v);
-    render(); updateRecordName(); fillNav(); scheduleSave();
-    if (v.msg) toast(v.msg, 6000);
-  }
-
-  /* ---------- פרק ונושא: פירוק כותרת הדף, ופירוק הקלט של שדה המספר ---------- */
-  const UNKNOWN_NO = 999;                // "לא ידוע": מסודר בסוף, תחת "אחר"
-  const ORD_CH = { 'ראשון': 1, 'שני': 2, 'שלישי': 3, 'רביעי': 4, 'חמישי': 5, 'שישי': 6, 'ששי': 6, 'שביעי': 7, 'שמיני': 8, 'תשיעי': 9, 'עשירי': 10 };
-  // ערך של מספר פרק (1-10): באותיות (ב', ב) או במילים (שני). 0 = לא מספר פרק
-  function chapterVal(tok) {
-    const c = numCore(tok);
-    if (Object.prototype.hasOwnProperty.call(ORD_CH, c)) return ORD_CH[c];
-    if (!/^[א-ת]{1,2}$/.test(c)) return 0;
-    const v = gem(c); return v >= 1 && v <= 10 ? v : 0;
-  }
-  // ערך של מספר נושא (1-999): ה', י"ח, קכ"ג, או אות בודדת. 0 = לא מספר נושא
-  function topicVal(tok) {
-    const c = numCore(tok);
-    if (!/^[א-ת]{1,4}$/.test(c)) return 0;
-    const v = gem(c); return v >= 1 && v <= 999 ? v : 0;
-  }
-  // כותרת דף: "פרק X ... נושא Y ..." כאשר שם הפרק יכול להופיע אחרי המספר ("פרק שני – כיצד הרגל נושא ד' ...")
   function parseTitle(title) {
-    const s = clean(title || '');
-    const mc = /^פרק\s+([^\s–—\-־:]+)/.exec(s);
-    const ch = mc ? chapterVal(mc[1]) : 0;
-    const from = mc ? mc[0].length : 0;
-    const mt = /(?:^|\s)נושא\s+([^\s–—\-־:]+)/.exec(s.slice(from));
-    const no = mt ? topicVal(mt[1]) : 0;
-    const topicAt = mt ? from + mt.index + mt[0].indexOf('נושא') : -1;
-    return {
-      ch: ch || UNKNOWN_NO, no: no || UNKNOWN_NO,
-      chapterText: topicAt >= 0 ? s.slice(0, topicAt).replace(/[\s–—\-־:]+$/, '') : s,
-      topicText: topicAt >= 0 ? s.slice(topicAt) : ''
-    };
-  }
-  // שדה המספר: "נושא ה - צרורות" → מספר "ה" ושם "צרורות". מספר = אות/אותיות עם גרש, או אות בודדת, או מופרד במקף
-  function splitNumberInput(raw) {
-    const t = clean(raw || '').replace(/^נושא\s+/, '');
-    if (!t) return { num: '', rest: '' };
-    const m = /^([א-ת'׳"״]+)(\s*[-–—־:]\s*|\s+)([\s\S]*)$/.exec(t);
-    if (m && topicVal(m[1]) && (/['׳"״]/.test(m[1]) || /[-–—־:]/.test(m[2]) || numCore(m[1]).length === 1)) {
-      return { num: m[1], rest: clean(m[3]) };
-    }
-    if (topicVal(t)) return { num: t, rest: '' };
-    return { num: '', rest: t };
-  }
-  const DEFAULT_TITLE = 'כותרת הסוגיה';
-  const titleIsEmpty = t => !clean(t || '') || clean(t) === DEFAULT_TITLE;
-  // מה נכנס לאן אחרי שהקלט של המספר נבדק. num=null: המספר לא משתנה. title=null: השם לא משתנה.
-  // שם שכבר מולא לא נדרס: השם החדש נשאר בהודעה, כדי שהרב יעתיק אותו בעצמו.
-  function resolveNumberInput(raw, curTitle) {
-    if (!clean(raw || '')) return { num: '', title: null, msg: '' };
-    const r = splitNumberInput(raw);
-    const num = r.num ? r.num : null;
-    if (!r.rest) return { num, title: null, msg: '' };
-    if (titleIsEmpty(curTitle)) return { num, title: r.rest, msg: '' };
-    return { num, title: null, msg: 'השם "' + r.rest + '" לא נכנס, כי לנושא כבר יש שם. אפשר להעתיק אותו בחלון "עריכת כותרת".' };
-  }
-  // מציג בכל מקום את המספר והשם שב-S (כותרת העמוד, כל העותקים)
-  function syncHeadFields() {
-    if (!ROOT || !S) return;
-    ROOT.querySelectorAll('#wkSheet [data-f="number"]').forEach(o => { o.textContent = topicNum(S.number); });
-    ROOT.querySelectorAll('#wkSheet [data-f="title"]').forEach(o => { o.textContent = S.title; });
-  }
-  // קלט בשדה המספר נבדק כשיוצאים מהשדה (או מודבקים, או Enter), לא באמצע ההקלדה
-  function applyNumberField(el) {
-    if (!S || !el || el.dataset.f !== 'number' || MODE === 'open') return;
-    const r = resolveNumberInput(el.textContent, S.title);
-    if (r.num === null && r.title === null) {
-      if (r.msg) toast(r.msg, 6000);
-      syncHeadFields();
-      return;
-    }
-    noteTextChange();
-    if (r.num !== null) S.number = numStore(r.num);
-    if (r.title !== null) S.title = r.title;
-    syncHeadFields(); updateRecordName(); scheduleSave();
-    if (r.msg) toast(r.msg, 6000);
-  }
-  function onFocusOutNumber(e) { if (e.target && e.target.dataset && e.target.dataset.f === 'number') applyNumberField(e.target); }
-  // מחיל ערכים מחלון "עריכת כותרת" על אובייקט סוגיה (S, או רשומה שנטענה מהשרת)
-  function applyTitleToData(obj, v) {
-    obj.chapter = v.chapter || obj.chapter;
-    obj.number = v.number === null || v.number === undefined ? obj.number : numStore(v.number);
-    obj.title = v.title;
-    obj.hw1 = v.hw1; obj.hw2 = v.hw2;
+    const m = /פרק\s+([^\s]+)\s+נושא\s+([^\s]+)/.exec(title || '');
+    return { ch: m ? gem(m[1]) : 999, no: m ? gem(m[2]) : 999 };
   }
   // רשימה מסודרת לפי פרק ונושא (ואחר כך לפי זמן עדכון)
   function sortSheets(arr) {
     return arr.slice().sort((a, b) => { const x = parseTitle(a.title), y = parseTitle(b.title); return x.ch - y.ch || x.no - y.no || (b.updated_at || '').localeCompare(a.updated_at || ''); });
   }
+
   /* ---------- כפתורי הסרגל העליון (בסגנון וורד) ---------- */
   const ICONS = {
     addline: '<path d="M3 6h18M3 11h9M3 16h9"/><path d="M18 12v8M14 16h8"/>',
@@ -2271,7 +1920,7 @@
 
   const curSi = () => (ACT.si >= 0 && ACT.si < S.stages.length) ? ACT.si : S.stages.length - 1;
   const needEdit = () => { if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return false; } return true; };
-  function curChapterNum() { const n = parseTitle((S && S.chapter) || '').ch; return n >= 1 && n <= 10 ? n : 1; }
+  function curChapterNum() { const m = /פרק\s+([^\s]+)/.exec((S && S.chapter) || ''); const n = m ? gem(m[1]) : 1; return n >= 1 && n <= 10 ? n : 1; }
 
   // הוספת שלב או סיכום (לשלב שבו עומד הסמן)
   function ribbonAdd(act, kind) {
@@ -2497,19 +2146,6 @@
     ab.forEach(b => b.classList.toggle('on', b.dataset.alBtn === cur));
   });
 
-  // הלשונית שפתוחה בסרגל. נזכרת בין כניסות (במחשב הזה)
-  const RIBBON_TABS = ['edit', 'add', 'file'];
-  function getRibbonTab() {
-    try { const t = localStorage.getItem('wkv-ribbon-tab'); return RIBBON_TABS.indexOf(t) >= 0 ? t : 'edit'; } catch (e) { return 'edit'; }
-  }
-  function setRibbonTab(name) {
-    if (!ROOT) return;
-    const on = RIBBON_TABS.indexOf(name) >= 0 ? name : 'edit';
-    ROOT.querySelectorAll('.wk-tab').forEach(b => { const yes = b.dataset.tab === on; b.classList.toggle('on', yes); b.setAttribute('aria-selected', yes ? 'true' : 'false'); });
-    ROOT.querySelectorAll('.wk-tabpanel').forEach(p => { p.hidden = p.dataset.tab !== on; });
-    try { localStorage.setItem('wkv-ribbon-tab', on); } catch (e) { }
-  }
-
   function editorShell() {
     const letters = LETTERS.filter(Boolean).map(k => `<button class="rb rb-k" data-edit data-k="${k}" title="מחליף את האות של השורה שבה עומד הסמן: ${LETTER_NAMES[k]}"><span class="ri"><b>${k}</b></span><span class="rl">${LETTER_NAMES[k]}</span></button>`).join('');
     const sizes = SIZES.map(n => `<option value="${n}">${n}</option>`).join('');
@@ -2517,46 +2153,28 @@
     const alb = (a, icon, label, title) => rb('wkAl' + a, ic(icon), label, title, { attr: `data-edit data-al-btn="${a}"` });
     return `<div class="wkv-root mode-closed wk-ed" id="wkRoot">
       <div class="wk-top">
-        <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-net" id="wkNet" hidden></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
-        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><button class="wk-tbtn wb-edit" id="wkEditTitle" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים של הדף">עריכת כותרת</button><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
-        <div class="wk-quick" role="toolbar" aria-label="פעולות תמידיות">
-          ${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}
-          <span class="wk-qsep" aria-hidden="true"></span>
-          ${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}
-          <span class="wk-sp"></span>
-          ${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}
-        </div>
-        <div class="wk-tabs" role="tablist" aria-label="לשוניות הסרגל">
-          <button class="wk-tab" role="tab" data-tab="edit" id="wkTabEdit">עריכה</button>
-          <button class="wk-tab" role="tab" data-tab="add" id="wkTabAdd">הוספה</button>
-          <button class="wk-tab" role="tab" data-tab="file" id="wkTabFile">הדפסה וקבצים</button>
-        </div>
+        <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
+        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
         <div class="wk-ribbon" role="toolbar">
-        <div class="wk-tabpanel" data-tab="edit" id="wkPanelEdit" role="tabpanel">
+          <div class="rg">${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}</div>
           <div class="rg">${rb('wkBold', ic('bold'), 'מודגש', 'מדגיש את הטקסט המסומן (קיצור: Ctrl+B). בסיכום: מודגש = קבוע, נשאר גם בדף הפתוח', { attr: 'data-edit' })}<div class="rb rb-sel" title="גודל הגופן של הטקסט המסומן, או של השורה שבה עומד הסמן"><span class="ri"><select id="wkSize" data-edit><option value="">גודל</option>${sizes}</select></span><span class="rl">גודל גופן</span></div></div>
           <div class="rg">${alb('r', 'alr', 'יישור לימין', 'מיישר לימין את הפסקה שבה עומד הסמן (או את כל הפסקאות שבבחירה)')}${alb('c', 'alc', 'מרכז', 'ממרכז את הפסקה שבה עומד הסמן')}${alb('l', 'all', 'יישור לשמאל', 'מיישר לשמאל את הפסקה שבה עומד הסמן')}${alb('j', 'alj', 'יישור לשני הצדדים', 'מיישר לשני הצדדים (כמו בוורד)')}</div>
           <div class="rg">${letters}</div>
           <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה במקום הסמן, מתחת לשורה שבה אתם עומדים (או מעליה, לפי הבחירה משמאל). קיצור: Enter באמצע שורה מפצל אותה', { attr: 'data-edit' })}${rb('wkAddHead', ic('heading'), 'כותרת', 'מוסיף שורת כותרת מודגשת במקום הסמן: למשל מתחת לכותרת הנושא או מעל שורה', { attr: 'data-edit' })}<div class="rb rb-seg" title="היכן תיכנס שורה או כותרת חדשה ביחס לסמן"><span class="seg"><button data-ins="below" class="on">מתחת לסמן</button><button data-ins="above">מעל הסמן</button></span><span class="rl">מקום ההוספה</span></div></div>
-        </div>
-        <div class="wk-tabpanel" data-tab="add" id="wkPanelAdd" role="tabpanel">
           <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
-        </div>
-        <div class="wk-tabpanel" data-tab="file" id="wkPanelFile" role="tabpanel">
+          <div class="rg rg-mode"><div class="rg-cap">מעבר בין שני הדפים</div><div class="rg-row">${rb('wkModeClosed', ic('closed'), 'סגור (עם תשובות)', 'הדף עם התשובות. כאן עורכים.', { attr: 'data-mode="closed"', cls: 'rb-mode rb-mode-c' })}${rb('wkModeOpen', ic('open'), 'פתוח (לתלמיד)', 'הדף לתלמיד: כותרות ריקות, קווים במקום תשובות', { attr: 'data-mode="open"', cls: 'rb-mode rb-mode-o' })}</div></div>
           <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintSet', ic('print'), 'הדפסה עם הגדרות מדפסת', 'מציג את הדף ואת ההנחיה: להגדרות מדפסת (חוברת, הידוק, כמה עותקים) לוחצים Ctrl+Shift+P', { cls: 'rb-mode' })}</div><div class="rg-help" id="wkPrintHelp">${PRINT_HELP_RB}</div></div>
           <div class="rg">${rb('wkWordC', ic('word'), 'וורד סגור', 'מוריד קובץ וורד של הדף הסגור (עם תשובות)', { cls: 'rb-big' })}${rb('wkWordO', ic('word'), 'וורד פתוח', 'מוריד קובץ וורד של הדף הפתוח (לתלמיד)', { cls: 'rb-big' })}${rb('wkPdfC', ic('pdf'), 'PDF סגור', 'מוריד קובץ PDF של הדף עם התשובות', { cls: 'rb-big' })}${rb('wkPdfO', ic('pdf'), 'PDF פתוח', 'מוריד קובץ PDF של הדף לתלמיד', { cls: 'rb-big' })}</div>
-          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}</div>
-        </div>
+          <div class="rg">${rbFile('wkImport', ic('imp'), 'ייבוא מוורד', 'טוען סוגיה מתוך קובץ הוורד (הקובץ עם התשובות)', '.docx')}${rb('wkSaveJson', ic('savej'), 'גיבוי למחשב', 'שומר את הסוגיה כגיבוי במחשב הזה (קיצור לשמירה באתר: Ctrl+S)')}${rbFile('wkLoadJson', ic('openj'), 'פתיחת גיבוי', 'פותח גיבוי שנשמר בעבר במחשב', '.json')}${rb('wkBack', ic('list'), 'לרשימה', 'חזרה למסך רשימת הסוגיות')}</div>
         </div>
       </div>
       <div class="wk-intro" id="wkIntro" style="${introOk ? 'display:none' : ''}">
         <div class="wk-intro-l"><b>איך עובדים כאן?</b>
           <div>1. <b>לפתוח נושא:</b> לוחצים על שם הנושא ברשימה שבצד ימין, או על "סוגיה חדשה".</div>
           <div>2. <b>לכתוב:</b> לוחצים על הטקסט בדף וכותבים. לוחצים על הריבוע הקטן כדי להחליף אות. הכול נשמר לבד. Ctrl+Z מבטל, Ctrl+Y מחזיר, Ctrl+S שומר.</div>
-          <div>3. <b>להוריד וורד:</b> בלשונית <b>"הדפסה וקבצים"</b> לוחצים על "וורד סגור" או על "וורד פתוח". כל לחיצה מורידה קובץ אחד. כך גם "PDF סגור" ו"PDF פתוח".</div>
-          <div>4. <b>להדפיס:</b> בלשונית <b>"הדפסה וקבצים"</b> לוחצים על "הדפסת סגור" או על "הדפסת פתוח". הדף מוצג, וחלון ההדפסה נפתח מיד.</div>
-          <div>5. <b>לשנות כותרת:</b> לוחצים על <b>"עריכת כותרת"</b> ליד שם הסוגיה הפתוחה, או על "שינוי שם" ברשימה. שם, פרק ומספר נושא, ושתי המילים בצדדים.</div>
-          <div>6. <b>לוח הכלים:</b> הכלים מחולקים ללשוניות: <b>עריכה</b> (מודגש, גודל, יישור, אותיות, שורה חדשה), <b>הוספה</b> (שלב, סיכומים, משנה, הכנסת גמרא), <b>הדפסה וקבצים</b>. "ביטול", "חזרה", סגור/פתוח ו"לרשימה" תמיד למעלה.</div>
+          <div>3. <b>להוריד וורד:</b> לוחצים על "וורד סגור" או על "וורד פתוח" למעלה. כל לחיצה מורידה קובץ אחד. כך גם "PDF סגור" ו"PDF פתוח".</div>
+          <div>4. <b>להדפיס:</b> לוחצים על "הדפסת סגור" או על "הדפסת פתוח". הדף מוצג, וחלון ההדפסה נפתח מיד.</div>
           <details><summary>עוד הסברים</summary><div class="wk-more">עורכים בלשונית <b>סגור</b>. <b>בסיכום:</b> טקסט <b>מודגש</b> = קבוע, נשאר גם בפתוח. טקסט <b>רגיל (צבוע בצהוב)</b> = תשובה, בפתוח הוא הופך לקו. ריבוע במסגרת מקווקות = הצעה שעוד לא אושרה. <b>Enter</b> בשורת גמרא מפצל אותה במקום הסמן.</div></details>
         </div>
         <button class="wk-ok2" id="wkIntroOk">הבנתי</button>
@@ -2587,19 +2205,10 @@
     sheet.addEventListener('keydown', onKeyDown);
     sheet.addEventListener('paste', onPaste);
     sheet.addEventListener('click', onClick);
-    sheet.addEventListener('focusout', onFocusOutNumber);
     sheet.addEventListener('mousedown', startMishnaDrag);
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
     // לחיצה על כפתור בסרגל לא לוקחת את הסמן מהטקסט (חוץ מתיבת הבחירה של הגודל)
-    ROOT.querySelectorAll('.wk-top button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
-    ROOT.querySelectorAll('.wk-tab').forEach(b => b.onclick = () => setRibbonTab(b.dataset.tab));
-    setRibbonTab(getRibbonTab());
-    // חלונית הניווט נצמדת מתחת לסרגל העליון בגובהו האמיתי (הסרגל משתנה לפי הלשונית ורוחב המסך)
-    const topBar = ROOT.querySelector('.wk-top'), navBox = ROOT.querySelector('.wk-nav');
-    const fitNav = () => { if (topBar && navBox) { navBox.style.top = topBar.offsetHeight + 'px'; navBox.style.maxHeight = 'calc(100vh - ' + topBar.offsetHeight + 'px)'; } };
-    fitNav();
-    if (topBar && window.ResizeObserver) new ResizeObserver(fitNav).observe(topBar);
-    $('#wkEditTitle').onclick = editTitleInEditor;
+    ROOT.querySelectorAll('.wk-ribbon button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
     $('#wkBold').onclick = doBold;
     $('#wkUndo').onclick = undo;
     $('#wkRedo').onclick = redo;
@@ -2704,7 +2313,7 @@
   /* ---------- רשימת הדפים השמורים ---------- */
   async function showList() {
     view = 'list'; S = null; CUR = null;
-    ROOT.innerHTML = `<div class="wkv-root"><header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם</h1><span class="wk-net" id="wkNet" hidden></span><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header><div class="wk-list">
+    ROOT.innerHTML = `<div class="wkv-root"><header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם</h1><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header><div class="wk-list">
       <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
         <h2 style="margin:0;flex:1;font-size:1.6rem">הסוגיות שלי</h2>
         <button class="wk-big wk-bigger" id="wkNew">+ סוגיה חדשה</button>
@@ -2736,7 +2345,7 @@
       h += `<div class="wk-row" data-id="${esc(x.id)}">
         <span class="wk-t">${esc(x.title)}</span>
         <span class="wk-d">${x.updated_at ? esc(new Date(x.updated_at).toLocaleDateString('he-IL')) : ''}</span>
-        <button data-a="open">פתח</button><button data-a="rename" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים">שינוי שם</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
+        <button data-a="open">פתח</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
     });
     box.innerHTML = h;
     box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => rowAction(b.dataset.a, b.closest('.wk-row').dataset.id, r.data));
@@ -2746,7 +2355,6 @@
     if (!v) return;
     showEditor(newSugyaData(v.chapter, v.number, v.title), { id: null, title: '' });
     scheduleSave();
-    if (v.msg) toast(v.msg, 6000);
   }
 
   async function rowAction(a, id, list) {
@@ -2755,14 +2363,6 @@
       const g = await Store.get(id);
       if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
       showEditor(g.data, { id, title: row.title });
-    } else if (a === 'rename') {
-      const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לפתוח: ' + g.error); return; }
-      const data = normalize(copyOf(g.data));
-      const v = await titleDialog(data); if (!v) return;
-      applyTitleToData(data, v);
-      const u = await Store.update(id, recordTitle(data), data);
-      if (!u.ok) { alert('השינוי לא נשמר: ' + u.error); return; }
-      toast(v.msg || 'הכותרת עודכנה.', v.msg ? 6000 : 2600); showList();
     } else if (a === 'dup') {
       const g = await Store.get(id); if (!g.ok) { alert('לא הצלחתי לשכפל: ' + g.error); return; }
       const c = await Store.create(row.title + ' (העתק)', g.data);
@@ -2804,12 +2404,8 @@
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'wkv/wkv.css';
       document.head.appendChild(l);
     }
-    // שינויים שנשארו מכניסה קודמת (בלי רשת) נשלחים לאתר, וכל 20 שניות בודקים שוב
-    if (!isLocal()) { startSyncTimer(); flush(); }
     showList();
   }
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.wkv = mount;
-  // שכבת המצב הלא מקוון: לבדיקות בלבד (המסך לא צריך אותה מבחוץ)
-  window.__wkvOffline = { Store, flush, flushOnce, runFlush, applyOp, RS, ownerId, queueOf, pagesOf, pageGet, idbOpen, owner: () => OWNER, netOk: () => NET_OK, notice: () => NOTICE, setNetMs: v => { NET_MS = v; } };
 })();
