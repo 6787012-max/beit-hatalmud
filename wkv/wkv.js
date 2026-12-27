@@ -128,39 +128,257 @@
   async function ownerId() {
     try { const s = await window.sb.auth.getSession(); return s && s.data && s.data.session ? s.data.session.user.id : null; } catch (e) { return null; }
   }
+  /* ---------- מצב לא מקוון: עותק במחשב (IndexedDB), תור שינויים, וסנכרון כשהרשת חוזרת ----------
+     כל כתיבה נשמרת קודם במחשב, ורק אחר כך נשלחת לאתר. שינוי שלא הגיע לאתר נשאר בתור (גם אחרי סגירת הדפדפן).
+     עדכון נשלח עם תנאי: רק אם הדף באתר עדיין באותה גרסה (updated_at). אם לא, השינוי נשמר כדף נוסף ולא דורס. */
+  let NET_MS = 8000;                       // בקשה שלא חוזרת אחרי זמן כזה נחשבת "אין רשת"
+  const NET_RE = /fetch|network|timeout|load failed|aborted|offline|failed to/i;
+  let IDB_P = null, NET_OK = true, NOTICE = '', OWNER = null, flushing = false, SYNC_IV = null;
+  const uuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() :
+    'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+  function idbOpen() {
+    if (IDB_P) return IDB_P;
+    IDB_P = new Promise((res, rej) => {
+      const r = indexedDB.open('wkv-offline', 1);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'key' });
+        if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'qid', autoIncrement: true });
+      };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => { IDB_P = null; rej(r.error); };
+    });
+    return IDB_P;
+  }
+  async function idbRun(store, mode, fn) {
+    const db = await idbOpen();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(store, mode);
+      const rq = fn(tx.objectStore(store));
+      let out;
+      if (rq) rq.onsuccess = () => { out = rq.result; };
+      tx.oncomplete = () => res(out);
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error);
+    });
+  }
+  const pageKey = (owner, id) => owner + '|' + id;
+  const pagesOf = async owner => (await idbRun('pages', 'readonly', st => st.getAll()) || []).filter(p => p.owner === owner);
+  const pageGet = async (owner, id) => (await idbRun('pages', 'readonly', st => st.get(pageKey(owner, id)))) || null;
+  const pagePut = rec => idbRun('pages', 'readwrite', st => st.put(rec));
+  const pageDel = (owner, id) => idbRun('pages', 'readwrite', st => st.delete(pageKey(owner, id)));
+  const queueOf = async owner => ((await idbRun('queue', 'readonly', st => st.getAll())) || []).filter(q => q.owner === owner).sort((a, b) => a.qid - b.qid);
+  const queueAdd = item => idbRun('queue', 'readwrite', st => st.add(item));
+  const queueDel = qid => idbRun('queue', 'readwrite', st => st.delete(qid));
+  const queuePut = item => idbRun('queue', 'readwrite', st => st.put(item));
+
+  // בקשה לשרת עם מהלך זמן מוגבל. מחזיר { ok, data } או { ok:false, net, code, msg }. net=true: אין רשת (לא שגיאה של הנתונים)
+  async function remote(fn) {
+    let t = null;
+    try {
+      const r = await Promise.race([Promise.resolve(fn()), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), NET_MS); })]);
+      clearTimeout(t);
+      if (r && r.error) { const m = String(r.error.message || ''); return { ok: false, code: r.error.code || '', msg: m, net: !r.error.code && NET_RE.test(m) }; }
+      return { ok: true, data: (r && r.data) || [] };
+    } catch (e) { clearTimeout(t); return { ok: false, msg: String(e && e.message || e), net: true }; }
+  }
+  const T = () => window.sb.from('wkv_sheets');
+  const RS = {
+    list: owner => remote(() => T().select('id,title,updated_at').eq('owner', owner).order('updated_at', { ascending: false })),
+    get: id => remote(() => T().select('id,title,data,updated_at').eq('id', id)),
+    insert: (id, title, data, now) => remote(() => T().insert({ id, title, data, updated_at: now }).select('id,updated_at')),
+    updateIf: (id, title, data, now, base) => remote(() => T().update({ title, data, updated_at: now }).eq('id', id).eq('updated_at', base).select('id,updated_at')),
+    remove: id => remote(() => T().delete().eq('id', id))
+  };
+  async function setBase(owner, id, base) { const p = await pageGet(owner, id); if (p) { p.base = base; await pagePut(p); } }
+
+  // התור: שינוי חדש של דף שכבר ממתין מעדכן את הפריט הקיים (לא מוסיף שני עדכונים סותרים)
+  async function enqueue(owner, kind, pg) {
+    const now = new Date().toISOString();
+    const mine = (await queueOf(owner)).filter(x => x.id === pg.id);
+    if (kind === 'delete') {
+      for (const x of mine) await queueDel(x.qid);
+      // דף שמעולם לא הגיע לאתר: אין מה למחוק שם
+      if (mine.some(x => x.kind === 'create')) return;
+      await queueAdd({ owner, kind: 'delete', id: pg.id, title: '', data: null, base: pg.base || null, at: now });
+      return;
+    }
+    const cur = mine.find(x => x.kind === 'create' || x.kind === 'update');
+    if (cur) { cur.title = pg.title; cur.data = pg.data; cur.at = now; await queuePut(cur); return; }
+    await queueAdd({ owner, kind, id: pg.id, title: pg.title, data: pg.data, base: pg.base || null, updated_at: pg.updated_at || now, at: now });
+  }
+
+  // מבצע פריט אחד מהתור: 'done' | 'net' (אין רשת, נשארים בתור) | 'fail' (שגיאה אחרת, נשארים בתור)
+  async function applyOp(owner, it) {
+    if (it.kind === 'create') {
+      let r = await RS.insert(it.id, it.title, it.data, it.updated_at);
+      if (!r.ok && r.code === '23505') {   // כבר נוצר בניסיון קודם שנקטע: לוקחים את הגרסה של השרת
+        const g = await RS.get(it.id);
+        if (!g.ok) return g.net ? 'net' : 'fail';
+        r = { ok: true, data: g.data };
+      }
+      if (!r.ok) return r.net ? 'net' : 'fail';
+      await setBase(owner, it.id, r.data[0] ? r.data[0].updated_at : it.updated_at);
+      return 'done';
+    }
+    if (it.kind === 'update') {
+      const now = new Date().toISOString();
+      const r = await RS.updateIf(it.id, it.title, it.data, now, it.base);
+      if (!r.ok) return r.net ? 'net' : 'fail';
+      if (r.data.length) { await setBase(owner, it.id, r.data[0].updated_at); return 'done'; }
+      // לא עודכנה שורה: או שהדף נמחק באתר, או שמישהו שינה אותו
+      const g = await RS.get(it.id);
+      if (!g.ok) return g.net ? 'net' : 'fail';
+      if (!g.data.length) {   // נמחק באתר: יוצרים אותו מחדש עם השינוי
+        const c = await RS.insert(it.id, it.title, it.data, now);
+        if (!c.ok) return c.net ? 'net' : 'fail';
+        await setBase(owner, it.id, c.data[0] ? c.data[0].updated_at : now);
+        NOTICE = 'הדף נמחק באתר בינתיים. יצרנו אותו מחדש עם השינוי שלכם.';
+        return 'done';
+      }
+      // שונה באתר: הגרסה של האתר נשארת כמו שהיא, והשינוי שלכם נשמר כדף נוסף
+      const srv = g.data[0], copyId = uuid(), copyTitle = it.title + ' (עותק ממצב לא מקוון)';
+      const c = await RS.insert(copyId, copyTitle, it.data, now);
+      if (!c.ok) return c.net ? 'net' : 'fail';
+      await pagePut({ key: pageKey(owner, copyId), owner, id: copyId, title: copyTitle, data: it.data, base: c.data[0] ? c.data[0].updated_at : now, local_at: now });
+      await pagePut({ key: pageKey(owner, it.id), owner, id: it.id, title: srv.title, data: srv.data, base: srv.updated_at, local_at: srv.updated_at });
+      NOTICE = 'הדף השתנה באתר בזמן שעבדתם במצב לא מקוון. השינוי שלכם נשמר כדף נוסף בשם "' + copyTitle + '", והגרסה מהאתר נשארה כמו שהיא.';
+      return 'done';
+    }
+    if (it.kind === 'delete') {
+      const r = await RS.remove(it.id);
+      return r.ok ? 'done' : (r.net ? 'net' : 'fail');
+    }
+    return 'done';
+  }
+  async function flushOnce() {
+    const owner = await ownerId(); if (!owner) return;
+    for (;;) {
+      const q = await queueOf(owner); if (!q.length) break;
+      const res = await applyOp(owner, q[0]);
+      if (res === 'done') { NET_OK = true; await queueDel(q[0].qid); continue; }
+      if (res === 'net') NET_OK = false;
+      break;
+    }
+  }
+  // סנכרון אחד בכל זמן, גם בין לשוניות פתוחות (נעילה של הדפדפן). לשונית שמסנכרנת כבר: השנייה מחכה לתור
+  async function runFlush() {
+    if (flushing) return;
+    flushing = true;
+    try { await flushOnce(); } catch (e) { NET_OK = false; console.warn('[wkv] sync', e); }
+    finally { flushing = false; }
+    refreshNet();
+  }
+  function flush() {
+    if (isLocal()) return Promise.resolve();
+    if (navigator.locks && navigator.locks.request) return navigator.locks.request('wkv-sync', { ifAvailable: true }, lock => lock ? runFlush() : null);
+    return runFlush();
+  }
+  // מציג בשורת הסטטוס: אין רשת, או כמה שינויים מחכים לאתר. והודעה חד-פעמית אם היה קונפליקט
+  async function refreshNet() {
+    const el = document.getElementById('wkNet');
+    let n = 0;
+    try { if (OWNER) n = (await queueOf(OWNER)).length; } catch (e) { }
+    if (el) {
+      const txt = !NET_OK ? 'אין רשת. ממשיכים לעבוד, הכול נשמר במחשב הזה ויעלה לאתר כשתחזור הרשת' + (n ? ' (' + n + ' שינויים ממתינים)' : '')
+        : (n ? 'ממתין לשליחה לאתר: ' + n + ' שינויים' : '');
+      el.hidden = !txt; el.textContent = txt;
+    }
+    if (NOTICE && ROOT) { const m = NOTICE; NOTICE = ''; toast(m, 9000); }
+  }
+  async function curOwner() { OWNER = await ownerId(); return OWNER; }
+  function startSyncTimer() {
+    if (SYNC_IV) return;
+    SYNC_IV = setInterval(() => { if (!isLocal()) flush(); }, 20000);
+    window.addEventListener('online', () => { flush(); });
+    window.addEventListener('offline', () => { NET_OK = false; refreshNet(); });
+  }
+  // השכבה שהשאר של המודול משתמש בה. במצב הדגמה (בלי שרת) נשאר השמירה המקומית הישנה
   const Store = {
     async list() {
       if (isLocal()) return { ok: true, data: sortSheets(localAll().map(r => ({ id: r.id, title: r.title, updated_at: r.updated_at }))) };
-      const uid = await ownerId();
+      const uid = await curOwner();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const r = await window.db.list('wkv_sheets', { select: 'id,title,updated_at', eq: { owner: uid }, order: 'updated_at', asc: false });
-      if (r.ok && Array.isArray(r.data)) r.data = sortSheets(r.data);
-      return r;
+      const r = await RS.list(uid);
+      if (!r.ok && !r.net) return { ok: false, error: r.msg || 'שגיאה' };
+      const pend = await queueOf(uid), pendIds = new Set(pend.map(x => x.id)), delIds = new Set(pend.filter(x => x.kind === 'delete').map(x => x.id));
+      const local = await pagesOf(uid), byId = new Map(local.map(p => [p.id, p]));
+      if (r.ok) {
+        NET_OK = true;
+        // תוכן של דפים שהשתנו באתר מתעדכן במחשב. דפים שנמחקו באתר (ואין להם שינוי בתור) מוסרים מהמחשב
+        const seen = new Set(r.data.map(x => x.id));
+        for (const x of r.data) {
+          if (pendIds.has(x.id)) continue;
+          const p = byId.get(x.id);
+          if (p && p.base === x.updated_at) continue;
+          const g = await RS.get(x.id);
+          if (g.ok && g.data[0]) await pagePut({ key: pageKey(uid, x.id), owner: uid, id: x.id, title: g.data[0].title, data: g.data[0].data, base: g.data[0].updated_at, local_at: g.data[0].updated_at });
+        }
+        for (const p of local) if (!seen.has(p.id) && !pendIds.has(p.id)) await pageDel(uid, p.id);
+        const out = r.data.filter(x => !delIds.has(x.id)).map(x => (pendIds.has(x.id) && byId.get(x.id)) ? { id: x.id, title: byId.get(x.id).title, updated_at: x.updated_at } : { id: x.id, title: x.title, updated_at: x.updated_at });
+        for (const p of local) if (pendIds.has(p.id) && !seen.has(p.id)) out.push({ id: p.id, title: p.title, updated_at: p.local_at || '' });
+        refreshNet();
+        return { ok: true, data: sortSheets(out) };
+      }
+      // אין רשת: מציגים מה שנשמר במחשב (הדפים שנכתבו ונטענו, כולל מה שמחכה לאתר)
+      NET_OK = false; refreshNet();
+      return { ok: true, offline: true, data: sortSheets(local.filter(p => !delIds.has(p.id)).map(p => ({ id: p.id, title: p.title, updated_at: p.local_at || p.base || '' }))) };
     },
     async get(id) {
       if (isLocal()) { const r = localAll().find(x => x.id === id); return r ? { ok: true, data: r.data } : { ok: false, error: 'לא נמצא' }; }
-      const r = await window.db.list('wkv_sheets', { select: 'id,title,data', eq: { id } });
-      if (!r.ok) return r;
-      return r.data && r.data[0] ? { ok: true, data: r.data[0].data } : { ok: false, error: 'לא נמצא' };
+      const uid = await curOwner();
+      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+      const pend = await queueOf(uid);
+      if (pend.some(x => x.id === id && x.kind === 'delete')) return { ok: false, error: 'לא נמצא' };
+      const p = await pageGet(uid, id);
+      if (p && pend.some(x => x.id === id)) return { ok: true, data: p.data };   // שינוי שמחכה לאתר: הגרסה המקומית היא העדכנית
+      const r = await RS.get(id);
+      if (r.ok && r.data[0]) {
+        NET_OK = true;
+        const row = r.data[0];
+        await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+        refreshNet();
+        return { ok: true, data: row.data };
+      }
+      if (r.ok) { if (p) await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
+      if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
+      NET_OK = false; refreshNet();
+      return p ? { ok: true, data: p.data } : { ok: false, error: 'אין חיבור לאתר, והדף הזה לא נשמר במחשב' };
     },
     async create(title, data) {
-      const now = new Date().toISOString();
-      if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: now }); localPut(arr); return { ok: true, id }; }
-      const r = await window.db.insert('wkv_sheets', { title, data, updated_at: now });
-      if (!r.ok) return r;
-      return { ok: true, id: r.data && r.data[0] && r.data[0].id };
+      if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: new Date().toISOString() }); localPut(arr); return { ok: true, id }; }
+      const uid = await curOwner();
+      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+      const id = uuid(), now = new Date().toISOString();
+      await pagePut({ key: pageKey(uid, id), owner: uid, id, title, data: copyOf(data), base: null, local_at: now });
+      await enqueue(uid, 'create', { id, title, data: copyOf(data), base: null, updated_at: now });
+      await flush();
+      const pending = (await queueOf(uid)).some(x => x.id === id);
+      return { ok: true, id, pending };
     },
     async update(id, title, data) {
+      if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); } return { ok: true }; }
+      const uid = await curOwner();
+      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+      const p = await pageGet(uid, id);
+      if (!p) return { ok: false, error: 'הדף לא נטען מהאתר. צריך חיבור לאתר פעם אחת כדי לפתוח אותו' };
       const now = new Date().toISOString();
-      if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = now; localPut(arr); } return { ok: true }; }
-      const r = await window.db.update('wkv_sheets', id, { title, data, updated_at: now });
-      // בלי שגיאה אבל בלי שורה שעודכנה = לא נשמר (למשל הרשאה שנלקחה, או דף של מישהו אחר)
-      if (r.ok && (!r.data || r.data.length === 0)) return { ok: false, error: 'לא עודכנה אף שורה' };
-      return r;
+      p.title = title; p.data = copyOf(data); p.local_at = now;
+      await pagePut(p);
+      await enqueue(uid, 'update', { id, title, data: p.data, base: p.base, updated_at: now });
+      await flush();
+      const pending = (await queueOf(uid)).some(x => x.id === id);
+      return { ok: true, pending };
     },
     async remove(id) {
       if (isLocal()) { localPut(localAll().filter(x => x.id !== id)); return { ok: true }; }
-      return window.db.remove('wkv_sheets', id);
+      const uid = await curOwner();
+      if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
+      const p = await pageGet(uid, id);
+      await pageDel(uid, id);
+      await enqueue(uid, 'delete', { id, base: p ? p.base : null });
+      await flush();
+      return { ok: true };
     }
   };
 
@@ -201,7 +419,7 @@
         try { const b = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); if (b && b.title === title) localStorage.removeItem(BACKUP_KEY); } catch (e) { }
         if (navChanged && view === 'editor') fillNav();
         if (CUR === cur && seq === changeSeq) dirty = false;
-        setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : 'נשמר ') + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
+        setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : (r.pending ? 'נשמר במחשב, ממתין לאתר ' : 'נשמר ')) + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
       } else {
         keepBackup(title, snap);
         setStatus(NOSAVE_MSG);
@@ -887,17 +1105,34 @@
   /* ---------- הכנס גמרא ---------- */
   // כל קובץ פרק נטען רק כשבוחרים את הפרק (לא בכניסה). מחזיר את רשומת הטקסט, או null אם הקובץ לא נטען.
   const _chapLoad = {};
-  function loadChapter(n) {
+  function loadChapter(n, mas) {
+    const id = (mas || 'bk') + '-' + n;
     window.WKV_TEXTS = window.WKV_TEXTS || [];
-    const have = () => window.WKV_TEXTS.find(x => x && x.id === 'bk-' + n) || null;
+    const have = () => window.WKV_TEXTS.find(x => x && x.id === id) || null;
     if (have()) return Promise.resolve(have());
-    if (_chapLoad[n]) return _chapLoad[n];
-    _chapLoad[n] = new Promise(res => {
-      const s = document.createElement('script'); s.src = TEXTS_BASE + 'bk-' + n + '.js';
-      s.onload = () => res(have()); s.onerror = () => { delete _chapLoad[n]; res(null); };
+    if (_chapLoad[id]) return _chapLoad[id];
+    _chapLoad[id] = new Promise(res => {
+      const s = document.createElement('script'); s.src = TEXTS_BASE + id + '.js';
+      s.onload = () => res(have()); s.onerror = () => { delete _chapLoad[id]; s.remove(); res(null); };
       document.head.appendChild(s);
     });
-    return _chapLoad[n];
+    return _chapLoad[id];
+  }
+  // רשימת כל המסכתות: נטענת רק כשפותחים את "הכנס גמרא". אם לא נטענה, נשארים עם בבא קמא בלבד.
+  let _shasLoad = null;
+  function loadShas() {
+    const fallback = [['bk', 'בבא קמא', BK_CHAPTERS]];
+    if (window.WKV_SHAS) return Promise.resolve(window.WKV_SHAS);
+    if (!_shasLoad) _shasLoad = new Promise(res => {
+      const s = document.createElement('script'); s.src = TEXTS_BASE + 'shas.js';
+      s.onload = () => res(window.WKV_SHAS || fallback); s.onerror = () => { _shasLoad = null; s.remove(); res(fallback); };
+      document.head.appendChild(s);
+    });
+    return _shasLoad;
+  }
+  // לחיפוש: רק אותיות ורווחים, כדי שנקודתיים, פסיק, מקף או גרשיים לא ימנעו מציאה
+  function searchNorm(t) {
+    return String(t || '').replace(/[\u0591-\u05BD\u05BF-\u05C7]/g, '').replace(/[^א-ת0-9]+/g, ' ').trim();
   }
   function splitLines(text) {
     // שורה = משפט שמסתיים בסימן שאלה, נקודה, נקודתיים או נקודה-פסיק. קו מפריד (–) לא מפצל.
@@ -913,10 +1148,11 @@
     bg.innerHTML = `<div class="wk-modal">
       <h3>הכנס גמרא</h3>
       <div style="font-size:.86rem;color:#5f6f7e">בוחרים טקסט מספריית הגמרא שבאתר. השורות נחתכות לפי סימני פיסוק, והאותיות מוצעות בלבד.</div>
-      <label>פרק</label><select id="wkBook">${BK_CHAPTERS.map(([n, nm]) => `<option value="${n}"${n === curChapterNum() ? ' selected' : ''}>בבא קמא פרק ${heNum(n)}\' – ${esc(nm)}</option>`).join('')}</select>
+      <label>מסכת</label><select id="wkMas"><option value="bk">בבא קמא</option></select>
+      <label>פרק</label><select id="wkBook"></select>
       <label>מאיפה (מילים מתחילת הקטע)</label><input id="wkFrom" placeholder="למשל: השור">
       <label>עד איפה (מילים מסוף הקטע)</label><input id="wkTo" placeholder="למשל: כהרי הבור">
-      <label>שלב שאליו מוסיפים את השורות</label><select id="wkStage">${stagesOpts}</select>
+      <label>שלב שאליו מוסיפים את השורות</label><select id="wkStage">${stagesOpts}<option value="new">+ שלב חדש בסוף הדף</option></select>
       <label>סימון מילה בתוך הקטע שנבחר</label><input id="wkSearch" placeholder="מילה שתסומן בתצוגה המקדימה (לא מחפש בפרק)">
       <div class="wk-prev" id="wkPrev">בחרו פרק כדי לראות את הטקסט.</div>
       <div class="wk-actions"><button class="wk-ok" id="wkOk">הוסף לשלב</button><button id="wkCancel">ביטול</button></div>
@@ -927,15 +1163,31 @@
     bg.addEventListener('click', e => { if (e.target === bg) close(); });
 
     let rec = null, segs = [];
-    const sel = bg.querySelector('#wkBook');
+    const sel = bg.querySelector('#wkBook'), mas = bg.querySelector('#wkMas');
+    let shas = [['bk', 'בבא קמא', BK_CHAPTERS]], seq = 0;
+    const fillChapters = def => {
+      const m = shas.find(x => x[0] === mas.value) || shas[0];
+      sel.innerHTML = m[2].map(([n, nm]) => `<option value="${n}"${n === def ? ' selected' : ''}>פרק ${heNum(n)}\' – ${esc(nm)}</option>`).join('');
+    };
     const loadSel = async () => {
+      const my = ++seq;
+      rec = null; segs = [];
       bg.querySelector('#wkPrev').innerHTML = '<p>טוען את הפרק...</p>';
-      rec = await loadChapter(+sel.value);
+      const got = await loadChapter(+sel.value, mas.value);
+      if (my !== seq) return;   // בינתיים נבחר פרק אחר
+      rec = got;
       if (!rec) { bg.querySelector('#wkPrev').innerHTML = '<p>לא הצלחתי לטעון את הפרק. נסו שוב.</p>'; return; }
       update();
     };
     sel.onchange = loadSel;
+    mas.onchange = () => { fillChapters(1); loadSel(); };
+    fillChapters(curChapterNum());
     loadSel();
+    loadShas().then(list => {
+      shas = list;
+      const keep = mas.value;
+      mas.innerHTML = shas.map(([k, he]) => `<option value="${k}"${k === keep ? ' selected' : ''}>${esc(he)}</option>`).join('');
+    });
 
     // כל הקטעים של הפרק, בסדר דפים
     function allSegs() {
@@ -948,8 +1200,9 @@
       return out;
     }
     function findIdx(list, q, from) {
-      q = clean(q); if (!q) return from;
-      for (let i = from; i < list.length; i++) if (list[i].text.indexOf(q) !== -1) return i;
+      q = searchNorm(q); if (!q) return from;
+      // קודם התאמה מתחילת מילה ("בעי" ולא "דבעי"), ורק אם אין – התאמה בכל מקום
+      for (const pre of [' ', '']) for (let i = from; i < list.length; i++) if ((' ' + searchNorm(list[i].text)).indexOf(pre + q) !== -1) return i;
       return -1;
     }
     function update() {
@@ -973,7 +1226,9 @@
     bg.querySelector('#wkOk').onclick = () => {
       if (!segs.length) { toast('אין טקסט לטווח שנבחר.'); return; }
       beforeStructural();
-      const st = S.stages[+bg.querySelector('#wkStage').value] || S.stages[S.stages.length - 1];
+      const pickSt = bg.querySelector('#wkStage').value;
+      if (pickSt === 'new') S.stages.push(newStage());
+      const st = S.stages[pickSt === 'new' ? S.stages.length - 1 : +pickSt] || S.stages[S.stages.length - 1];
       // שלב ריק (שורה ריקה אחת) מתמלא; אחרת השורות מצטרפות לסוף השלב
       if (st.lines.length === 1 && !st.lines[0].t && !st.lines[0].k) st.lines.length = 0;
       let added = 0;
@@ -987,7 +1242,7 @@
       // שדה "מאיפה עד איפה" ריק: ממלאים לפי הדפים שנבחרו
       if (!clean(S.range) && segs.length) {
         const a = segs[0], b = segs[segs.length - 1];
-        S.range = `מדף ${heNum(a.dafNum)} ${a.amud === 'a' ? 'ע"א' : 'ע"ב'} עד דף ${heNum(b.dafNum)} ${b.amud === 'a' ? 'ע"א' : 'ע"ב'}`;
+        S.range = `${mas.value === 'bk' ? '' : mas.options[mas.selectedIndex].text + ' '}מדף ${heNum(a.dafNum)} ${a.amud === 'a' ? 'ע"א' : 'ע"ב'} עד דף ${heNum(b.dafNum)} ${b.amud === 'a' ? 'ע"א' : 'ע"ב'}`;
       }
       // הסרת שדה g ריק כדי לא לשמור אותו
       st.lines.forEach(l => { if (!l.g) delete l.g; });
@@ -2262,7 +2517,7 @@
     const alb = (a, icon, label, title) => rb('wkAl' + a, ic(icon), label, title, { attr: `data-edit data-al-btn="${a}"` });
     return `<div class="wkv-root mode-closed wk-ed" id="wkRoot">
       <div class="wk-top">
-        <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
+        <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-net" id="wkNet" hidden></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
         <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><button class="wk-tbtn wb-edit" id="wkEditTitle" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים של הדף">עריכת כותרת</button><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
         <div class="wk-quick" role="toolbar" aria-label="פעולות תמידיות">
           ${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}
@@ -2449,7 +2704,7 @@
   /* ---------- רשימת הדפים השמורים ---------- */
   async function showList() {
     view = 'list'; S = null; CUR = null;
-    ROOT.innerHTML = `<div class="wkv-root"><header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם</h1><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header><div class="wk-list">
+    ROOT.innerHTML = `<div class="wkv-root"><header class="wk-gmbar"><h1><i class="bi bi-journal-text"></i> וקשרתם וכתבתם</h1><span class="wk-net" id="wkNet" hidden></span><a class="wk-gmbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header><div class="wk-list">
       <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
         <h2 style="margin:0;flex:1;font-size:1.6rem">הסוגיות שלי</h2>
         <button class="wk-big wk-bigger" id="wkNew">+ סוגיה חדשה</button>
@@ -2549,8 +2804,12 @@
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'wkv/wkv.css';
       document.head.appendChild(l);
     }
+    // שינויים שנשארו מכניסה קודמת (בלי רשת) נשלחים לאתר, וכל 20 שניות בודקים שוב
+    if (!isLocal()) { startSyncTimer(); flush(); }
     showList();
   }
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.wkv = mount;
+  // שכבת המצב הלא מקוון: לבדיקות בלבד (המסך לא צריך אותה מבחוץ)
+  window.__wkvOffline = { Store, flush, flushOnce, runFlush, applyOp, RS, ownerId, queueOf, pagesOf, pageGet, idbOpen, owner: () => OWNER, netOk: () => NET_OK, notice: () => NOTICE, setNetMs: v => { NET_MS = v; } };
 })();
