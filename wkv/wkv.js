@@ -702,10 +702,14 @@
       REDO = [];
     }
   }
+  // ההמתנה נספרת בחתיכות קצרות: במחשב איטי, זמן שהמעבד תפוס בעיבוד האות נחשב לכל היותר חתיכה אחת,
+  // וכך האות הבאה מגיעה לפני שהפרץ נסגר
+  const TXT_SLICES = 5;
+  function textIdle(n) { txtTimer = setTimeout(() => { if (n > 1) textIdle(n - 1); else endTextBurst(); }, TXT_IDLE_MS / TXT_SLICES); }
   // נקרא לפני ששינוי טקסט נכנס ל-S: לוכדים את המצב לפני ההקלדה
   function noteTextChange() {
     if (TXT_BASE === null && S) TXT_BASE = { j: JSON.stringify(S), c: caretNow() };
-    clearTimeout(txtTimer); txtTimer = setTimeout(endTextBurst, TXT_IDLE_MS);
+    clearTimeout(txtTimer); textIdle(TXT_SLICES);
   }
   function restoreCaret(c) {
     if (!c || !ROOT) return;
