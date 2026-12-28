@@ -180,6 +180,8 @@
     } catch (_) {}
     // מי שההרשאה היחידה שלו היא דפי הגמרא: נכנס ישר אליהם, בלי מסך הבית
     if (want === 'home' && A.currentUser && A.currentUser.role !== 'מנהל' && A.perms && A.perms.length === 1 && A.perms[0] === 'wkv') want = 'wkv';
+    // 'writetrack_home': נכנס ישר למעקב הכתיבה (ומשם אפשר לחזור לתפריט)
+    if (want === 'home' && A.currentUser && A.currentUser.role !== 'מנהל' && A.perms && A.perms.includes('writetrack_home') && A.perms.includes('writetrack')) want = 'writetrack';
     if (window.showPage) window.showPage(want);
     // אחרי שהמסך נטען — בודקים אם הוא עדיין בסיסמת ברירת המחדל
     setTimeout(checkPasswordPolicy, 900);

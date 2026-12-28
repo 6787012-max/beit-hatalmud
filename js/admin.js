@@ -150,7 +150,8 @@
       const roleDefPerms = r => { try { const c = window.roleCaps && window.roleCaps(r); return c ? c.perms : null; } catch (_) { return null; } };
       const up = (existing && u.perms && u.perms.length) ? u.perms : (roleDefPerms(u.role || 'מחנך') || assignable.filter(m => !m.permOnly).map(m => m.id));
       const permBoxes = assignable.map(m => '<label class="cb"><input type="checkbox" value="' + m.id + '"' + (up.includes(m.id) ? ' checked' : '') + '> ' + esc(m.label) + '</label>').join('') +
-        '<label class="cb"><input type="checkbox" value="writetrack_metrics"' + (up.includes('writetrack_metrics') ? ' checked' : '') + '> עריכת מדדי הכתיבה</label>';
+        '<label class="cb"><input type="checkbox" value="writetrack_metrics"' + (up.includes('writetrack_metrics') ? ' checked' : '') + '> עריכת מדדי הכתיבה</label>' +
+        '<label class="cb"><input type="checkbox" value="writetrack_home"' + (up.includes('writetrack_home') ? ' checked' : '') + '> כניסה ישירה למעקב כתיבה</label>';
       const mm = window.UI.modal({
         title: existing ? 'עריכת משתמש והרשאות' : 'משתמש חדש', saveLabel: 'שמירה',
         bodyHTML:

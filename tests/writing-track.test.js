@@ -57,3 +57,11 @@ test('עריכת מדדים: מנהל, או מי שקיבל הרשאת writetrac
   assert.strictEqual(T.canEditMetrics({ role: 'מלמד', perms: null }), false);
   assert.strictEqual(T.canEditMetrics(null), false);
 });
+
+test('כניסה ישירה לתצוגה הכללית: רק מי שקיבל writetrack_home', () => {
+  const T = load();
+  assert.strictEqual(T.startsGlobal({ role: 'מלמד', perms: ['writetrack', 'writetrack_home'] }), true);
+  assert.strictEqual(T.startsGlobal({ role: 'מלמד', perms: ['writetrack'] }), false);
+  assert.strictEqual(T.startsGlobal({ role: 'מנהל', perms: null }), false);
+  assert.strictEqual(T.startsGlobal(null), false);
+});

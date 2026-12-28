@@ -13,6 +13,8 @@
   const isAdmin = () => !!(window.currentUser && window.currentUser.role === 'מנהל');
   // עריכת מדדים: מנהל, או מי שקיבל 'writetrack_metrics' ב-perms (בלי מחיקה). נאכף גם במסד: migration_writing_metrics_editors.sql
   const canEditMetrics = u => !!(u && (u.role === 'מנהל' || (u.perms || []).includes('writetrack_metrics')));
+  // 'writetrack_home' ב-perms: נכנס ישר למעקב הכתיבה (auth.js), והמסך נפתח בטבלה כללית של כל השיעורים.
+  const startsGlobal = u => !!(u && u.role !== 'מנהל' && (u.perms || []).includes('writetrack_home'));
   const isReadonly = () => !!(window.Auth && window.Auth.isReadonly && window.Auth.isReadonly());
   const RANK = { good: 3, mid: 2, bad: 1 };
   const TREND_TXT = { up: 'השתפר', same: 'יציב', down: 'ירד', chg: 'השתנה' };
@@ -178,6 +180,7 @@
       '.wm-o{display:flex;gap:6px;align-items:center;margin-bottom:6px}',
       '.wm-o .inp{margin:0;flex:1;min-width:0}.wm-o select.inp{flex:0 0 130px}',
       '.wm-hint{font-size:.78rem;color:var(--muted);margin:2px 0 8px;line-height:1.5}',
+      '.wt.wt-wide .wt-main{grid-template-columns:minmax(0,1fr)}.wt.wt-wide .wt-list{display:none}',
       '@media (max-width:760px){',
       '.wt-main{grid-template-columns:minmax(0,1fr)}',
       '.wt-list{position:static;max-height:none}',
@@ -233,7 +236,8 @@
     const groupBefore = i => S.cls === ALL && (i === 0 || String(S.kids[i - 1].class_id) !== String(S.kids[i].class_id)) ? className(S.kids[i].class_id) : '';
     const groupRow = (i, cols) => { const g = groupBefore(i); return g ? '<tr class="grp"><td colspan="' + cols + '">' + esc(g) + '</td></tr>' : ''; };
     const saved = lsGet(LS_CLASS);
-    const initial = useful.length === 1 ? String(useful[0].id) : (saved === ALL || useful.some(c => String(c.id) === saved) ? saved : '');
+    const globalStart = startsGlobal(window.currentUser);
+    const initial = useful.length === 1 ? String(useful[0].id) : globalStart ? ALL : (saved === ALL || useful.some(c => String(c.id) === saved) ? saved : '');
     sel.value = initial;
 
     if (!metrics.length) {
@@ -256,7 +260,7 @@
       }).join('') || '<div class="wt-empty">אין תלמידים בכיתה</div>';
     }
 
-    function setOpen(open) { root.classList.toggle('wt-open', !!open); }
+    function setOpen(open) { root.classList.toggle('wt-open', !!open); root.classList.toggle('wt-wide', S.view === 'table' && S.cls === ALL); }
 
     function drawPane() {
       const pane = $('#wtPane');
@@ -283,7 +287,7 @@
         }).join('');
         return groupRow(i, S.metrics.length + 2) + '<tr class="go" data-sid="' + s.id + '"><td>' + esc(window.UI.fullName(s)) + '</td>' + cells + '<td>' + (last ? esc(last.date) : '—') + '</td></tr>';
       }).join('');
-      $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>מבט כיתתי</h3>' +
+      $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>' + (S.cls === ALL ? 'מבט כללי: כל השיעורים' : 'מבט כיתתי') + '</h3>' +
         '<button type="button" class="btn-ghost sm" id="wtToForm"><i class="bi bi-pencil"></i> חזרה לדיווח</button></div>' +
         '<div class="wt-tw" style="margin-bottom:14px"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
     }
@@ -452,7 +456,7 @@
     function pickClass(cid) {
       S.cls = cid || ''; lsSet(LS_CLASS, S.cls);
       S.kids = orderKids(classes, students).filter(s => S.cls === ALL || String(s.class_id) === String(S.cls));
-      S.sel = null; S.draftFor = null; S.view = 'form';
+      S.sel = null; S.draftFor = null; S.view = globalStart && S.view !== 'form' ? S.view : 'form';
       drawList(); drawPane();
     }
 
@@ -503,6 +507,7 @@
       if (e.target.id === 'wtFrom' || e.target.id === 'wtTo') { S[e.target.id === 'wtFrom' ? 'from' : 'to'] = e.target.value; drawProgress(); }
     });
 
+    if (globalStart) S.view = 'table';
     if (initial && metrics.length) pickClass(initial); else drawList();
   }
 
@@ -581,7 +586,7 @@
     });
   }
 
-  window.cv3WriteTrack = { render: renderPage, editMetrics, canEditMetrics, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf };
+  window.cv3WriteTrack = { render: renderPage, editMetrics, canEditMetrics, startsGlobal, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf };
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.writetrack = renderPage;
 })();
