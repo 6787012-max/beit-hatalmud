@@ -11,6 +11,8 @@
   'use strict';
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const isAdmin = () => !!(window.currentUser && window.currentUser.role === 'מנהל');
+  // עריכת מדדים: מנהל, או מי שקיבל 'writetrack_metrics' ב-perms (בלי מחיקה). נאכף גם במסד: migration_writing_metrics_editors.sql
+  const canEditMetrics = u => !!(u && (u.role === 'מנהל' || (u.perms || []).includes('writetrack_metrics')));
   const isReadonly = () => !!(window.Auth && window.Auth.isReadonly && window.Auth.isReadonly());
   const RANK = { good: 3, mid: 2, bad: 1 };
   const TREND_TXT = { up: 'השתפר', same: 'יציב', down: 'ירד', chg: 'השתנה' };
@@ -196,7 +198,7 @@
     target.innerHTML = '<div class="wt"><div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button><h2>מעקב כתיבה</h2>' +
       '<div class="head-actions"><button class="btn-ghost sm" id="wtTable"><i class="bi bi-table"></i> מבט כיתתי</button> ' +
       '<button class="btn-ghost sm" id="wtProg"><i class="bi bi-graph-up"></i> התקדמות לפי תאריכים</button> ' +
-      (isAdmin() ? '<button class="btn-ghost sm" id="wtCfg"><i class="bi bi-gear"></i> מדדים</button>' : '') + '</div></div>' +
+      (canEditMetrics(window.currentUser) ? '<button class="btn-ghost sm" id="wtCfg"><i class="bi bi-gear"></i> מדדים</button>' : '') + '</div></div>' +
       '<div class="wt-bar"><select class="inp" id="wtClass"><option value="">בחר כיתה…</option></select></div>' +
       '<div class="wt-main"><aside class="wt-list" id="wtList"></aside><section class="wt-pane" id="wtPane"></section></div></div>';
     const root = target.querySelector('.wt');
@@ -518,7 +520,7 @@
       '<select class="inp wm-kind" style="flex:0 0 120px"><option value="single"' + (m.kind !== 'multi' ? ' selected' : '') + '>ערך אחד</option><option value="multi"' + (m.kind === 'multi' ? ' selected' : '') + '>כמה ערכים</option></select>' +
       '<label style="font-size:.8rem;white-space:nowrap"><input type="checkbox" class="wm-act"' + (m.active !== false ? ' checked' : '') + '> פעיל</label>' +
       '<button type="button" class="mini wm-up" title="למעלה"><i class="bi bi-arrow-up"></i></button><button type="button" class="mini wm-dn" title="למטה"><i class="bi bi-arrow-down"></i></button>' +
-      '<button type="button" class="mini danger wm-del" title="מחיקת המדד"><i class="bi bi-trash"></i></button></div>' +
+      (isAdmin() || String(m.id).startsWith('new') ? '<button type="button" class="mini danger wm-del" title="מחיקת המדד"><i class="bi bi-trash"></i></button>' : '') + '</div>' +
       '<div class="wm-body"><div class="wm-hint">הערכים לפי הסדר שיוצג. "טוב / בינוני / דורש תשומת לב" קובע את צבע הכפתור ואת המגמה (השתפר / ירד). מדד תיאורי (למשל סוג הכתב) מוצג בלי מגמה.</div>' +
       '<div class="wm-os">' + optsOf(m).map(optRow).join('') + '</div><button type="button" class="btn-ghost sm wm-oa"><i class="bi bi-plus-lg"></i> ערך חדש</button></div></div>';
     const body = '<div id="wmList">' + ms.map(card).join('') + '</div><button type="button" class="btn-ghost sm" id="wmAdd" style="margin-top:6px"><i class="bi bi-plus-lg"></i> מדד חדש</button>' +
@@ -579,7 +581,7 @@
     });
   }
 
-  window.cv3WriteTrack = { render: renderPage, editMetrics, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf };
+  window.cv3WriteTrack = { render: renderPage, editMetrics, canEditMetrics, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf };
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.writetrack = renderPage;
 })();

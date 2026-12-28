@@ -48,3 +48,12 @@ test('מפת התקדמות: טווח תאריכים, שינוי בציון וי
   assert.strictEqual(p.task, 'לתרגל שורה');
   assert.strictEqual(T.progressOf(M, [], '', '', '2026-12-27').count, 0);
 });
+
+test('עריכת מדדים: מנהל, או מי שקיבל הרשאת writetrack_metrics', () => {
+  const T = load();
+  assert.strictEqual(T.canEditMetrics({ role: 'מנהל' }), true);
+  assert.strictEqual(T.canEditMetrics({ role: 'מלמד', perms: ['writetrack', 'writetrack_metrics'] }), true);
+  assert.strictEqual(T.canEditMetrics({ role: 'מלמד', perms: ['writetrack'] }), false);
+  assert.strictEqual(T.canEditMetrics({ role: 'מלמד', perms: null }), false);
+  assert.strictEqual(T.canEditMetrics(null), false);
+});

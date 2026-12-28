@@ -149,7 +149,8 @@
       // ברירת מחדל של מסכים לפי התפקיד (null = כל המסכים, כמו מנהל/מפקח); ניתן להתאמה אישית
       const roleDefPerms = r => { try { const c = window.roleCaps && window.roleCaps(r); return c ? c.perms : null; } catch (_) { return null; } };
       const up = (existing && u.perms && u.perms.length) ? u.perms : (roleDefPerms(u.role || 'מחנך') || assignable.filter(m => !m.permOnly).map(m => m.id));
-      const permBoxes = assignable.map(m => '<label class="cb"><input type="checkbox" value="' + m.id + '"' + (up.includes(m.id) ? ' checked' : '') + '> ' + esc(m.label) + '</label>').join('');
+      const permBoxes = assignable.map(m => '<label class="cb"><input type="checkbox" value="' + m.id + '"' + (up.includes(m.id) ? ' checked' : '') + '> ' + esc(m.label) + '</label>').join('') +
+        '<label class="cb"><input type="checkbox" value="writetrack_metrics"' + (up.includes('writetrack_metrics') ? ' checked' : '') + '> עריכת מדדי הכתיבה</label>';
       const mm = window.UI.modal({
         title: existing ? 'עריכת משתמש והרשאות' : 'משתמש חדש', saveLabel: 'שמירה',
         bodyHTML:
