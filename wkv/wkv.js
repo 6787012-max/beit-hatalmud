@@ -273,6 +273,13 @@
   }
   const enqueue = (owner, kind, pg) => idbBoth((q, p) => mergeQueue(q, p, owner, kind, pg));
 
+  // "גרסה" של דף = התוכן שלו. ככה פתיחה או סנכרון של אותו תוכן לא נחשבים שינוי
+  const verOf = d => canonJson(copyOf(d));
+  const putDownloaded = (uid, id, row, seen) => idbBoth((queue, pages, ret) => got(queue.getAll(), all => got(pages.get(pageKey(uid, id)), now => {
+    if (now && (all.some(x => x.owner === uid && x.id === id) || !seen || now.local_at !== seen.local_at)) { ret(now.data); return; }
+    pages.put({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+    ret(row.data);
+  })));
   const COPY_MARK = ' (עותק ממצב לא מקוון)';
   const MASK_MARK = ' (עותק, חלק מהמילים הוחלפו ב-x)';
   // הדף באתר שונה ממה שהתחלנו ממנו: הגרסה של האתר נשארת, והשינוי נשמר כדף נוסף
@@ -292,6 +299,11 @@
     return 'done';   // המקור המקומי נמחק בתוך העסקה של finalize, כדי ששמירה שנכנסת בינתיים לא תקבל "לא נטען"
   }
 
+  // כל שליחה נרשמת בפריט לפני שהיא יוצאת (stamps). כך יודעים שהגרסה באתר היא שלנו, גם אם האישור שלה לא הגיע אלינו
+  const sameTime = (a, b) => new Date(a).getTime() === new Date(b).getTime();
+  const isOurs = (it, at) => (it.stamps || []).some(t => sameTime(t, at));
+  const stampOf = it => (it.stamps && it.stamps[it.stamps.length - 1]) || new Date().toISOString();
+
   // מבצע פריט אחד מהתור: 'done' | 'net' (אין רשת, נשארים בתור) | 'fail' (שגיאה אחרת, נשארים בתור)
   async function applyOp(owner, it) {
     if (it.kind === 'create') {
@@ -301,8 +313,8 @@
           if (g.masked) {   // השרת החזיר תוכן מוחלף: משתמשים באותו updated_at בלבד, בלי לקרוא את התוכן
             const lt = await RS.light(it.id);
             if (!lt.ok) return lt.net ? 'net' : 'fail';
-            if (!lt.data[0] || new Date(lt.data[0].updated_at).getTime() !== new Date(it.updated_at).getTime()) return saveAsCopy(it, null);
-            r = await RS.updateIf(it.id, it.title, it.data, new Date().toISOString(), lt.data[0].updated_at);
+            if (!lt.data[0] || !(sameTime(lt.data[0].updated_at, it.updated_at) || isOurs(it, lt.data[0].updated_at))) return saveAsCopy(it, null);
+            r = await RS.updateIf(it.id, it.title, it.data, stampOf(it), lt.data[0].updated_at);
             if (!r.ok) return r.net ? 'net' : 'fail';
             if (!r.data.length) return 'net';
             it.newBase = r.data[0].updated_at;
@@ -312,8 +324,8 @@
         const srv = g.data[0];
         // מאז הניסיון שנקטע אולי ערכו כאן: מה שבתור חדש יותר ממה שהגיע לאתר
         if (srv && (srv.title !== it.title || canonJson(srv.data) !== canonJson(it.data))) {
-          if (new Date(srv.updated_at).getTime() !== new Date(it.updated_at).getTime()) return saveAsCopy(it, srv);
-          r = await RS.updateIf(it.id, it.title, it.data, new Date().toISOString(), srv.updated_at);
+          if (!sameTime(srv.updated_at, it.updated_at) && !isOurs(it, srv.updated_at)) return saveAsCopy(it, srv);
+          r = await RS.updateIf(it.id, it.title, it.data, stampOf(it), srv.updated_at);
           if (r.ok && !r.data.length) return 'net';   // השתנה ברגע זה: ננסה שוב בסבב הבא
         } else r = { ok: true, data: g.data };
       }
@@ -322,13 +334,22 @@
       return 'done';
     }
     if (it.kind === 'update') {
-      const now = new Date().toISOString();
+      const now = stampOf(it);
       // תוכן עם מילים מוחלפות לא דורס את הדף באתר. העותק שנוצר כך (עם הסימון) מתעדכן רגיל
       if (isMasked(it.data) && !String(it.title || '').endsWith(MASK_MARK)) return saveMaskedCopy(owner, it);
-      const r = await RS.updateIf(it.id, it.title, it.data, now, it.base);
+      let r = await RS.updateIf(it.id, it.title, it.data, now, it.base);
       if (!r.ok) return r.net ? 'net' : 'fail';
       if (r.data.length) { it.newBase = r.data[0].updated_at; return 'done'; }
-      // לא עודכנה שורה: או שהדף נמחק באתר, או שמישהו שינה אותו
+      // לא עודכנה שורה: שליחה קודמת שלנו הגיעה והאישור אבד, או שהדף נמחק באתר, או שמישהו שינה אותו
+      const lt = await RS.light(it.id);
+      if (!lt.ok) return lt.net ? 'net' : 'fail';
+      if (lt.data[0] && isOurs(it, lt.data[0].updated_at)) {
+        r = await RS.updateIf(it.id, it.title, it.data, now, lt.data[0].updated_at);
+        if (!r.ok) return r.net ? 'net' : 'fail';
+        if (!r.data.length) return 'net';   // השתנה ברגע זה: ננסה שוב בסבב הבא
+        it.newBase = r.data[0].updated_at;
+        return 'done';
+      }
       const g = await RS.get(it.id);
       if (g.masked) return saveAsCopy(it, null);   // השורה בשרת קיימת ושונה: התנגשות רגילה, בלי למחוק כלום לפני שהעותק נשמר
       if (!g.ok) return g.net ? 'net' : 'fail';
@@ -377,7 +398,10 @@
       const q = await queueOf(owner); if (!q.length) break;
       const it = q[0];
       // מסמנים שהפריט יוצא לדרך, וקוראים את המצב העדכני שלו
-      const live = await idbBoth((queue, pages, ret) => got(queue.get(it.qid), c => { if (!c) return; c.sent = true; queue.put(c); ret(c); }));
+      const live = await idbBoth((queue, pages, ret) => got(queue.get(it.qid), c => { if (!c) return; c.sent = true;
+        // חותמת אחת לכל תוכן: ניסיון חוזר של אותו תוכן שומר על החותמת שלו
+        if (!c.stamps || c.stampRev !== (c.rev || 0)) { c.stamps = (c.stamps || []).concat(new Date().toISOString()).slice(-500); c.stampRev = c.rev || 0; }
+        queue.put(c); ret(c); }));
       if (!live) continue;
       const res = await applyOp(owner, live);
       if (res === 'done') { NET_OK = true; await finalize(owner, live); continue; }
@@ -488,9 +512,9 @@
         if (r.ok && r.data[0]) {
           NET_OK = true;
           const row = r.data[0];
-          await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+          const data = await putDownloaded(uid, id, row, p);
           refreshNet();
-          return { ok: true, data: row.data };
+          return { ok: true, data };
         }
         if (r.ok) { await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
         if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
@@ -511,9 +535,9 @@
         if (r.ok && r.data[0]) {
           NET_OK = true;
           const row = r.data[0];
-          await pagePut({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
+          const data = await putDownloaded(uid, id, row, null);
           refreshNet();
-          return { ok: true, data: row.data };
+          return { ok: true, data };
         }
         if (r.ok) return { ok: false, error: 'לא נמצא' };
         if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
@@ -543,19 +567,30 @@
       const pending = (await queueOf(uid)).some(x => x.id === id);
       return { ok: true, id, pending };
     },
-    async update(id, title, data) {
-      if (isLocal()) { const arr = localAll(); const x = arr.find(y => y.id === id); if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); } return { ok: true }; }
+    // ed (לא חובה): העורך. ed.ver = התוכן שהוא פתח או שמר. אם במחשב יש תוכן אחר, לא דורסים
+    async update(id, title, data, ed) {
+      const next = verOf(data);
+      const differs = old => !!ed && ed.ver !== undefined && verOf(old) !== ed.ver && verOf(old) !== next;
+      if (isLocal()) {
+        const arr = localAll(); const x = arr.find(y => y.id === id);
+        if (x && differs(x.data)) return { ok: false, conflict: true, error: 'הדף השתנה' };
+        if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); if (ed) ed.ver = next; }
+        return { ok: true };
+      }
       const uid = await curOwner();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
       const now = new Date().toISOString(), snap = copyOf(data);
       // העותק והתור מתעדכנים בעסקה אחת
       const found = await idbBoth((queue, pages, ret) => got(pages.get(pageKey(uid, id)), p => {
         if (!p) return;
+        if (differs(p.data)) { ret('conflict'); return; }
         p.title = title; p.data = snap; p.local_at = now;
         pages.put(p);
+        if (ed) ed.ver = next;
         mergeQueue(queue, pages, uid, 'update', { id, title, data: snap, base: p.base, updated_at: now });
         ret(true);
       }));
+      if (found === 'conflict') return { ok: false, conflict: true, error: 'הדף השתנה' };
       if (!found) return { ok: false, error: 'הדף לא נטען מהאתר. צריך חיבור לאתר פעם אחת כדי לפתוח אותו' };
       await syncNow();
       const pending = (await queueOf(uid)).some(x => x.id === id);
@@ -582,17 +617,30 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(doSave, AUTOSAVE_MS);
   }
+  // שמירה שנכשלה מנסה שוב לבד, גם בלי הקלדה נוספת: אחרי 5 שניות, ואז בהפסקות של עד חצי דקה
+  const RETRY_MIN = 5000, RETRY_MAX = 30000;
+  let retryMs = RETRY_MIN;
   const NOSAVE_MSG = 'לא נשמר באתר, השינויים שמורים במחשב הזה. נסו שוב בעוד רגע';
   const BACKUP_KEY = 'wkv-backup-v1';
   // גיבוי במחשב של השינוי שלא נשמר לאתר. בלי זה ההודעה "השינויים שמורים במחשב הזה" לא הייתה נכונה.
   function keepBackup(title, data) {
     try { localStorage.setItem(BACKUP_KEY, JSON.stringify({ title, data, at: Date.now() })); } catch (e) { }
   }
+  // הדף השתנה בלשונית אחרת או במחשב אחר: מה שכתוב כאן נשמר כדף נוסף, והעורך עובר אליו
+  async function saveAside(cur, snap) {
+    const title = recordTitle(snap) + ([COPY_MARK, MASK_MARK].find(m => String(cur.title || '').endsWith(m)) || COPY_MARK);
+    const c = await Store.create(title, snap);
+    if (!c.ok) return c;
+    cur.id = c.id; cur.title = title; cur.ver = verOf(snap);
+    toast('הדף נערך בלשונית אחרת או במחשב אחר. מה שכתוב כאן נשמר כדף נוסף בשם "' + title + '", והגרסה השנייה לא שונתה.', 15000);
+    return { ok: true, pending: c.pending };
+  }
   async function doSave() {
     if (!S) return;
     if (saving) { pendingSave = true; return; }
     saving = true; setStatus('שומר...');
     const seq = changeSeq;
+    let saved = false;
     // לוכדים את הסוגיה, את המזהה ואת העותק של המידע לפני ה-await: שמירה שמתחילה לא כותבת לסוגיה אחרת שנפתחה בינתיים
     const cur = CUR, snap = JSON.parse(JSON.stringify(S));
     try {
@@ -602,12 +650,15 @@
       const sentId = cur.id;
       if (!cur.id) {
         r = await Store.create(title, snap);
-        if (r.ok) cur.id = r.id;
+        if (r.ok) { cur.id = r.id; cur.ver = verOf(snap); }
       } else {
-        r = await Store.update(cur.id, title, snap);
+        r = await Store.update(cur.id, title, snap, cur);
+        if (!r.ok && cur.id !== sentId) r = await Store.update(cur.id, title, snap, cur);   // הסנכרון כבר העביר את העורך לעותק
+        if (!r.ok && r.conflict) r = await saveAside(cur, snap);
       }
       const navChanged = !cur.id || cur.title !== title || !NAVLIST.some(x => x.id === cur.id);
       if (!sentId || cur.id === sentId) cur.title = title;   // בזמן השמירה אולי עברנו לעותק התנגשות
+      saved = r.ok;
       if (r.ok) {
         try { const b = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); if (b && b.title === title) localStorage.removeItem(BACKUP_KEY); } catch (e) { }
         if (navChanged && view === 'editor') fillNav();
@@ -620,7 +671,13 @@
       }
     } catch (e) { keepBackup(recordTitle(snap), snap); setStatus(NOSAVE_MSG); console.warn('[wkv] save', e); }
     saving = false;
+    if (saved) retryMs = RETRY_MIN;
     if (pendingSave) { pendingSave = false; scheduleSave(); }
+    else if (!saved && S && CUR === cur && dirty && changeSeq === seq) {
+      clearTimeout(saveTimer); saveTimer = setTimeout(doSave, retryMs);
+      retryMs = Math.min(retryMs * 2, RETRY_MAX);
+    }
+    return saved;
   }
 
   /* ---------- ביטול וחזרה (עד 50 צעדים): מחסנית אחת של התוכנה, בלי ה-undo המובנה של הדפדפן ---------- */
@@ -689,7 +746,7 @@
     const t = e.target;
     if (t && t.closest && t.closest('.wk-modal, input, textarea, select')) return;
     const k = (e.key || '').toLowerCase();
-    if (k === 's') { e.preventDefault(); e.stopPropagation(); clearTimeout(saveTimer); saveTimer = null; doSave(); toast('נשמר.', 1400); return; }
+    if (k === 's') { e.preventDefault(); e.stopPropagation(); clearTimeout(saveTimer); saveTimer = null; doSave().then(ok => { if (ok) toast('נשמר.', 1400); }); return; }
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); undo(); }
     else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); redo(); }
     else if (k === 'b') { e.preventDefault(); e.stopPropagation(); doBold(); }
@@ -2235,6 +2292,7 @@
     clearTimeout(saveTimer); saveTimer = null;
     clearTimeout(txtTimer); txtTimer = null; TXT_BASE = null;
     UNDO = []; REDO = [];
+    if (rec && rec.id) rec.ver = verOf(data);   // לפני normalize, שמשנה את data
     S = normalize(data); CUR = rec; MODE = 'closed'; view = 'editor'; ACT = { kind: "", r: "st", si: -1, li: -1, xi: -1 }; LASTRANGE = null; INS_POS = "below";
     ROOT.innerHTML = editorShell();
     render();
@@ -2274,12 +2332,20 @@
   async function flush() {
     clearTimeout(saveTimer); saveTimer = null;
     if (!S || !dirty) return true;
-    while (saving) await new Promise(r => setTimeout(r, 80));
-    await doSave();
-    while (saving) await new Promise(r => setTimeout(r, 80));
-    clearTimeout(saveTimer); saveTimer = null; pendingSave = false;
-    if (dirty) return confirm('השמירה לא הצליחה. לעבור בכל זאת ולוותר על השינוי האחרון?');
-    return true;
+    let ok = true;
+    // כל עוד השמירה מצליחה ובינתיים הוקלד עוד, שומרים שוב (עד כמה סבבים)
+    for (let i = 0; i < 6 && dirty && ok; i++) {
+      while (saving) await new Promise(r => setTimeout(r, 80));
+      if (!dirty) break;
+      ok = !!(await doSave());
+      while (saving) await new Promise(r => setTimeout(r, 80));
+      clearTimeout(saveTimer); saveTimer = null; pendingSave = false;
+    }
+    if (!dirty) return true;
+    if (!ok && confirm('השמירה לא הצליחה. לעבור בכל זאת ולוותר על השינוי האחרון?')) return true;
+    scheduleSave();   // נשארים בדף: השמירה האוטומטית ממשיכה
+    if (ok) toast('עדיין מקלידים, ולכן נשארנו בדף. לוחצים שוב כשמסיימים.', 4000);
+    return false;
   }
   // פתיחת דף: כישלון שאפשר לנסות שוב מציג "נסה שוב"; שאר הכישלונות כמו היום (alert). מחזיר את הדף, או null.
   // אם בזמן הטעינה עברו למסך אחר, או נבחר דף אחר (seq השתנה), התשובה נזרקת בשקט ולא נשאלת שאלה על דף שכבר לא רלוונטי
@@ -2311,6 +2377,7 @@
     if (!(await flush())) return;
     const v = await newSugyaDialog();
     if (!v) return;
+    if (!(await flush())) return;   // מה שהוקלד בזמן שהחלון היה פתוח
     dirty = false;
     showEditor(newSugyaData(v.chapter, v.number, v.title), { id: null, title: '' });
     scheduleSave();   // הדף החדש נשמר מיד, עם הכותרות שנבחרו
@@ -2986,6 +3053,7 @@
     loadJsonFile(f, async d => {
       const res = await resolveOpen(d);
       if (res.id) { await openRecord(res.id); return; }
+      if (!(await flush())) return;
       showEditor(d, { id: null, title: '' }); scheduleSave();
       toast('נפתח הגיבוי כסוגיה חדשה בחשבון שלך.');
     });
@@ -3000,6 +3068,7 @@
       const d = extractSugya(B, i);
       const res = await resolveOpen(d);
       if (res.id) { await openRecord(res.id); return; }
+      if (!(await flush())) return;
       showEditor(d, { id: null, title: '' }); scheduleSave();
       toast(`נטענה סוגיה ${d.number}: ${d.stages.length} שלבים. ההצעות לריבועים מסומנות במסגרת מקווקות.`, 5000);
     } catch (err) { alert('לא הצלחתי לטעון את הקובץ: ' + err.message); }
@@ -3065,11 +3134,12 @@
       showEditor(g.data, { id, title: row.title });
     } else if (a === 'rename') {
       const g = await getPage(id, 'לא הצלחתי לפתוח: '); if (!g) return;
+      const was = { ver: verOf(g.data) };
       const data = normalize(copyOf(g.data));
       const v = await titleDialog(data); if (!v) return;
       applyTitleToData(data, v);
-      const u = await Store.update(id, recordTitle(data) + ([COPY_MARK, MASK_MARK].find(m => String(row.title || '').endsWith(m)) || ''), data);
-      if (!u.ok) { alert('השינוי לא נשמר: ' + u.error); return; }
+      const u = await Store.update(id, recordTitle(data) + ([COPY_MARK, MASK_MARK].find(m => String(row.title || '').endsWith(m)) || ''), data, was);
+      if (!u.ok) { alert(u.conflict ? 'הדף נערך בינתיים בלשונית אחרת, ולכן השם לא שונה. נסו שוב.' : 'השינוי לא נשמר: ' + u.error); return; }
       toast(v.msg || 'הכותרת עודכנה.', v.msg ? 6000 : 2600); showList();
     } else if (a === 'dup') {
       const g = await getPage(id, 'לא הצלחתי לשכפל: '); if (!g) return;
