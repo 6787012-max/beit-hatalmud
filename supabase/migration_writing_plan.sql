@@ -1,6 +1,6 @@
 -- migration_writing_plan.sql: הרחבת מעקב הכתיבה (2026-12-29).
 -- מדדי סדר המחברת, תוכנית אישית, יומן פעילות, הכתבה, מאגר פעילויות, תחרויות וחידות.
--- אידמפוטנטי. לפני ההרצה חייבות להיות: migration_writing_tracking, migration_writing_metrics_editors, migration_student_docs.
+-- אידמפוטנטי. לפני ההרצה חייבות להיות: migration_writing_tracking, migration_writing_metrics_editors.
 -- להריץ לפני פריסת הקוד. ביטול: rollback_writing_plan.sql.
 
 begin;
@@ -10,10 +10,6 @@ begin
   if (select count(distinct p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.proname in ('can_read_student', 'is_staff', 'is_admin', 'can_edit_writing_metrics')) < 4 then
     raise exception 'migration_writing_plan: חסרה פונקציית הרשאה (can_read_student / is_staff / is_admin / can_edit_writing_metrics)';
-  end if;
-  if (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
-       and policyname in ('sdoc_obj_read', 'sdoc_obj_ins', 'sdoc_obj_del')) < 3 then
-    raise exception 'migration_writing_plan: חסרות policies של storage.objects (sdoc_obj_*). הרץ קודם migration_student_docs.sql';
   end if;
 end $$;
 
@@ -231,6 +227,31 @@ revoke all on table public.writing_dictations from anon, authenticated;
 grant select, insert, update on table public.writing_dictations to authenticated;
 revoke all on sequence public.writing_dictations_id_seq from anon;
 grant usage on sequence public.writing_dictations_id_seq to authenticated;
+
+-- סריקות (הדף שכתב / אחרי סימון): base64 במסד ולא ב-Storage, כי נטפרי חוסם הורדה משם.
+-- שורת ההכתבה מחזיקה רק את path. אין update. 13981016 = אורך base64 של 10MB.
+create table if not exists public.writing_scans (
+  path       text primary key,
+  student_id bigint not null references public.students(id) on delete cascade,
+  mime       text not null check ((mime like 'image/%' and mime not like 'image/svg%') or mime = 'application/pdf'),
+  data_b64   text not null check (length(data_b64) <= 13981016),
+  created_by uuid not null default auth.uid() references public.profiles(id),
+  created_at timestamptz not null default now(),
+  check (split_part(path, '/', 1) = student_id::text)
+);
+create index if not exists writing_scans_student_idx on public.writing_scans(student_id);
+alter table public.writing_scans enable row level security;
+drop policy if exists wscan_read on public.writing_scans;
+create policy wscan_read on public.writing_scans for select to authenticated
+  using (public.can_read_student(student_id));
+drop policy if exists wscan_ins on public.writing_scans;
+create policy wscan_ins on public.writing_scans for insert to authenticated
+  with check (public.is_staff() and public.can_read_student(student_id) and created_by = auth.uid());
+drop policy if exists wscan_del on public.writing_scans;
+create policy wscan_del on public.writing_scans for delete to authenticated
+  using (public.can_read_student(student_id) and (public.is_admin() or created_by = auth.uid()));
+revoke all on table public.writing_scans from anon, authenticated;
+grant select, insert, delete on table public.writing_scans to authenticated;
 
 -- ===== 6. זריעת מאגר הפעילויות (לפי כותרת) =====
 insert into public.writing_activities (title, category, instructions, sort_order, created_by)

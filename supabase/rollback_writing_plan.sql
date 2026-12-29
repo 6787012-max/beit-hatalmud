@@ -1,12 +1,12 @@
 -- ביטול migration_writing_plan.sql. לא מוחק נתונים: אם יש רשומות בטבלאות החדשות, נעצר בלי לשנות כלום.
 -- ארבעת המדדים החדשים נשארים, כי דיווחים עשויים להשתמש בהם (אפשר להסיר "פעיל" במסך "מדדים").
--- גם פעילויות שנוספו ידנית למאגר נחשבות נתונים. קבצים סרוקים ב-bucket student-docs לא נמחקים.
+-- גם פעילויות שנוספו ידנית למאגר נחשבות נתונים.
 begin;
 
 do $$
 declare t text; has_rows boolean;
 begin
-  foreach t in array array['writing_contest_entries', 'writing_contests', 'writing_dictations', 'writing_texts', 'writing_tasks', 'writing_plans'] loop
+  foreach t in array array['writing_contest_entries', 'writing_contests', 'writing_scans', 'writing_dictations', 'writing_texts', 'writing_tasks', 'writing_plans'] loop
     if to_regclass('public.' || t) is not null then
       execute format('select exists (select 1 from public.%I)', t) into has_rows;
       if has_rows then raise exception 'rollback_writing_plan: בטבלה % יש נתונים. שום דבר לא בוטל.', t; end if;
@@ -22,6 +22,7 @@ end $$;
 
 drop table if exists public.writing_contest_entries;
 drop table if exists public.writing_contests;
+drop table if exists public.writing_scans;
 drop table if exists public.writing_dictations;
 drop table if exists public.writing_texts;
 drop table if exists public.writing_tasks;

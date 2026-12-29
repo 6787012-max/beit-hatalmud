@@ -1,5 +1,5 @@
 // בדיקת מסך בדפדפן חסר-חלון: node --test tests/writing-screen.test.js
-// המאגר הוא מאגר הדמו שבזיכרון (js/store.js בלי Supabase), והאחסון מדומה. שום בקשה לא יוצאת לרשת.
+// המאגר הוא מאגר הדמו שבזיכרון (js/store.js בלי Supabase). שום בקשה לא יוצאת לרשת.
 // דורש playwright-core (משתנה סביבה PLAYWRIGHT_CORE) ודפדפן Edge; בלעדיהם הבדיקה מדולגת.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -18,7 +18,9 @@ const skip = !chromium || !fs.existsSync(EDGE) ? 'אין playwright-core או Ed
 
 const SCRIPTS = ['ui', 'store', 'writing-core', 'writing-tabs', 'writing-contests', 'writing-track'];
 const HTML = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<link rel="stylesheet" href="css/main.css"></head><body><div id="root"></div>' + SCRIPTS.map(s => '<script src="js/' + s + '.js"></script>').join('') + '</body></html>';
+  '<link rel="stylesheet" href="css/main.css">' +
+  // בלי אנימציות, והודעות קופצות לא חוסמות לחיצות: הנהג לא מחכה להן
+  '<style>*{transition:none!important;animation:none!important;scroll-behavior:auto!important}.toast-host{pointer-events:none}</style></head><body><div id="root"></div>' + SCRIPTS.map(s => '<script src="js/' + s + '.js"></script>').join('') + '</body></html>';
 
 const METRICS = ['קשקושים ושרבוטים', 'ניקיון הדפים'].map((name, i) => ({ id: i + 1, name, kind: 'single', sort_order: i, active: true,
   options: [{ k: 'good', t: 'טוב', tone: 'good' }, { k: 'mid', t: 'בינוני', tone: 'mid' }, { k: 'bad', t: 'חלש', tone: 'bad' }] }));
@@ -27,13 +29,14 @@ async function boot(page) {
   await page.evaluate(async metrics => {
     window.currentUser = { id: 'u1', role: 'מלמד', perms: [] };
     window.Auth = { isReadonly: () => !!window.__readonly };
-    window.__files = []; window.__removed = []; window.__prints = [];
+    window.__prints = []; window.__scanReads = []; window.__revoked = []; window.__fullscreen = 0;
+    // מסך מלא אמיתי איטי בדפדפן חסר-חלון: רושמים שנקרא, ולא מבצעים
+    Element.prototype.requestFullscreen = () => { window.__fullscreen++; return Promise.resolve(); };
     window.print = () => { window.__prints.push(document.getElementById('wtPrintArea').textContent); window.dispatchEvent(new Event('afterprint')); };
-    window.sb = { storage: { from: () => ({
-      upload: async p => { window.__files.push(p); return { error: null }; },
-      remove: async ps => { window.__removed.push(...ps); return { error: null }; },
-      createSignedUrl: async p => ({ data: { signedUrl: 'https://signed.example/' + p }, error: null }),
-    }) } };
+    // רישום כל קריאה של טבלת הסריקות: אף רשימה לא אמורה לטעון את התוכן
+    ['list', 'byStudent'].forEach(f => { const orig = window.store[f]; window.store[f] = (t, a) => { if (t === 'writing_scans') window.__scanReads.push(a || null); return orig(t, a); }; });
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = u => { window.__revoked.push(u); revoke(u); };
     const mem = window.store._mem;
     mem.writing = [];
     mem.writing_metrics = metrics;
@@ -44,7 +47,8 @@ async function boot(page) {
 }
 
 test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצוגה למסך, הדפסה, צפייה בלבד ונייד', { skip, timeout: 120000 }, async () => {
-  const browser = await chromium.launch({ executablePath: EDGE, headless: true });
+  const browser = await chromium.launch({ executablePath: EDGE, headless: true,
+    args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] });
   try {
     const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     page.setDefaultTimeout(8000);
@@ -135,6 +139,26 @@ test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצ
     await page.click('#wtTodayBody [data-go="1"]');
 
     // ── הכתבה: טקסט, סטופר, שמירה עם סריקה, ומחיקת קובץ כשהשמירה נכשלת ──
+    // תוכן עם כל 256 ערכי הבייט, כדי לתפוס כל שינוי בדרך
+    const bytes = head => Buffer.concat([Buffer.from(head), Buffer.from(Array.from({ length: 1024 }, (_, i) => i % 256))]);
+    const PDF = bytes('%PDF-1.4'), PNG = bytes('PNG');
+    // פתיחת הסריקה בחלון שבמערכת, והשוואת מה שמוצג ומה שיורד לקובץ שהועלה
+    const viewScan = async (col, tag, expected, path) => {
+      const before = await page.evaluate(() => window.__scanReads.length);
+      await page.click('[data-dict="1"] [data-view="' + col + '"]');
+      await page.waitForSelector('.modal-card ' + tag + '[src^="blob:"]');
+      const got = await page.evaluate(async tag => {
+        const src = document.querySelector('.modal-card ' + tag).getAttribute('src');
+        const a = document.querySelector('.modal-card a[download]');
+        return { src, href: a.getAttribute('href'), bytes: Array.from(new Uint8Array(await (await fetch(src)).arrayBuffer())), reads: window.__scanReads };
+      }, tag);
+      assert.strictEqual(got.href, got.src);
+      assert.ok(Buffer.from(got.bytes).equals(expected), 'התוכן שנצפה שונה מהקובץ שהועלה: ' + col);
+      assert.strictEqual(got.reads.length, before + 1);
+      assert.strictEqual(got.reads[before].eq.path, path);
+      await page.click('.modal-card [data-act="cancel"]');
+      assert.ok((await page.evaluate(() => window.__revoked)).includes(got.src), 'כתובת הקובץ לא שוחררה');
+    };
     await tab('dict');
     await page.fill('[data-x="title"]', 'טקסט בדיקה');
     await page.fill('[data-x="body"]', 'אחד שתים שלוש ארבע');
@@ -152,16 +176,34 @@ test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצ
     await page.waitForTimeout(150);
     await page.click('[data-sw="end"]');
     await page.fill('[data-k="words"]', '3');
-    await page.setInputFiles('[data-file="scan_path"]', { name: 'דף.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') });
+    await page.setInputFiles('[data-file="scan_path"]', { name: 'דף.pdf', mimeType: 'application/pdf', buffer: PDF });
     await page.click('[data-dsave]');
     await until('writing_dictations', 1);
     let d = (await mem('writing_dictations'))[0];
     assert.ok(d.duration_ms > d.excluded_ms && d.stops.length === 1 && d.text_words === 4);
-    assert.match(d.scan_path, /^1\/wt-[A-Za-z0-9]+\.pdf$/);
+    assert.match(d.scan_path, /^1\/inline-[A-Za-z0-9]+\.pdf$/);
+    let scans = await mem('writing_scans');
+    assert.strictEqual(scans.length, 1);
+    assert.deepStrictEqual([scans[0].path, scans[0].student_id, scans[0].mime, scans[0].created_by], [d.scan_path, 1, 'application/pdf', 'u1']);
+    assert.strictEqual(scans[0].data_b64, PDF.toString('base64'));
     await page.waitForSelector('[data-dict="1"]');
     assert.match(await page.textContent('[data-dict="1"]'), /אין מספיק נתונים להשוואה/);
-    await page.click('[data-dict="1"] [data-view="scan_path"]');
-    await page.waitForSelector('[data-dict="1"] a[href^="https://signed.example/1/"]');
+    assert.deepStrictEqual(await page.evaluate(() => window.__scanReads), []);
+    await viewScan('scan_path', 'iframe', PDF, d.scan_path);
+    // SVG לא מתקבל בהעלאה
+    await page.setInputFiles('[data-later="marked_scan_path"]', { name: 'x.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await page.waitForFunction(() => /רק תמונה או PDF/.test(document.getElementById('toastHost').textContent));
+    assert.strictEqual((await mem('writing_scans')).length, 1);
+    // הדף אחרי סימון מצורף אחר כך, ונצפה כתמונה
+    await page.setInputFiles('[data-later="marked_scan_path"]', { name: 'm.png', mimeType: 'image/png', buffer: PNG });
+    await page.waitForSelector('[data-dict="1"] [data-view="marked_scan_path"]');
+    d = (await mem('writing_dictations'))[0];
+    await viewScan('marked_scan_path', 'img', PNG, d.marked_scan_path);
+    // רשומת SVG שהגיעה למסד בדרך אחרת לא מוצגת
+    await page.evaluate(() => { window.store._mem.writing_scans[1].mime = 'image/svg+xml'; });
+    await page.click('[data-dict="1"] [data-view="marked_scan_path"]');
+    await page.waitForFunction(() => /אי אפשר להציג/.test(document.getElementById('toastHost').textContent));
+    assert.strictEqual(await page.$('.modal-card'), null);
     await page.click('[data-print="text"]');
     await page.click('[data-print="blank"]');
     await page.evaluate(() => { window.__add = window.store.add; window.store.add = async (t, r) => t === 'writing_dictations' ? { ok: false, error: 'בדיקה' } : window.__add(t, r); });
@@ -170,8 +212,9 @@ test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצ
     await page.fill('[data-k="words"]', '4');
     await page.setInputFiles('[data-file="marked_scan_path"]', { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('x') });
     await page.click('[data-dsave]');
-    await page.waitForFunction(() => window.__removed.length === 1);
-    assert.strictEqual(await page.evaluate(() => window.__removed[0] === window.__files[1]), true);
+    await page.waitForFunction(() => /השמירה נכשלה/.test(document.getElementById('toastHost').textContent));
+    await page.waitForFunction(() => window.store._mem.writing_scans.length === 2);
+    assert.strictEqual((await mem('writing_dictations')).length, 1);
     await page.evaluate(() => { window.store.add = window.__add; });
 
     // ── מדד והערכה + דף מסכם ──
@@ -200,6 +243,7 @@ test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצ
     await until('writing_contest_entries', 1);
     await page.waitForSelector('[data-entry="1"]');
     await page.click('[data-cshow]');
+    assert.strictEqual(await page.evaluate(() => window.__fullscreen), 1);
     const screen = () => page.evaluate(() => document.getElementById('wtShow').innerHTML);
     let shown = await screen();
     assert.ok(shown.includes('גוף החידה') && !shown.includes('תשובה-סודית') && !shown.includes('תלמיד לדוגמה'));

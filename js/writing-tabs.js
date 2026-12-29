@@ -293,22 +293,47 @@
   }
   const sheetHead = (title, name, date) => '<h1>' + esc(title) + '</h1><div class="wtp-meta"><span>שם: ' + (name ? esc(name) : '______________') + '</span><span>תאריך: ' + (date ? esc(date) : '______________') + '</span></div>';
 
-  // ── קבצים סרוקים: bucket פרטי student-docs, נתיב {student_id}/..., צפייה בקישור חתום בלבד ──
-  const BUCKET = 'student-docs';
+  // ── קבצים סרוקים: base64 בטבלה writing_scans, כמו ב-incidents.js ──
+  // לא Storage: נטפרי חוסם קישורים חתומים, וחוסם או מחליף הורדה בינארית.
+  // הנתיב {student_id}/inline-… נשמר בשורת ההכתבה כהפניה בלבד. התוכן נטען רק בלחיצה, שורה אחת.
   const MAX_SCAN = 10 * 1048576;
-  const scanError = f => !(/^image\//.test(f.type) || f.type === 'application/pdf') ? 'מותר לצרף רק תמונה או PDF' : f.size > MAX_SCAN ? 'הקובץ גדול מ-10MB' : '';
+  const SCAN_MIME = /^(image\/(?!svg)[\w.+-]+|application\/pdf)$/;
+  const scanError = f => !SCAN_MIME.test(f.type) ? 'מותר לצרף רק תמונה או PDF' : f.size > MAX_SCAN ? 'הקובץ גדול מ-10MB' : '';
+  const fileToBase64 = file => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => { const x = String(r.result || ''); resolve(x.slice(x.indexOf(',') + 1)); };
+    r.onerror = () => reject(new Error('קריאת הקובץ נכשלה'));
+    r.readAsDataURL(file);
+  });
   async function removeScans(paths) {
-    if (!window.sb || !paths.length) return;
-    const { error } = await window.sb.storage.from(BUCKET).remove(paths);
-    if (error) console.warn('[writing] מחיקת קובץ מהאחסון נכשלה:', error.message);
+    for (const path of paths) {
+      const r = await window.store.removeBy('writing_scans', { path });
+      if (!r || !r.ok) console.warn('[writing] מחיקת סריקה נכשלה:', r && r.error);
+    }
   }
   async function uploadScan(sid, f) {
-    if (!window.sb) throw new Error('קבצים זמינים רק במערכת החיה');
     const ext = (/\.[A-Za-z0-9]{1,5}$/.exec(f.name) || [''])[0].toLowerCase();
-    const path = sid + '/wt-' + C().newId('f') + ext;
-    const { error } = await window.sb.storage.from(BUCKET).upload(path, f, { contentType: f.type, upsert: false });
-    if (error) throw new Error('ההעלאה נכשלה: ' + error.message);
+    const path = sid + '/inline-' + C().newId('f') + ext;
+    const r = await window.store.add('writing_scans', { path, student_id: Number(sid), mime: f.type, data_b64: await fileToBase64(f) });
+    if (!r || !r.ok) throw new Error('שמירת הקובץ נכשלה: ' + ((r && r.error) || 'שגיאה לא ידועה'));
     return path;
+  }
+  // תצוגה בחלון שבתוך המערכת (בלי window.open), עם כתובת מקומית שמשוחררת בסגירה
+  async function showScan(path, title) {
+    const rows = await window.store.list('writing_scans', { select: 'path,mime,data_b64', eq: { path } });
+    const f = rows[0];
+    if (!f || !f.data_b64 || !SCAN_MIME.test(f.mime || '')) { toast('אי אפשר להציג את הקובץ', 'err'); return; }
+    const bin = atob(f.data_b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+    const name = title + (/\.[A-Za-z0-9]{1,5}$/.exec(path) || [''])[0];
+    const m = window.UI.modal({
+      title: esc(title), cancelLabel: 'סגור', onClose: () => URL.revokeObjectURL(url),
+      bodyHTML: (f.mime === 'application/pdf' ? '<iframe src="' + url + '" title="' + esc(title) + '" style="width:100%;height:65vh;border:0"></iframe>'
+        : '<img src="' + url + '" alt="' + esc(title) + '" style="max-width:100%">') +
+        '<div style="margin-top:8px"><a class="btn-ghost sm" href="' + url + '" download="' + esc(name) + '"><i class="bi bi-download"></i> הורדה</a></div>',
+    });
+    m.el.classList.add('modal-wide');
   }
   // מעלה ואז שומר שורה. אם ההעלאה או השמירה נכשלו, הקבצים שהועלו נמחקים.
   async function saveWithScans(sid, files, row, id) {
@@ -418,10 +443,10 @@
       const card = b.closest('[data-dict]');
       const row = card && mine.find(x => String(x.id) === card.dataset.dict);
       if (b.dataset.view) {
-        const { data, error } = window.sb ? await window.sb.storage.from(BUCKET).createSignedUrl(row[b.dataset.view], 300) : { error: { message: 'זמין רק במערכת החיה' } };
-        if (error || !data) { toast('אי אפשר לפתוח את הקובץ: ' + ((error && error.message) || ''), 'err'); return; }
-        const a = document.createElement('a'); a.href = data.signedUrl; a.target = '_blank'; a.rel = 'noopener'; a.className = 'btn-ghost xs';
-        a.textContent = 'פתיחה: ' + SCANS[b.dataset.view] + ' (תקף 5 דקות)'; b.replaceWith(a);
+        b.disabled = true;
+        try { await showScan(row[b.dataset.view], SCANS[b.dataset.view]); }
+        catch (err) { toast('אי אפשר לפתוח את הקובץ: ' + (err && err.message || err), 'err'); }
+        b.disabled = false;
         return;
       }
       if (!ctx.canWrite) return;
