@@ -182,3 +182,30 @@ test('חציון והשוואה לשיעור: הבדיקה האחרונה של �
   assert.deepStrictEqual(plain([c.n, c.ok, c.wpm, c.pct]), [3, true, 20, 20]);
   assert.deepStrictEqual(plain(C.previousOwn([cur, d(8, 1, 40), d(3, 1, 30, { kind: 'העתקה' })], cur).map(x => x.id)), [8]);
 });
+
+test('מדד והערכה: ראשון מול אחרון כולל מדדים חדשים, וסדרת מהירות לפי זמן', () => {
+  const C = loadCore();
+  const ms = M.concat([{ id: 40, name: 'קשקושים ושרבוטים', options: M[0].options }]);
+  const rows = [{ id: 2, date: '2026-12-29', vals: { 1: 'g', 40: 'g' } }, { id: 1, date: '2026-12-01', vals: { 1: 'b', 40: 'b', 2: 'g' } }];
+  assert.deepStrictEqual(plain(C.firstLast(ms, rows).map(i => [i.id, i.first.tone, i.last.tone, i.trend])), [[1, 'bad', 'good', 'up'], [2, 'good', 'good', null], [40, 'bad', 'good', 'up']]);
+  const d = (id, date, words, extra) => Object.assign({ id, date, kind: 'הכתבה', duration_ms: 60000, excluded_ms: 0, words_written: words }, extra);
+  const s = C.speedSeries([d(2, '2026-12-20', 30), d(1, '2026-12-01', 20), d(3, '2026-12-21', 99, { deleted_at: 'x' }), d(4, '2026-12-22', 5, { duration_ms: 0 })]);
+  assert.deepStrictEqual(plain(s), [{ kind: 'הכתבה', points: [{ date: '2026-12-01', wpm: 20 }, { date: '2026-12-20', wpm: 30 }] }]);
+});
+
+test('שלבים: מחושבים ממיפוי, תוכנית, ביצוע משימה ומיפוי חוזר', () => {
+  const C = loadCore();
+  assert.deepStrictEqual(plain(C.stages({ rows: [], plans: [], tasks: [] })), { map: false, plan: false, act: false, eval: false });
+  const plans = [{ id: 1, created_at: '2026-12-10T08:00:00Z', goals: [{ id: 'g', status: 'open' }] }];
+  const rows = [{ id: 1, date: '2026-12-01', vals: { 1: 'b' } }];
+  assert.deepStrictEqual(plain(C.stages({ rows, plans, tasks: [{ status: 'open' }] })), { map: true, plan: true, act: false, eval: false });
+  assert.deepStrictEqual(plain(C.stages({ rows: [{ id: 2, date: '2026-12-20', vals: { 1: 'g' } }].concat(rows), plans, tasks: [{ status: 'done' }] })), { map: true, plan: true, act: true, eval: true });
+});
+
+test('דף מסכם: משימות פרטיות לא מפורטות, וספירתן רק למי שרשאי', () => {
+  const C = loadCore();
+  const tasks = [{ id: 1, status: 'done', title: 'גלוי', created_by: 'u1' }, { id: 2, status: 'open', title: 'סודי', is_private: true, created_by: 'u1' }];
+  const own = C.printableTasks(tasks, { id: 'u1' });
+  assert.deepStrictEqual(plain([own.list.map(t => t.title), own.privateCount, own.counts.open]), [['גלוי'], 1, 0]);
+  assert.strictEqual(C.printableTasks(tasks, { id: 'u2', role: 'מלמד' }).privateCount, 0);
+});

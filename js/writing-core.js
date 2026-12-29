@@ -110,6 +110,40 @@
   const previousOwn = (all, cur) => liveRows(all).filter(d => String(d.student_id) === String(cur.student_id) && d.kind === cur.kind && byDate(d, cur) > 0).sort(byDate);
   const fmtMs = ms => { const s = Math.floor(Math.max(0, ms) / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
-  window.cv3WriteCore = { KINDS, swStart, swAct, swRead, wpm, pctOf, wordCount, median, byDate, compareClass, previousOwn, fmtMs, MIN_COMPARE, newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
+  // ── מדד והערכה ──
+  // לכל מדד: המיפוי הראשון מול האחרון. rows מהחדש לישן.
+  function firstLast(ms, rows) {
+    return ms.map(m => {
+      const w = (rows || []).filter(r => r.vals && T().shown(m, r.vals[m.id]).length);
+      if (!w.length) return null;
+      const a = w[w.length - 1], b = w[0];
+      const item = r => ({ date: r.date, text: T().shown(m, r.vals[m.id]).map(o => o.t).join(' / '), tone: T().toneOf(m, r.vals[m.id]) });
+      return { id: m.id, name: m.name, first: item(a), last: item(b), count: w.length, trend: w.length > 1 ? T().trendOf(m, [b, a]) : null };
+    }).filter(Boolean);
+  }
+  // נקודות מהירות לפי סדר הזמן, לכל סוג בנפרד
+  const speedSeries = dicts => KINDS.map(kind => ({ kind, points: liveRows(dicts).filter(d => d.kind === kind).sort(byDate).reverse()
+    .map(d => ({ date: d.date, wpm: wpm(d.words_written, d.duration_ms, d.excluded_ms) })).filter(p => p.wpm !== null) })).filter(s => s.points.length);
+  // ארבעת השלבים. הערכה = יש מיפוי מתאריך מאוחר מהתוכנית הראשונה, או מטרה שהושגה.
+  function stages(data) {
+    const plans = (data.plans || []).slice().sort(byCreated);
+    const goals = ((plans[0] || {}).goals) || [];
+    const mapped = (data.rows || []).filter(r => r.vals && Object.keys(r.vals).some(k => /^\d+$/.test(k)));
+    const firstPlan = plans.length ? String(plans[plans.length - 1].created_at || '').slice(0, 10) : '';
+    return {
+      map: mapped.length > 0,
+      plan: goals.length > 0,
+      act: liveRows(data.tasks).some(t => t.status === 'done' || t.status === 'partial'),
+      eval: goals.some(g => g.status === 'achieved') || (!!firstPlan && mapped.some(r => r.date > firstPlan)),
+    };
+  }
+  // לדף המודפס: משימות פרטיות לא מפורטות, רק ספירה כללית למי שרשאי לראות אותן
+  function printableTasks(tasks, user) {
+    const live = liveRows(tasks);
+    const open = live.filter(t => !t.is_private).sort(byDue);
+    return { list: open, counts: taskCounts(open), privateCount: live.filter(t => t.is_private && canManage(t, user)).length };
+  }
+
+  window.cv3WriteCore = { firstLast, speedSeries, stages, printableTasks, KINDS, swStart, swAct, swRead, wpm, pctOf, wordCount, median, byDate, compareClass, previousOwn, fmtMs, MIN_COMPARE, newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
     TASK_STATUS, liveRows, byDue, openToday, taskCounts, canManage };
 })();

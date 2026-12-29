@@ -35,6 +35,10 @@
       '.wp-line .grow{flex:1 1 180px;min-width:0}',
       '.wp-muted{color:var(--muted);font-size:.82rem}',
       '.wp .btn-primary{width:auto}',
+      '.wt-stages{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}',
+      '.wp-stage{flex:1 1 130px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);font-family:inherit;font-size:.8rem;font-weight:700;padding:6px 8px;cursor:pointer}',
+      '.wp-stage.done{border-color:var(--g,#1f8a5b);color:var(--g,#1f8a5b)}',
+      '.wp-svg{width:100%;max-width:520px;height:auto;display:block}',
       '.wp-time{font-size:2.4rem;font-weight:800;font-variant-numeric:tabular-nums;direction:ltr;text-align:center}',
       '.wp .wp-num{width:90px}.wp input[type=file]{max-width:100%}',
       '#wtPrintArea{display:none}',
@@ -417,8 +421,67 @@
     draw();
   }
 
-  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }, { k: 'dict', t: 'הכתבה', i: 'bi-stopwatch' }];
-  const RENDER = { plan, tasks, dict };
+  // ── ארבעת השלבים בראש התלמיד ──
+  const STAGES = [['map', 'מיפוי', 'map'], ['plan', 'תוכנית אישית', 'plan'], ['act', 'התערבות ופעילות', 'tasks'], ['eval', 'מדד והערכה', 'eval']];
+  async function stageBar(el, ctx) {
+    injectCss();
+    const sid = ctx.student.id;
+    const [plans, tasksRows] = await Promise.all([window.store.byStudent('writing_plans', sid), window.store.byStudent('writing_tasks', sid)]);
+    const s = C().stages({ rows: ctx.rows, plans, tasks: tasksRows });
+    el.innerHTML = STAGES.map((x, i) => '<button type="button" class="wp-stage' + (s[x[0]] ? ' done' : '') + '" data-tab="' + x[2] + '" data-stage="' + x[0] + '" aria-label="' + x[1] + (s[x[0]] ? ': נעשה' : ': עוד לא') + '">' +
+      '<i class="bi ' + (s[x[0]] ? 'bi-check-circle-fill' : 'bi-circle') + '"></i> ' + (i + 1) + '. ' + x[1] + '</button>').join('');
+  }
+
+  // ── מדד והערכה ──
+  const TREND = { up: 'השתפר', same: 'יציב', down: 'ירד', chg: 'השתנה' };
+  function speedSvg(series) {
+    const max = Math.max(1, ...series.flatMap(s => s.points.map(p => p.wpm)));
+    const colors = { 'הכתבה': '#2b7c98', 'העתקה': '#d68910' };
+    return series.map(s => {
+      const n = s.points.length, x = i => n === 1 ? 160 : 20 + i * (280 / (n - 1)), y = v => 110 - (v / max) * 90;
+      return '<div class="wp-card"><b>' + s.kind + '</b> <span class="wp-muted">מילים בדקה</span><svg class="wp-svg" viewBox="0 0 320 125" role="img" aria-label="מגמת מהירות: ' + s.kind + '" direction="ltr">' +
+        '<line x1="10" y1="110" x2="310" y2="110" stroke="#999"/>' +
+        (n > 1 ? '<polyline fill="none" stroke="' + colors[s.kind] + '" stroke-width="2.5" points="' + s.points.map((p, i) => x(i) + ',' + y(p.wpm)).join(' ') + '"/>' : '') +
+        s.points.map((p, i) => '<circle cx="' + x(i) + '" cy="' + y(p.wpm) + '" r="4" fill="' + colors[s.kind] + '"><title>' + day(p.date) + ': ' + p.wpm + '</title></circle>' +
+          '<text x="' + x(i) + '" y="' + (y(p.wpm) - 8) + '" font-size="10" text-anchor="middle" fill="currentColor">' + p.wpm + '</text>').join('') +
+        '</svg><div class="wp-muted">מ-' + day(s.points[0].date) + ' עד ' + day(s.points[n - 1].date) + ' · ' + n + ' בדיקות</div></div>';
+    }).join('');
+  }
+  const flTable = items => '<div class="wt-tw"><table><thead><tr><th>מדד</th><th>מיפוי ראשון</th><th>מיפוי אחרון</th><th>שינוי</th></tr></thead><tbody>' +
+    items.map(i => '<tr data-metric="' + i.id + '"><td>' + esc(i.name) + '</td><td class="' + (i.first.tone || '') + '">' + esc(i.first.text) + ' <span class="wp-muted">' + day(i.first.date) + '</span></td>' +
+      '<td class="' + (i.last.tone || '') + '">' + esc(i.last.text) + ' <span class="wp-muted">' + day(i.last.date) + '</span></td><td>' + (i.trend ? TREND[i.trend] : 'מיפוי אחד') + '</td></tr>').join('') + '</tbody></table></div>';
+  const countsText = c => Object.keys(C().TASK_STATUS).map(k => C().TASK_STATUS[k] + ': ' + c[k]).join(' · ');
+
+  async function evaluate(el, ctx) {
+    const sid = ctx.student.id;
+    const [plans, rows, all] = await Promise.all([window.store.byStudent('writing_plans', sid), window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_dictations', sid)]);
+    const items = C().firstLast(ctx.metrics, ctx.rows);
+    const series = C().speedSeries(all);
+    const goals = ((C().latestPlan(plans) || {}).goals) || [];
+    const achieved = goals.filter(g => g.status === 'achieved');
+    const table = items.length ? flTable(items) : '<div class="wp-muted">עדיין אין מיפוי</div>';
+    const goalsHtml = '<div>' + achieved.length + ' מתוך ' + goals.length + ' מטרות הושגו</div>' + (achieved.length ? '<ul style="margin:4px 18px">' + achieved.map(g => goalLine(ctx, g)).join('') + '</ul>' : '');
+    el.innerHTML = '<div class="wp"><div class="wp-line"><button type="button" class="btn-ghost sm" data-summary><i class="bi bi-printer"></i> דף מסכם להדפסה</button></div>' +
+      '<h4>מיפוי ראשון מול אחרון</h4>' + table +
+      '<h4>מהירות כתיבה לאורך זמן</h4>' + (series.length ? speedSvg(series) : '<div class="wp-muted">עדיין אין בדיקות מהירות</div>') +
+      '<h4>משימות לפי מצב</h4><div data-counts>' + countsText(C().taskCounts(rows)) + '</div>' +
+      '<h4>מטרות שהושגו</h4>' + goalsHtml + '</div>';
+    el.oninput = el.onchange = null;
+    el.onclick = e => {
+      if (!e.target.closest('[data-summary]')) return;
+      const t = C().printableTasks(rows, window.currentUser);
+      print(sheetHead('סיכום מעקב כתיבה', window.UI.fullName(ctx.student), day(todayStr())) +
+        '<h3>מיפוי ראשון מול אחרון</h3>' + table +
+        '<h3>מהירות כתיבה</h3>' + (series.length ? series.map(s => '<div><b>' + s.kind + ':</b> ' + s.points.map(p => day(p.date) + ' – ' + p.wpm).join(' · ') + ' (מילים בדקה)</div>').join('') : '<div>אין בדיקות</div>') +
+        '<h3>משימות</h3><div>' + countsText(t.counts) + '</div>' +
+        (t.list.length ? '<ul>' + t.list.map(x => '<li>' + day(x.due_date) + ' · ' + esc(x.title) + ' · ' + C().TASK_STATUS[x.status] + '</li>').join('') + '</ul>' : '') +
+        (t.privateCount ? '<div>משימות פרטיות: ' + t.privateCount + ' (לא מפורטות)</div>' : '') +
+        '<h3>מטרות</h3>' + (goals.length ? '<ul>' + goals.map(g => goalLine(ctx, g)).join('') + '</ul>' : '<div>לא נקבעו מטרות</div>'));
+    };
+  }
+
+  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }, { k: 'dict', t: 'הכתבה', i: 'bi-stopwatch' }, { k: 'eval', t: 'מדד והערכה', i: 'bi-graph-up' }];
+  const RENDER = { plan, tasks, dict, eval: evaluate };
   async function render(tab, el, ctx) {
     injectCss();
     el.innerHTML = '<div class="wp wp-muted">טוען…</div>';
@@ -426,5 +489,5 @@
     catch (e) { el.innerHTML = '<div class="wt-empty"><i class="bi bi-exclamation-triangle"></i>טעינת הלשונית נכשלה: ' + esc(e && e.message || e) + '</div>'; console.error(e); }
   }
 
-  window.cv3WriteTabs = { TABS, render, today };
+  window.cv3WriteTabs = { TABS, render, today, stageBar };
 })();

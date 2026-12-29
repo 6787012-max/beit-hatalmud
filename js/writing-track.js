@@ -448,13 +448,16 @@
       const head = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>' + esc(window.UI.fullName(s)) + '</h3>' +
         '<button type="button" class="btn-ghost xs" id="wtPrev"' + (idx <= 0 ? ' disabled' : '') + ' title="התלמיד הקודם"><i class="bi bi-chevron-right"></i></button>' +
         '<button type="button" class="btn-ghost xs" id="wtNext"' + (idx >= S.kids.length - 1 ? ' disabled' : '') + ' title="דלג לתלמיד הבא"><i class="bi bi-chevron-left"></i></button></div>' +
+        (window.cv3WriteTabs ? '<div class="wt-stages" id="wtStages"></div>' : '') +
         (window.cv3WriteTabs ? '<nav class="wt-tabs" role="tablist">' + window.cv3WriteTabs.TABS.map(t =>
           '<button type="button" role="tab" class="wt-tab' + (S.tab === t.k ? ' on' : '') + '" data-tab="' + t.k + '" aria-selected="' + (S.tab === t.k) + '"><i class="bi ' + t.i + '"></i> ' + t.t + '</button>').join('') + '</nav>' : '');
+      const ctx = { student: s, students, classes, metrics: S.metrics, rows: rs, canWrite: S.canWrite, state: S.tabState };
+      const stages = () => { const el = $('#wtStages'); if (el && window.cv3WriteTabs) window.cv3WriteTabs.stageBar(el, ctx).catch(e => console.error(e)); };
+      ctx.changed = stages;
       if (S.tab !== 'map' && window.cv3WriteTabs) {
         $('#wtPane').innerHTML = head + '<div id="wtTabBody"></div>';
-        window.cv3WriteTabs.render(S.tab, $('#wtTabBody'), {
-          student: s, students, classes, metrics: S.metrics, rows: rs, canWrite: S.canWrite, state: S.tabState,
-        });
+        stages();
+        window.cv3WriteTabs.render(S.tab, $('#wtTabBody'), ctx);
         return;
       }
       $('#wtPane').innerHTML = head +
@@ -469,6 +472,7 @@
           ? '<button type="button" class="btn-primary" id="wtSave"><i class="bi bi-check2-circle"></i> ' + (idx < S.kids.length - 1 ? 'שמירה והבא' : 'שמירה וסיום') + '</button>' +
             '<button type="button" class="btn-ghost" id="wtSaveStay">שמירה בלבד</button>'
           : '<span style="color:var(--muted);font-size:.86rem">מצב צפייה בלבד</span>') + '</div>' + histHtml(rs);
+      stages();
     }
 
     // ── שמירה ──
