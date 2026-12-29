@@ -241,6 +241,9 @@
     const walk = v => typeof v === 'string' ? inStr(v) : (v && typeof v === 'object') ? Object.values(v).some(walk) : false;
     return walk(data);
   }
+  // בטקסט הגמרא שבקבצים אין אף אות לטינית x, ולכן כל x בקטע כזה הוא טקסט שנפגם בדרך.
+  // הכלל הזה רק לטקסט מהקבצים. לטקסט שהוקלד ולדפים שמורים נשאר isMasked
+  const isMaskedGemara = t => /x/i.test(String(t));
   // בקשה לשרת עם מהלך זמן מוגבל. מחזיר { ok, data } או { ok:false, net, code, msg }. net=true: אין רשת (לא שגיאה של הנתונים)
   async function remote(fn, ms) {
     let t = null;
@@ -841,7 +844,17 @@
     if (TXT_BASE !== null && S && JSON.stringify(S) !== TXT_BASE.j) { pushUndo(TXT_BASE); REDO = []; }
     TXT_BASE = null;
   }
+  // BATCH: פעולה אחת שמורכבת מכמה שינויים. צעד הביטול נרשם פעם אחת, בתחילתה
+  let BATCH = false;
+  function oneStep(fn) {
+    beforeStructural();
+    const outer = BATCH; BATCH = true;
+    try { fn(); } finally { BATCH = outer; }
+    // פעולה שלא שינתה כלום לא משאירה צעד ריק
+    if (!BATCH && UNDO.length && UNDO[UNDO.length - 1].j === JSON.stringify(S)) UNDO.pop();
+  }
   function beforeStructural() {
+    if (BATCH) return;
     endTextBurst();
     if (S) {
       const j = JSON.stringify(S);
@@ -855,6 +868,7 @@
   function textIdle(n) { txtTimer = setTimeout(() => { if (n > 1) textIdle(n - 1); else endTextBurst(); }, TXT_IDLE_MS / TXT_SLICES); }
   // נקרא לפני ששינוי טקסט נכנס ל-S: לוכדים את המצב לפני ההקלדה
   function noteTextChange() {
+    if (BATCH) return;
     if (TXT_BASE === null && S) TXT_BASE = { j: JSON.stringify(S), c: caretNow() };
     clearTimeout(txtTimer); textIdle(TXT_SLICES);
   }
@@ -895,19 +909,60 @@
     applySnapshot(REDO.pop());
   }
   // קיצורי מקלדת: תמיד דרך המחסנית של התוכנה (גם בתוך טקסט, גם אחרי "שורה חדשה"). בחלונות ובשדות הטופס: הדפדפן.
+  // האות של הקיצור לפי המקש הפיזי (KeyZ), ורק אם אין קוד: לפי התו שנשלח
+  function shortcutLetter(e) {
+    const m = /^Key([A-Z])$/.exec(e.code || '');
+    if (m) return m[1].toLowerCase();
+    return e.key && e.key.length === 1 ? e.key.toLowerCase() : '';
+  }
+  // Ctrl+A: לחיצה ראשונה מסמנת את השדה (שורה, כותרת, סיכום או תא) שבו הסמן. לחיצה שנייה, כשהשדה כבר מסומן כולו,
+  // מסמנת את כל השדות של הדף, מהראשון עד האחרון
+  function selectAllLines() {
+    const sel = getSelection(), f = sel && sel.rangeCount ? fieldOf(sel.focusNode) : null;
+    if (!f) return;
+    const list = fieldsAll();
+    const fullField = !sel.isCollapsed && fieldOf(sel.anchorNode) === f && f.textContent.trim().length > 0 && sel.toString().trim() === f.textContent.trim();
+    if (!fullField) {
+      const r = document.createRange(); r.selectNodeContents(f);
+      sel.removeAllRanges(); sel.addRange(r);
+      return;
+    }
+    if (!list.length) return;
+    const first = list[0], last = list[list.length - 1];
+    const a = edgePos(first, false), b = edgePos(last, true);
+    sel.setBaseAndExtent(a.node, a.off, b.node, b.off);
+  }
+  // כשחלון פתוח (הכנסת גמרא, שאלה, תצוגה לפני הדפסה) המקלדת לא נוגעת בדף שמאחוריו. בשדה טקסט שבחלון היא פועלת על השדה
+  const WIN_CSS = '.wk-modal-bg, #wkv-print-host';
+  const windowOpen = () => !!document.querySelector(WIN_CSS);
+  window.addEventListener('keydown', e => {
+    if (view !== 'editor' || !ROOT || !windowOpen()) return;
+    const el = e.target && e.target.closest ? e.target : null;
+    if (el && el.closest(WIN_CSS) && el.closest('input, textarea, select')) return;
+    const mod = e.ctrlKey || e.metaKey, k = mod ? shortcutLetter(e) : '';
+    const behind = !!(el && el.closest('#wkSheet'));
+    const passes = e.key === 'Tab' || e.key === 'Escape' || /^F\d/.test(e.key) || k === 'c';
+    if ((behind && !passes) || ['z', 'y', 'b', 's', 'u', 'i', 'a'].indexOf(k) >= 0 && k) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   document.addEventListener('keydown', e => {
     if (view !== 'editor' || !ROOT || !(e.ctrlKey || e.metaKey)) return;
     const t = e.target;
     if (t && t.closest && t.closest('.wk-modal, input, textarea, select')) return;
-    const k = (e.key || '').toLowerCase();
+    // לפי המקש הפיזי (e.code), כדי שהקיצורים יעבדו גם בעברית (המקש Z נותן 'ז') ועם Caps Lock
+    const k = shortcutLetter(e);
     if (k === 's') { e.preventDefault(); e.stopPropagation(); clearTimeout(saveTimer); saveTimer = null; doSave().then(ok => { if (ok) toast('נשמר.', 1400); }); return; }
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); undo(); }
     else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); redo(); }
     else if (k === 'b') { e.preventDefault(); e.stopPropagation(); doBold(); }
+    // Ctrl+A רק בשורות, כותרות, סיכומים ותאים: בשאר השדות (כותרת הפרק וכו') נשאר סימון הדפדפן הרגיל
+    else if (k === 'a' && !e.shiftKey && MODE !== 'open' && fieldOf(getSelection().focusNode)) { e.preventDefault(); e.stopPropagation(); selectAllLines(); }
+    // אין קו תחתון או נטוי בתוכנה: הקיצור לא מוסיף עיצוב שייעלם אחרי השמירה
+    else if ((k === 'u' || k === 'i') && MODE !== 'open') { e.preventDefault(); e.stopPropagation(); }
   }, true);
   // גם ביטול מהתפריט של הדפדפן (קליק ימני) ושל מקלדות אחרות: לא נותנים לדפדפן לבצע undo משלו
   document.addEventListener('beforeinput', e => {
     if (view !== 'editor' || !ROOT || !e.target || !e.target.closest || !e.target.closest('#wkSheet')) return;
+    if (windowOpen()) { e.preventDefault(); return; }
     if (e.inputType === 'historyUndo') { e.preventDefault(); undo(); }
     else if (e.inputType === 'historyRedo') { e.preventDefault(); redo(); }
   }, true);
@@ -1431,8 +1486,416 @@
     while ((n = w.nextNode())) last = n;
     if (last && / $/.test(last.data)) last.data = last.data.slice(0, -1) + '\u00a0';
   }
+  /* ---------- מעבר בין שורות, סימון על פני שורות, מחיקה וחיבור שורות (כמו בוורד) ----------
+     שדה = שורה, כותרת שלב, סיכום או תא טבלה. כל שדה הוא contenteditable בפני עצמו, ולכן הדפדפן מגביל
+     סימון עם עכבר לשדה שבו התחיל. לכן הסימון על פני שדות נקבע כאן בעצמו (setBaseAndExtent). */
+  const FIELDS_CSS = '#wkSheet [data-f="line"],#wkSheet [data-f="stitle"],#wkSheet [data-f="sum"],#wkSheet [data-f="cell"]';
+  const fieldsAll = () => Array.from(ROOT.querySelectorAll(FIELDS_CSS));
+  const fieldOf = n => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return el && el.closest ? el.closest('[data-f="line"],[data-f="stitle"],[data-f="sum"],[data-f="cell"]') : null; };
+  const plainOf = html => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent; };
+  // מספר תווים מתחילת השדה עד הנקודה
+  function offIn(el, node, off) { const r = document.createRange(); r.selectNodeContents(el); r.setEnd(node, off); return r.toString().length; }
+  // HTML של החלק לפני נקודה ואחרי נקודה בתוך שדה (שומר הדגשות)
+  function headOf(el, node, off) { const r = document.createRange(); r.selectNodeContents(el); r.setEnd(node, off); const d = document.createElement('div'); d.appendChild(r.cloneContents()); return d.innerHTML; }
+  function tailOf(el, node, off) { const r = document.createRange(); r.selectNodeContents(el); r.setStart(node, off); const d = document.createElement('div'); d.appendChild(r.cloneContents()); return d.innerHTML; }
+  // נקודה (צומת, מיקום) לפי מספר תווים בשדה
+  function pointAtOff(el, off) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, left = off, last = null;
+    while ((n = w.nextNode())) { last = n; if (left <= n.nodeValue.length) return { node: n, off: left }; left -= n.nodeValue.length; }
+    return last ? { node: last, off: last.nodeValue.length } : { node: el, off: 0 };
+  }
+  function edgePos(el, atEnd) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let first = null, last = null, n;
+    while ((n = w.nextNode())) { if (!first) first = n; last = n; }
+    if (!first) return { node: el, off: 0 };
+    return atEnd ? { node: last, off: last.nodeValue.length } : { node: first, off: 0 };
+  }
+  function caretRect(node, off) {
+    const r = document.createRange(); try { r.setStart(node, off); r.collapse(true); } catch (e) { return null; }
+    const rs = r.getClientRects(); if (rs.length) return rs[0];
+    const b = r.getBoundingClientRect(); return b.height ? b : null;
+  }
+  const lineH = el => { const cs = getComputedStyle(el), v = parseFloat(cs.lineHeight); return v > 0 ? v : (parseFloat(cs.fontSize) || 12) * 1.4; };
+  // נקודה בשדה t, לפי מיקום אופקי x ושורה חזותית y. אם הנקודה לא בשדה: בתחילתו או בסופו
+  function pointIn(t, x, y, atEnd) {
+    const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    if (r && t.contains(r.startContainer)) return { node: r.startContainer, off: r.startOffset };
+    return edgePos(t, atEnd);
+  }
+  function setPt(np, extendFrom) {
+    const sel = getSelection();
+    if (extendFrom) { sel.setBaseAndExtent(extendFrom.node, extendFrom.off, np.node, np.off); return; }
+    const el = fieldOf(np.node);
+    if (el) el.focus({ preventScroll: true });
+    const r = document.createRange(); r.setStart(np.node, np.off); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  }
+  // מעבר בין שדות עם מקשי חצים. Shift = הרחבת סימון. מחזיר true אם טיפלנו במקש
+  function arrowNav(e) {
+    const k = e.key, sel = getSelection();
+    if (!sel || !sel.rangeCount) return false;
+    const shift = e.shiftKey;
+    let fp;
+    if (!shift && !sel.isCollapsed) {
+      // סימון קיים בלי Shift: החצים מבטלים אותו, ומתחילים מקצה הסימון
+      const rg = sel.getRangeAt(0), toEnd = k === 'ArrowDown' || k === 'ArrowRight';
+      fp = toEnd ? { node: rg.endContainer, off: rg.endOffset } : { node: rg.startContainer, off: rg.startOffset };
+    } else fp = shift ? { node: sel.focusNode, off: sel.focusOffset } : { node: sel.anchorNode, off: sel.anchorOffset };
+    const el = fieldOf(fp.node); if (!el) return false;
+    const list = fieldsAll(), i = list.indexOf(el); if (i < 0) return false;
+    const anchor = shift ? { node: sel.anchorNode, off: sel.anchorOffset } : null;
+    const go = (np) => { e.preventDefault(); if (np) setPt(np, anchor); return true; };
+    if (k === 'ArrowUp' || k === 'ArrowDown') {
+      const dir = k === 'ArrowUp' ? -1 : 1;
+      // שורה ארוכה שנשברת על המסך: קודם נעים בתוכה, ורק מהשורה החזותית הראשונה/האחרונה עוברים הלאה
+      const cr = caretRect(fp.node, fp.off) || el.getBoundingClientRect(), er = el.getBoundingClientRect(), tol = lineH(el) * 0.6;
+      const inside = dir < 0 ? cr.top > er.top + tol : cr.bottom < er.bottom - tol;
+      if (inside) {
+        if (!shift) return false;   // בלי Shift הדפדפן מזיז בתוך השורה
+        // עם Shift הדפדפן לא ממשיך לבד (הסימון מתחיל בשדה אחר), אז מזיזים בתוך השדה כאן
+        const cy = (cr.top + cr.bottom) / 2 + dir * lineH(el);
+        const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(cr.left, cy) : null;
+        if (r && el.contains(r.startContainer)) return go({ node: r.startContainer, off: r.startOffset });
+      }
+      const t = list[i + dir];
+      if (!t) { e.preventDefault(); return true; }
+      const tr = t.getBoundingClientRect(), th = lineH(t);
+      const y = dir < 0 ? tr.bottom - th / 2 : tr.top + th / 2;
+      return go(pointIn(t, cr.left, y, dir < 0));
+    }
+    if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      // בסוף שדה (שמאלה) עוברים לתחילת הבא, ובתחילה (ימינה) לסוף הקודם. הטקסט מימין לשמאל
+      const off = offIn(el, fp.node, fp.off), len = el.textContent.length;
+      if (k === 'ArrowLeft' && off < len) return shift ? go(pointAtOff(el, off + 1)) : false;
+      if (k === 'ArrowRight' && off > 0) return shift ? go(pointAtOff(el, off - 1)) : false;
+      const t = list[i + (k === 'ArrowLeft' ? 1 : -1)];
+      if (!t) { e.preventDefault(); return true; }
+      return go(edgePos(t, k === 'ArrowRight'));
+    }
+    return false;
+  }
+  // סימון שחוצה שדות: מחזיר את הטווח, או null אם הסימון בתוך שדה אחד (אז הדפדפן מטפל בו)
+  function multiRange() {
+    const sel = getSelection(); if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const rg = sel.getRangeAt(0), a = fieldOf(rg.startContainer), b = fieldOf(rg.endContainer);
+    return (a && b && a !== b) ? rg : null;
+  }
+  function rangeText(rg) {
+    const list = fieldsAll(), a = fieldOf(rg.startContainer), b = fieldOf(rg.endContainer);
+    const out = [];
+    for (let i = list.indexOf(a); i >= 0 && i <= list.indexOf(b); i++) {
+      const f = list[i], kind = f.dataset.f;
+      if (kind !== 'line' && kind !== 'sum') continue;
+      const r = clipRange(f, rg);
+      if (kind === 'line') { out.push(r.toString()); continue; }
+      Array.from(f.children).forEach(d => {
+        if (!r.intersectsNode(d)) return;
+        const q = r.cloneRange(), all = document.createRange(); all.selectNodeContents(d);
+        if (q.compareBoundaryPoints(Range.START_TO_START, all) < 0) q.setStart(all.startContainer, all.startOffset);
+        if (q.compareBoundaryPoints(Range.END_TO_END, all) > 0) q.setEnd(all.endContainer, all.endOffset);
+        if (q.toString()) out.push(q.toString());
+      });
+    }
+    return out.join('\n');
+  }
+  // מיקום שורה לפי מקום בתוך הרשימה: הסמן נכנס לשורה ולמספר התווים בה
+  function placeAt(r, si, li, off) {
+    const f = ROOT.querySelector(r && r !== 'st' ? `.rgn[data-r="${r}"] .line[data-li="${li}"] .lt` : `.stage[data-si="${si}"] .line[data-li="${li}"] .lt`);
+    if (!f) return;
+    f.focus({ preventScroll: true });
+    const p = pointAtOff(f, off), rg = document.createRange(); rg.setStart(p.node, p.off); rg.collapse(true);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(rg);
+    f.scrollIntoView({ block: 'nearest' });
+  }
+  // מוחק שורות מרשימה (לפי אובייקטים). בשלב נשארת לפחות שורה אחת, ומקומות הסיכומים זזים כמו בהסרת שורה
+  function dropLines(r, si, objs) {
+    const list = lineList(r, si), st = r === 'st' ? S.stages[si] : null;
+    if (st) {
+      resolveSlots(st);
+      // שתי תיבות סיכום שנפגשות באותו מקום מוצגות לפי סדרן ברשימה: מסדרים אותה קודם לפי הסדר שעל המסך
+      const key = sm => isShort(sm) ? Infinity : sm.at;
+      st.sums.sort((a, b) => (key(a) === key(b) ? 0 : key(a) - key(b)));
+    }
+    objs.map(o => list.indexOf(o)).filter(i => i >= 0).sort((a, b) => b - a).forEach(i => {
+      list.splice(i, 1);
+      if (st) st.sums.forEach(sm => { if (!isShort(sm) && sm.at > i) sm.at--; });
+    });
+    if (st && !list.length) list.push({ t: '', k: '' });
+  }
+  // החלק המסומן בתוך שדה אחד
+  function clipRange(f, rg) {
+    const a = f.contains(rg.startContainer) ? { node: rg.startContainer, off: rg.startOffset } : edgePos(f, false);
+    const b = f.contains(rg.endContainer) ? { node: rg.endContainer, off: rg.endOffset } : edgePos(f, true);
+    const r = document.createRange(); r.setStart(a.node, a.off); r.setEnd(b.node, b.off);
+    return r;
+  }
+  // שורות מאותו קטע רצוף: אותו אזור ושלב, ובלי תיבת סיכום ביניהן
+  function runKey(r, si, li) {
+    if (r !== 'st') return r;
+    const st = S.stages[si];
+    return 'st|' + si + '|' + st.sums.filter(sm => !isShort(sm) && slotOf(st, sm) <= li).length;
+  }
+  const sameKind = (a, b) => !!a.hd === !!b.hd && !!a.free === !!b.free && (a.sz || 0) === (b.sz || 0) && (a.al || '') === (b.al || '');
+  // מחיקת סימון שחוצה שדות: נמחק רק מה שסומן.
+  // שורה שסומנה כולה נעלמת. שארית של שורה נשארת עם האות והתכונות שלה. שתי שאריות מתחברות רק כשהן מאותו סוג
+  // ובלי סיכום, כותרת שלב או אזור ביניהן. תיבת סיכום נמחקת רק כשכל התוכן שלה סומן. כותרת שלב ותא בטבלה לא נמחקים.
+  // ins: אות שהוקלדה על הסימון. keep: להשאיר את מקום ההחלפה גם כשהוא ריק (לפני הדבקה). מחזיר true אם טופל
+  function applyDelete(rg, ins, keep) {
+    ins = ins || '';
+    const typing = !!ins || !!keep, insH = ins ? esc(ins) : '';
+    const list = fieldsAll(), sf = fieldOf(rg.startContainer), ef = fieldOf(rg.endContainer);
+    const si = list.indexOf(sf), ei = list.indexOf(ef);
+    if (si < 0 || ei < 0 || si === ei) return false;
+    const from = { node: rg.startContainer, off: rg.startOffset };
+    const items = list.slice(si, ei + 1).filter(f => f.dataset.f === 'line' || f.dataset.f === 'sum').map(f => {
+      const r = clipRange(f, rg), c = ctxOf(f), x = { f, r, c, sel: r.toString().length, line: f.dataset.f === 'line' };
+      if (x.line) {
+        x.obj = lineList(c.r, c.si)[c.li];
+        x.head = f.contains(rg.startContainer) ? headOf(f, rg.startContainer, rg.startOffset) : '';
+        x.tail = f.contains(rg.endContainer) ? tailOf(f, rg.endContainer, rg.endOffset) : '';
+        x.full = !clean(plainOf(x.head + x.tail));
+        x.run = runKey(c.r, c.si, c.li);
+      }
+      return x;
+    });
+    const lines = items.filter(x => x.line), sums = items.filter(x => !x.line);
+    const A = lines[0], B = lines.length > 1 ? lines[lines.length - 1] : null;
+    let target = typing ? (items.find(x => x.f === sf) || A || sums[0] || null) : null;
+    const merge = !!B && A.f === sf && B.f === ef && !!clean(plainOf(A.head)) && !!clean(plainOf(B.tail)) && A.run === B.run && sameKind(A.obj, B.obj);
+    // הקלדה על סימון שהשורה הראשונה בו נבחרה כולה: האות נכנסת לשארית של השורה האחרונה
+    if (ins && !keep && target && target === A && A.full && B && B.f === ef && clean(plainOf(B.tail)) && B.run === A.run) target = B;
+    const edits = [], drops = [];
+    lines.forEach(x => {
+      if (merge && x === A) edits.push({ x, html: A.head + insH + B.tail });
+      else if (merge && x === B) drops.push(x);
+      else if (x === target) edits.push({ x, html: x.head + insH + x.tail });
+      else if (x.full && !(x.f === ef && !x.sel)) drops.push(x);
+      else if (x.sel) edits.push({ x, html: x.head + x.tail });
+    });
+    const touched = sums.filter(x => x.sel || x === target);
+    if (!edits.length && !drops.length && !touched.length) return true;
+    // מקום הסמן בתיבת סיכום, לפני שהתוכן משתנה
+    let sumCaret = null;
+    if (target && !target.line) {
+      const divs = sumDivs(sameFields(target.f)), node = target.r.startContainer;
+      const para = divs.findIndex(d => d.contains(node));
+      sumCaret = { x: target, para: Math.max(0, para), off: (para < 0 ? 0 : offIn(divs[para], node, target.r.startOffset)) + ins.length };
+    }
+    beforeStructural();
+    const boxes = new Map();
+    touched.forEach(x => {
+      const node = x.r.startContainer, off = x.r.startOffset;
+      x.r.deleteContents();
+      if (x === target && ins) {
+        if (node.nodeType === 3) node.insertData(Math.min(off, node.length), ins);
+        else x.r.insertNode(document.createTextNode(ins));
+      }
+      const key = x.c.si + '|' + x.c.xi;
+      if (!boxes.has(key)) boxes.set(key, { x, keep: false });
+      if (x === target) boxes.get(key).keep = true;
+    });
+    const gone = [];
+    boxes.forEach(b => {
+      const parts = sameFields(b.x.f), sm = S.stages[b.x.c.si].sums[b.x.c.xi];
+      if (!b.keep && !clean(parts.map(p => p.textContent).join(''))) gone.push({ si: b.x.c.si, xi: b.x.c.xi });
+      else sm.html = sanitizeSum(parts.map(p => p.innerHTML).join(''));
+    });
+    const caretSum = sumCaret && S.stages[sumCaret.x.c.si].sums[sumCaret.x.c.xi];
+    gone.sort((a, b) => b.xi - a.xi).forEach(g => S.stages[g.si].sums.splice(g.xi, 1));   // לפני הסרת השורות, שמסדרת את הסיכומים
+    edits.forEach(e => setLineFromHtml(e.x.obj, e.html));
+    if (merge && !A.obj.k && B.obj.k) { A.obj.k = B.obj.k; if (B.obj.g) A.obj.g = true; else delete A.obj.g; }
+    const groups = new Map();
+    drops.forEach(x => { const key = x.c.r + '|' + x.c.si; if (!groups.has(key)) groups.set(key, { r: x.c.r, si: x.c.si, objs: [] }); groups.get(key).objs.push(x.obj); });
+    groups.forEach(g => dropLines(g.r, g.si, g.objs));
+    render(); scheduleSave();
+    // הסמן: במקום ההחלפה, ואם אין: בשארית הראשונה, ואם גם היא אין: במקום השורה הראשונה שנמחקה
+    if (sumCaret) {
+      const c = sumCaret.x.c, xi = S.stages[c.si].sums.indexOf(caretSum);
+      caretPut({ f: 'sum', c: { si: c.si, li: -1, xi, r: c.r }, para: sumCaret.para, off: sumCaret.off, nth: 0 });
+      return true;
+    }
+    const headLen = x => plainOf(x.head).replace(/\s+/g, ' ').replace(/^ /, '').length;
+    const alive = x => !!x && lineList(x.c.r, x.c.si).indexOf(x.obj) >= 0;
+    const at = target && alive(target) ? target : (alive(A) ? A : (alive(B) ? B : null));
+    if (at) placeAt(at.c.r, at.c.si, lineList(at.c.r, at.c.si).indexOf(at.obj), headLen(at) + (at === target || (merge && at === A) ? ins.length : 0));
+    else if (A) placeAt(A.c.r, A.c.si, Math.max(0, Math.min(A.c.li, lineList(A.c.r, A.c.si).length - 1)), 0);
+    return true;
+  }
+  // חיבור שתי שורות צמודות באותו שלב. מחזיר true אם טופל
+  function joinLines(first, second) {
+    const f = first.obj, s = second.obj;
+    if (!!f.hd !== !!s.hd || !!f.free !== !!s.free || (f.sz || 0) !== (s.sz || 0) || (f.al || '') !== (s.al || '')) {
+      toast('לא חיברתי: השורות מסוגים או בעיצוב שונה (כותרת, שורה חופשית, גודל או יישור). אפשר לחבר רק שורות שוות.', 7000); return true;
+    }
+    if (first.r === 'st') {
+      const st = S.stages[first.si]; resolveSlots(st);
+      if (st.sums.some(sm => !isShort(sm) && slotOf(st, sm) === second.li)) {
+        toast('לא חיברתי: בין השורות יש סיכום או טבלה, ואחרי החיבור הוא היה זז.', 7000); return true;
+      }
+    }
+    beforeStructural();
+    const ft = f.t || '', st2 = s.t || '';
+    const space = !!ft && !!st2 && !/\s$/.test(ft) && !/^\s/.test(st2);
+    const html = lineInner(f) + (space ? ' ' : '') + lineInner(s);
+    const off = ft.length + (space ? 1 : 0);
+    setLineFromHtml(f, html);
+    if (!f.k && s.k) { f.k = s.k; if (s.g) f.g = true; else delete f.g; }
+    dropLines(second.r, second.si, [s]);
+    render(); scheduleSave();
+    placeAt(first.r, first.si, lineList(first.r, first.si).indexOf(f), off);
+    return true;
+  }
+  // Backspace בתחילת שורה / Delete בסופה: חיבור לשורה הסמוכה באותו שלב
+  function joinKey(e, el, rg) {
+    const back = e.key === 'Backspace', off = offIn(el, rg.startContainer, rg.startOffset), len = el.textContent.length;
+    if (back && !len) return false;          // שורה ריקה: ההתנהגות הקיימת (מחיקת השורה) נשארת
+    if (back ? off !== 0 : off !== len) return false;
+    const list = fieldsAll(), i = list.indexOf(el), nb = list[back ? i - 1 : i + 1];
+    e.preventDefault();
+    if (!nb || nb.dataset.f !== 'line') return true;   // בלי חיבור בין שלבים או לכותרת
+    const cn = ctxOf(nb), cl = ctxOf(el);
+    if (cn.r !== cl.r || cn.si !== cl.si) return true;
+    const mk = (f) => { const c = ctxOf(f); return { r: c.r, si: c.si, li: c.li, obj: lineList(c.r, c.si)[c.li] }; };
+    return back ? joinLines(mk(nb), mk(el)) : joinLines(mk(el), mk(nb));
+  }
+  // כל המקלדת של השורות. מחזיר true אם המקש טופל
+  // ---------- מקשי מילה וניווט מהיר כמו בוורד: Ctrl+בית/סוף, Ctrl+חצים, Ctrl+Backspace/Delete, PageUp/PageDown ----------
+  function scrollerOf(el) {
+    for (let n = el && el.parentElement; n && n !== document.body; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (/(auto|scroll)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight) return n;
+    }
+    return null;
+  }
+  function wordKeys(e) {
+    const k = e.key, sel = getSelection();
+    if (!sel || !sel.rangeCount || e.altKey || e.metaKey) return false;
+    if (!e.ctrlKey && k !== 'PageUp' && k !== 'PageDown') return false;
+    const shift = e.shiftKey, anchor = { node: sel.anchorNode, off: sel.anchorOffset };
+    const list = fieldsAll(), fe = fieldOf(sel.focusNode);
+    if (!fe || !list.length) return false;
+    const ext = (np) => (shift ? setPt(np, anchor) : setPt(np));
+    // Ctrl+Home / Ctrl+End: תחילת הדף וסופו
+    if ((k === 'Home' || k === 'End') && e.ctrlKey) {
+      e.preventDefault();
+      ext(edgePos(k === 'Home' ? list[0] : list[list.length - 1], k === 'End'));
+      return true;
+    }
+    // Ctrl+חץ שמאלה/ימינה: מילה אחר מילה, גם מעבר לתחילת או לסוף השדה (לשדה הבא/הקודם)
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && e.ctrlKey) {
+      e.preventDefault();
+      const fwd = k === 'ArrowLeft';   // בעברית: שמאל = קדימה בטקסט (כמו החצים הרגילים)
+      const before = { node: sel.focusNode, off: sel.focusOffset };
+      sel.modify(shift ? 'extend' : 'move', fwd ? 'forward' : 'backward', 'word');
+      const moved = sel.focusNode !== before.node || sel.focusOffset !== before.off;
+      if (moved && fieldOf(sel.focusNode) === fe) return true;
+      if (fieldOf(sel.focusNode) !== fe) return true;
+      const i = list.indexOf(fe), nx = list[fwd ? i + 1 : i - 1];
+      if (!nx) return true;
+      ext(edgePos(nx, !fwd));
+      return true;
+    }
+    // Ctrl+Backspace / Ctrl+Delete: מוחק מילה. בתחילת שורה או בסופה: חיבור שורות כמו ב-Backspace/Delete רגילים
+    if ((k === 'Backspace' || k === 'Delete') && e.ctrlKey) {
+      const multi = multiRange();
+      if (multi) { e.preventDefault(); applyDelete(multi, ''); return true; }
+      if (!sel.isCollapsed) return false;
+      const back = k === 'Backspace', rg = sel.getRangeAt(0), el = fieldOf(rg.startContainer);
+      if (!el) return false;
+      const len = el.textContent.length, off = offIn(el, rg.startContainer, rg.startOffset);
+      if (el.dataset.f === 'line' && len && (back ? off === 0 : off === len)) return joinKey(e, el, rg);
+      if (!len) return false;
+      e.preventDefault();
+      sel.modify('extend', back ? 'backward' : 'forward', 'word');
+      if (!sel.isCollapsed) document.execCommand('delete');
+      return true;
+    }
+    // PageUp / PageDown: גוללים מסך והסמן נשאר נראה באותו מקום יחסית למסך
+    if (k === 'PageUp' || k === 'PageDown') {
+      e.preventDefault();
+      const sign = k === 'PageDown' ? 1 : -1;
+      const sc = scrollerOf(fe), vh = sc ? sc.clientHeight : window.innerHeight;
+      const step = Math.round(vh * 0.85), cr = caretRect(sel.focusNode, sel.focusOffset);
+      const x = cr ? cr.left : fe.getBoundingClientRect().left;
+      const y0 = cr ? cr.top : fe.getBoundingClientRect().top;
+      const top = sc ? sc.getBoundingClientRect().top : 0, bottom = sc ? sc.getBoundingClientRect().bottom : window.innerHeight;
+      if (sc) sc.scrollTop += sign * step; else window.scrollBy(0, sign * step);
+      // אחרי הגלילה התוכן שהיה בגובה y0 + שלב נמצא עכשיו באותו גובה על המסך: הסמן נשאר באותו גובה
+      const y = Math.min(bottom - 6, Math.max(top + 6, y0));
+      const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+      if (r && fieldOf(r.startContainer)) ext({ node: r.startContainer, off: r.startOffset });
+      return true;
+    }
+    return false;
+  }
+  function lineKeys(e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return false;
+    const k = e.key, sel = getSelection();
+    if (!sel || !sel.rangeCount) return false;
+    const multi = multiRange();
+    if (multi) {
+      if (k === 'Delete' || k === 'Backspace' || k === 'Enter' || (k.length === 1)) {
+        e.preventDefault();
+        applyDelete(multi, k.length === 1 ? k : '');
+        return true;
+      }
+    }
+    if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') return arrowNav(e);
+    // Shift+Home/End בסימון שחוצה שדות: עד תחילת או סוף השדה שבו הסמן (הדפדפן היה מזיז את שדה ההתחלה)
+    if ((k === 'Home' || k === 'End') && e.shiftKey && !sel.isCollapsed) {
+      const fe = fieldOf(sel.focusNode), ae = fieldOf(sel.anchorNode);
+      if (fe && ae && fe !== ae) {
+        e.preventDefault();
+        setPt(pointAtOff(fe, k === 'Home' ? 0 : fe.textContent.length), { node: sel.anchorNode, off: sel.anchorOffset });
+        return true;
+      }
+    }
+    if ((k === 'Backspace' || k === 'Delete') && sel.isCollapsed) {
+      const rg = sel.getRangeAt(0), el = fieldOf(rg.startContainer);
+      if (el && el.dataset.f === 'line') return joinKey(e, el, rg);
+    }
+    return false;
+  }
+  // עכבר: גרירה או Shift+קליק שחוצים שדות. הדפדפן מגביל סימון לשדה אחד, אז הסימון נקבע כאן
+  let SEL_DRAG = null;
+  function selMouseDown(e) {
+    if (MODE === 'open' || e.button !== 0) return;
+    const f = fieldOf(e.target); if (!f) return;
+    const sel = getSelection();
+    if (e.shiftKey) {
+      if (!sel || !sel.rangeCount || !sel.anchorNode) return;
+      const np = pointIn(f, e.clientX, e.clientY, false);
+      e.preventDefault();
+      sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, np.node, np.off);
+      return;
+    }
+    SEL_DRAG = { f, pt: pointIn(f, e.clientX, e.clientY, false) };
+  }
+  function selMouseMove(e) {
+    if (!SEL_DRAG || !(e.buttons & 1)) return;
+    const f = fieldOf(e.target);
+    if (!f) return;
+    const r = f.getBoundingClientRect();
+    const np = pointIn(f, e.clientX, e.clientY, e.clientY > r.top + r.height / 2);
+    const anchor = SEL_DRAG.pt, apply = () => { if (SEL_DRAG) getSelection().setBaseAndExtent(anchor.node, anchor.off, np.node, np.off); };
+    // הדפדפן מסיים את הגרירה שלו אחרי האירוע ומצמצם את הסימון לשדה ההתחלה: מחילים שוב אחריו
+    apply(); setTimeout(apply, 0);
+  }
+  // העתקה וגזירה של סימון שחוצה שורות: הטקסט בלי כותרות עמודים, שורה לכל שורה
+  let LAST_COPY = null;
+  function onCopyCut(e, cut) {
+    if (MODE === 'open') return;
+    const rg = multiRange(); if (!rg) return;
+    e.preventDefault();
+    const t = rangeText(rg);
+    if (e.clipboardData) e.clipboardData.setData('text/plain', t);
+    LAST_COPY = t;   // מה שהועתק מהדף: בהדבקה כזו כל שורה נכנסת כשורה נפרדת
+    if (cut) applyDelete(rg);
+  }
   function onKeyDown(e) {
     if (MODE === 'open') return;
+    if (wordKeys(e)) return;
+    if (lineKeys(e)) return;
     const sx = e.target.closest('.sumbox .sumtext, .shortbox .sumtext');
     if (sx && (e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey) {
       // מחיקה בגבול שבין שני חלקים של אותה תיבת סיכום מחברת את שתי הפסקאות
@@ -1492,12 +1955,27 @@
   }
   function onPaste(e) {
     if (MODE === 'open') return;
-    const el = e.target.closest('[contenteditable]'); if (!el) return;
+    let el = e.target.closest('[contenteditable]'); if (!el) return;
     e.preventDefault();
     const txt = (e.clipboardData || window.clipboardData).getData('text/plain');
+    // סימון שחוצה שורות: נמחק ומוחלף בהדבקה, בצעד ביטול אחד
+    const multi = multiRange();
+    if (!multi) { pasteInto(el, txt); return; }
+    if (!txt) return;
+    oneStep(() => {
+      applyDelete(multi, '', true);
+      const s = getSelection(); if (!s.rangeCount) return;
+      if (!s.isCollapsed) s.collapseToStart();   // לא היה מה למחוק (כותרות בלבד): מדביקים בתחילת הסימון
+      el = fieldOf(s.anchorNode); if (el) pasteInto(el, txt);
+    });
+  }
+  function pasteInto(el, txt) {
+    // כמה שורות: שהועתקו מהדף (אותו טקסט שהעתקנו) נכנסות כשורות נפרדות, גם בשורה רגילה.
+    // ממקור חיצוני נשארת ההתנהגות הקודמת: רק בשורה חופשית נפרדות, ובשאר שורות הן מתמזגות לשורה אחת
     if (/\n/.test(txt.trim()) && el.dataset.f === 'line') {
       const c = ctxOf(el), cur = lineList(c.r, c.si)[c.li], sel = getSelection();
-      if (cur && cur.free && sel.rangeCount && el.contains(sel.anchorNode)) { pasteLines(el, c, cur, txt); return; }
+      const fromPage = LAST_COPY !== null && txt === LAST_COPY;
+      if (cur && sel.rangeCount && el.contains(sel.anchorNode) && (fromPage || cur.free)) { pasteLines(el, c, cur, txt); return; }
     }
     const single = el.closest('[data-f="line"],[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
     document.execCommand('insertText', false, single ? txt.replace(/\s*\n\s*/g, ' ') : txt);
@@ -1514,7 +1992,7 @@
     const tailH = dv.innerHTML;
     setLineFromHtml(cur, el.innerHTML + esc(parts[0]));
     parts.slice(1).forEach((p, i) => {
-      const nl = { t: '', k: '', free: true };
+      const nl = cur.free ? { t: '', k: '', free: true } : { t: '', k: '' };
       if (cur.sz) nl.sz = cur.sz;
       if (cur.al) nl.al = cur.al;
       setLineFromHtml(nl, esc(clean(p)) + (i === parts.length - 2 ? tailH : ''));
@@ -1869,25 +2347,47 @@
     if (S !== sheetNow || view !== 'editor' || document.querySelector('.wk-modal-bg')) return;
     const bg = document.createElement('div'); bg.className = 'wk-modal-bg wkv-root';
     const stagesOpts = S.stages.map((st, i) => `<option value="${i}"${i === S.stages.length - 1 ? ' selected' : ''}>${heNum(i + 1)}] ${esc(st.title)}</option>`).join('');
-    bg.innerHTML = `<div class="wk-modal">
+    bg.innerHTML = `<div class="wk-modal wk-ins">
       <h3>הכנס גמרא</h3>
-      <div style="font-size:.86rem;color:#5f6f7e">בוחרים טקסט מספריית הגמרא שבאתר. השורות נחתכות לפי סימני פיסוק, והאותיות מוצעות בלבד.</div>
-      <label>מסכת</label><select id="wkMas"></select>
-      <label>פרק</label><select id="wkBook"></select>
-      <label>מאיפה (מילים מתחילת הקטע)</label><input id="wkFrom" placeholder="למשל: השור">
-      <label>עד איפה (מילים מסוף הקטע)</label><input id="wkTo" placeholder="למשל: כהרי הבור">
-      <div class="wk-daf"><span><label for="wkDafFrom">או: מדף</label><select id="wkDafFrom"><option value="">לא נבחר</option></select></span><span><label for="wkDafTo">עד דף</label><select id="wkDafTo"><option value="">לא נבחר</option></select></span></div>
-      <label class="wk-check"><input type="checkbox" id="wkWhole"> כל הפרק</label>
-      <div class="wk-count" id="wkCount"></div>
-      <label>שלב שאליו מוסיפים את השורות</label><select id="wkStage">${stagesOpts}<option value="new">+ שלב חדש בסוף הדף</option></select>
-      <label>סימון מילה בתוך הקטע שנבחר</label><input id="wkSearch" placeholder="מילה שתסומן בתצוגה המקדימה (לא מחפש בפרק)">
-      <div class="wk-prev" id="wkPrev">בחרו פרק כדי לראות את הטקסט.</div>
-      <div class="wk-actions"><button class="wk-ok" id="wkOk">הוסף לשלב</button><button id="wkCancel">ביטול</button></div>
+      <div style="font-size:.86rem;color:#5f6f7e">קוראים את הגמרא כאן, מסמנים קטע בעכבר, ואז "להכניס לדף". השורות נחתכות לפי סימני פיסוק, והאותיות מוצעות בלבד.</div>
+      <div class="wk-row1">
+        <span><label>מסכת</label><select id="wkMas"></select></span>
+        <span><label>פרק</label><select id="wkBook"></select></span>
+        <span><label>שלב שאליו מוסיפים</label><select id="wkStage">${stagesOpts}<option value="new">+ שלב חדש בסוף הדף</option></select></span>
+      </div>
+      <div class="wk-row2">
+        <span class="wk-seg-mode"><button type="button" id="wkModeChap" class="on">לפי פרק</button><button type="button" id="wkModeDaf">לפי דף</button></span>
+        <span class="wk-pagenav" id="wkPageNav" hidden><button type="button" id="wkPagePrev">הדף הקודם</button><select id="wkPageSel" aria-label="בחירת דף"></select><button type="button" id="wkPageNext">הדף הבא</button></span>
+      </div>
+      <div class="wk-read" id="wkRead" dir="rtl"><p>טוען את הפרק...</p></div>
+      <div class="wk-pickbar" id="wkPickBar">
+        <span class="wk-count" id="wkPickInfo"></span>
+        <button class="wk-ok" id="wkPickIns">להכניס לדף</button>
+        <button type="button" id="wkPickCopy">להעתיק</button>
+      </div>
+      <details class="wk-more" id="wkMore"><summary>אפשרויות נוספות</summary>
+        <label>מאיפה (מילים מתחילת הקטע)</label><input id="wkFrom" placeholder="למשל: השור">
+        <label>עד איפה (מילים מסוף הקטע)</label><input id="wkTo" placeholder="למשל: כהרי הבור">
+        <div class="wk-daf"><span><label for="wkDafFrom">או: מדף</label><select id="wkDafFrom"><option value="">לא נבחר</option></select></span><span><label for="wkDafTo">עד דף</label><select id="wkDafTo"><option value="">לא נבחר</option></select></span></div>
+        <label class="wk-check"><input type="checkbox" id="wkWhole"> כל הפרק</label>
+        <div class="wk-count" id="wkCount"></div>
+        <label>סימון מילה בתוך הקטע שנבחר</label><input id="wkSearch" placeholder="מילה שתסומן בתצוגה המקדימה (לא מחפש בפרק)">
+        <div class="wk-prev" id="wkPrev">בחרו פרק כדי לראות את הטקסט.</div>
+        <div class="wk-actions"><button class="wk-ok" id="wkOk">הוסף לשלב</button></div>
+      </details>
+      <div class="wk-actions"><button id="wkCancel">ביטול</button></div>
     </div>`;
+    bg.classList.add('wk-ins-bg');
     document.body.appendChild(bg);
-    const close = () => bg.remove();
+    // הסמן יוצא מהדף שמאחור, כדי שהקלדה בזמן הקריאה לא תגיע אליו
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    getSelection().removeAllRanges();
+    const close = () => { document.removeEventListener('selectionchange', pickChanged); document.removeEventListener('copy', onCopyRead); bg.remove(); };
     bg.querySelector('#wkCancel').onclick = close;
-    bg.addEventListener('click', e => { if (e.target === bg) close(); });
+    // רק לחיצה שהתחילה ברקע סוגרת. גרירת סימון מתוך הגמרא שנגמרת ברקע לא סוגרת את החלון
+    let downOnBg = false;
+    bg.addEventListener('mousedown', e => { downOnBg = e.target === bg; });
+    bg.addEventListener('click', e => { if (e.target === bg && downOnBg) close(); });
 
     let rec = null, segs = [], seq = 0, maskedSel = false, maskedMsg = '';
     const sel = bg.querySelector('#wkBook'), mas = bg.querySelector('#wkMas');
@@ -1897,14 +2397,16 @@
       rec = null; segs = [];
       bg.querySelector('#wkCount').textContent = '';
       bg.querySelector('#wkPrev').innerHTML = '<p>טוען את הפרק...</p>';
+      bg.querySelector('#wkRead').innerHTML = '<p>טוען את הפרק...</p>';
       const got = await loadChapter(+sel.value, mas.value);
       if (my !== seq) return;   // בינתיים נבחר פרק אחר
       rec = got;
-      if (!rec) { bg.querySelector('#wkPrev').innerHTML = '<p>לא הצלחתי לטעון את הפרק. נסו שוב.</p>'; return; }
+      if (!rec) { bg.querySelector('#wkPrev').innerHTML = '<p>לא הצלחתי לטעון את הפרק. נסו שוב.</p>'; bg.querySelector('#wkRead').innerHTML = '<p>לא הצלחתי לטעון את הפרק. נסו שוב.</p>'; return; }
       const keys = [], opts = ['<option value="">לא נבחר</option>'];
       allSegs().forEach(sg => { const k = sg.dafNum + sg.amud; if (keys.indexOf(k) < 0) { keys.push(k); opts.push(`<option value="${k}">${esc(heNum(sg.dafNum))} ${sg.amud === 'a' ? 'ע"א' : 'ע"ב'}</option>`); } });
       bg.querySelector('#wkDafFrom').innerHTML = bg.querySelector('#wkDafTo').innerHTML = opts.join('');
       update();
+      fillPageSel(); renderRead();
     };
     sel.onchange = loadSel;
     mas.onchange = () => { pl.fill(1); loadSel(); };
@@ -1951,7 +2453,7 @@
         else { b = Math.min(all.length - 1, a + 9); note = ' "עד איפה" ריק, ולכן לא ייכנס הכול. לפרק שלם מסמנים "כל הפרק".'; }
       }
       segs = all.slice(a, b + 1);
-      const bad = segs.find(s => isMasked(s.text));   // קטע עם מילים מוחלפות: לא מכניסים כלום, ואומרים מאיזה דף
+      const bad = segs.find(s => isMaskedGemara(s.text));   // קטע עם מילים מוחלפות: לא מכניסים כלום, ואומרים מאיזה דף
       maskedSel = !!bad;
       maskedMsg = bad ? MASK_INSERT_MSG + ' הקטע המוחלף בדף ' + bad.daf + '.' : '';
       count.textContent = maskedSel ? maskedMsg : 'ייכנסו ' + segs.length + ' קטעים.' + note;
@@ -1972,6 +2474,10 @@
     bg.querySelector('#wkOk').onclick = () => {
       if (maskedSel && segs.length) { toast(maskedMsg, 9000); return; }
       if (!segs.length) { toast(rec ? 'אין טקסט לטווח שנבחר.' : 'הפרק עדיין לא נטען.'); return; }
+      insertSegs(segs);
+    };
+    // מסלול ההכנסה המשותף לשני המסלולים (שדות מספר מילים, וסימון בקריאה): ניקוי, חלוקה לשורות, אותיות, ביטול
+    function insertSegs(list) {
       beforeStructural();
       const pickSt = bg.querySelector('#wkStage').value;
       if (pickSt === 'new') S.stages.push(newStage());
@@ -1979,7 +2485,7 @@
       // שלב ריק (שורה ריקה אחת) מתמלא; אחרת השורות מצטרפות לסוף השלב
       if (st.lines.length === 1 && !st.lines[0].t && !st.lines[0].k) st.lines.length = 0;
       let added = 0;
-      segs.forEach(sg => splitLines(sg.text).forEach(raw => {
+      list.forEach(sg => splitLines(sg.text).forEach(raw => {
         const t = cleanGemara(raw);
         if (!t) return;
         const g = guessLetter(t);
@@ -1987,15 +2493,119 @@
         added++;
       }));
       // שדה "מאיפה עד איפה" ריק: ממלאים לפי הדפים שנבחרו
-      if (!clean(S.range) && segs.length) {
-        const a = segs[0], b = segs[segs.length - 1];
+      if (!clean(S.range) && list.length) {
+        const a = list[0], b = list[list.length - 1];
         S.range = `${mas.value === 'bk' ? '' : mas.options[mas.selectedIndex].text + ' '}מדף ${heNum(a.dafNum)} ${a.amud === 'a' ? 'ע"א' : 'ע"ב'} עד דף ${heNum(b.dafNum)} ${b.amud === 'a' ? 'ע"א' : 'ע"ב'}`;
       }
       // הסרת שדה g ריק כדי לא לשמור אותו
       st.lines.forEach(l => { if (!l.g) delete l.g; });
       close(); render(); scheduleSave();
       toast('נוספו ' + added + ' שורות לשלב. ההצעות לריבועים מסומנות במסגרת מקווקות.', 4500);
+    }
+
+    // ---- קריאה בגמרא: לפי פרק או לפי דף, וסימון קטע בעכבר להכנסה או להעתקה ----
+    let viewMode = 'chap', pageIdx = 0, pageKeysArr = [];
+    const pageKeyOf = sg => sg.dafNum + sg.amud;
+    const pgHead = sg => `${heNum(sg.dafNum)} ${sg.amud === 'a' ? 'ע"א' : 'ע"ב'}`;
+    function fillPageSel() {
+      pageKeysArr = [];
+      allSegs().forEach(sg => { if (pageKeysArr.indexOf(pageKeyOf(sg)) < 0) pageKeysArr.push(pageKeyOf(sg)); });
+      pageIdx = 0;
+      const all = allSegs();
+      bg.querySelector('#wkPageSel').innerHTML = pageKeysArr.map((k, i) => {
+        const sg = all.find(x => pageKeyOf(x) === k);
+        return `<option value="${i}">${esc(pgHead(sg))}</option>`;
+      }).join('');
+    }
+    function renderRead() {
+      const box = bg.querySelector('#wkRead');
+      if (!rec) return;
+      const all = allSegs();
+      let items = all.map((sg, i) => ({ sg, i }));
+      if (viewMode === 'daf') { const k = pageKeysArr[pageIdx]; items = items.filter(x => pageKeyOf(x.sg) === k); }
+      let html = '', last = '';
+      items.forEach(({ sg, i }) => {
+        if (pageKeyOf(sg) !== last) { html += `<h4 class="wk-pgh">${esc(pgHead(sg))}</h4>`; last = pageKeyOf(sg); }
+        html += `<p class="wk-seg" data-i="${i}">${esc(sg.text)}</p>`;
+      });
+      box.innerHTML = html || '<p>אין טקסט.</p>';
+      box.scrollTop = 0;
+      pickChanged();
+    }
+    // הקטעים (או חלקיהם) שסומנו בקריאה. כותרות העמודים לא נכנסות
+    function pickSegs() {
+      const sel = window.getSelection(), box = bg.querySelector('#wkRead');
+      if (!sel || !sel.rangeCount || sel.isCollapsed) return [];
+      const rg = sel.getRangeAt(0);
+      if (!rg.intersectsNode(box)) return [];   // גם כשהגרירה המשיכה אל מחוץ לאזור הקריאה
+      const all = allSegs(), out = [];
+      box.querySelectorAll('.wk-seg').forEach(p => {
+        if (!rg.intersectsNode(p)) return;
+        const r = document.createRange(); r.selectNodeContents(p);
+        if (p.contains(rg.startContainer)) r.setStart(rg.startContainer, rg.startOffset);
+        if (p.contains(rg.endContainer)) r.setEnd(rg.endContainer, rg.endOffset);
+        const text = r.toString();
+        if (!clean(text)) return;
+        const sg = all[+p.dataset.i];
+        out.push({ text, daf: sg.daf, dafNum: sg.dafNum, amud: sg.amud, masked: isMaskedGemara(sg.text) });   // הבדיקה על הקטע כולו, לא רק על החלק שסומן
+      });
+      return out;
+    }
+    function pickChanged() {
+      const ps = pickSegs();
+      const masked = ps.some(s => s.masked);
+      if (!ps.length) { bg.querySelector('#wkPickInfo').textContent = 'מסמנים קטע בגמרא, ואז לוחצים כאן.'; bg.querySelector('#wkPickIns').disabled = false; return; }
+      bg.querySelector('#wkPickInfo').textContent = masked ? MASK_INSERT_MSG
+        : `${ps.length} קטעים · ${pgHead(ps[0])} עד ${pgHead(ps[ps.length - 1])}`;
+      bg.querySelector('#wkPickIns').disabled = masked;
+    }
+    function copyPicked(ps) {
+      const txt = ps.map(s => s.text).join('\n');
+      const fallback = () => { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('הועתק.', 2500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('הועתק.', 2500), fallback);
+      else fallback();
+    }
+    bg.querySelector('#wkPickIns').onclick = () => {
+      const ps = pickSegs(); if (!ps.length) { toast('קודם מסמנים בעכבר קטע בתוך הגמרא.', 3500); return; }
+      if (ps.some(s => s.masked)) { toast(MASK_INSERT_MSG, 9000); return; }
+      insertSegs(ps);
     };
+    bg.querySelector('#wkPickCopy').onclick = () => {
+      const ps = pickSegs(); if (!ps.length) { toast('קודם מסמנים בעכבר קטע בתוך הגמרא.', 3500); return; }
+      if (ps.some(s => s.masked)) { toast(MASK_INSERT_MSG, 9000); return; }
+      copyPicked(ps);
+    };
+    // Ctrl+C רגיל בקריאה: הטקסט בלי כותרות העמודים
+    // (על המסמך ולא על הקריאה: כשאין שדה פעיל, אירוע ההעתקה יוצא מהגוף)
+    const onCopyRead = e => {
+      const ps = pickSegs();
+      if (!ps.length) {
+        // העתקה מהתצוגה המקדימה של "אפשרויות נוספות"
+        const s = getSelection();
+        if (s.rangeCount && s.getRangeAt(0).intersectsNode(bg.querySelector('#wkPrev')) && isMaskedGemara(s.toString())) { e.preventDefault(); toast(MASK_INSERT_MSG, 9000); }
+        return;
+      }
+      e.preventDefault();
+      if (ps.some(s => s.masked)) { toast(MASK_INSERT_MSG, 9000); return; }
+      if (e.clipboardData) e.clipboardData.setData('text/plain', ps.map(s => s.text).join('\n'));
+    };
+    // לחיצה על טקסט מסומן מתחילה סימון חדש. בלי זה הדפדפן גורר את הסימון הישן, והוא זה שנכנס לדף
+    bg.querySelector('#wkRead').addEventListener('mousedown', e => {
+      if (e.button === 0 && !e.shiftKey && e.detail < 2 && e.target.closest('.wk-seg')) getSelection().removeAllRanges();
+    });
+    document.addEventListener('copy', onCopyRead);
+    document.addEventListener('selectionchange', pickChanged);
+    bg.querySelector('#wkModeChap').onclick = () => { viewMode = 'chap'; setModeBtns(); renderRead(); };
+    bg.querySelector('#wkModeDaf').onclick = () => { viewMode = 'daf'; setModeBtns(); renderRead(); };
+    function setModeBtns() {
+      bg.querySelector('#wkModeChap').classList.toggle('on', viewMode === 'chap');
+      bg.querySelector('#wkModeDaf').classList.toggle('on', viewMode === 'daf');
+      bg.querySelector('#wkPageNav').hidden = viewMode !== 'daf';
+    }
+    const goPage = i => { if (i < 0 || i >= pageKeysArr.length) return; pageIdx = i; bg.querySelector('#wkPageSel').value = String(i); renderRead(); };
+    bg.querySelector('#wkPagePrev').onclick = () => goPage(pageIdx - 1);
+    bg.querySelector('#wkPageNext').onclick = () => goPage(pageIdx + 1);
+    bg.querySelector('#wkPageSel').onchange = e => goPage(+e.target.value);
   }
 
   /* ---------- קובץ עבודה (JSON) ---------- */
@@ -3273,13 +3883,73 @@
     scheduleSave();
   }
   const inSheet = () => { const sh = $('#wkSheet'); const s = getSelection(); const n = s && s.anchorNode; return !!(sh && n && sh.contains(n)); };
+  // שורות שחוצות את הסימון: לכל שורה תחום של החלק שנבחר בה (התחלה או סוף השורה אם היא באמצע)
+  function lineRangesIn(multi) {
+    const out = [];
+    fieldsAll().forEach(f => {
+      if (f.dataset.f !== 'line') return;
+      try { if (!multi.intersectsNode(f)) return; } catch (e) { return; }
+      const a = multi.startContainer, b = multi.endContainer;
+      const st = f.contains(a) ? { node: a, off: multi.startOffset } : edgePos(f, false);
+      const en = f.contains(b) ? { node: b, off: multi.endOffset } : edgePos(f, true);
+      const r = document.createRange(); r.setStart(st.node, st.off); r.setEnd(en.node, en.off);
+      out.push({ f, r });
+    });
+    return out;
+  }
+  // כמה מהטקסט שבתחום מודגש: all = הכל, any = משהו
+  function boldState(r, f) {
+    const w = document.createTreeWalker(f, NodeFilter.SHOW_TEXT); let n, all = true, any = false;
+    while ((n = w.nextNode())) {
+      if (!r.intersectsNode(n)) continue;
+      if (!n.nodeValue.slice(n === r.startContainer ? r.startOffset : 0, n === r.endContainer ? r.endOffset : n.length).trim()) continue;
+      if ((+getComputedStyle(n.parentElement).fontWeight || 400) >= 600) any = true; else all = false;
+    }
+    return { all, any };
+  }
+  // קובע הדגשה (לא הופך) על הסימון הנוכחי. פקודת הדפדפן הופכת לפי תחילת הסימון, ולכן לפעמים צריך פעמיים
+  function setBold(on, f) {
+    const wrong = () => { const b = boldState(getSelection().getRangeAt(0), f); return on ? !b.all : b.any; };
+    // כותרת פנימית מודגשת מהעיצוב שלה: אין מה לבטל בה
+    if (!on && f.closest('.line.hd') && !f.querySelector('b,strong')) return;
+    if (!wrong()) return;
+    document.execCommand('bold');
+    if (wrong()) document.execCommand('bold');
+  }
   function doBold() {
     if (!needEdit()) return;
+    const multi = multiRange();
+    if (multi) {
+      const parts = lineRangesIn(multi), on = !parts.every(x => boldState(x.r, x.f).all);
+      keepMultiSel(multi, () => oneStep(() => parts.forEach(x => { selectIn(x.r); setBold(on, x.f); })));
+      scheduleSave();
+      return;
+    }
     const rng = inSheet() ? getSelection().getRangeAt(0) : LASTRANGE;
     const n = rng && rng.startContainer, el = n && (n.nodeType === 1 ? n : n.parentElement);
     if (!el || !el.closest('.lt, .sumtext, .stbl td')) { toast('סמנו טקסט בתוך שורת גמרא או תיבת סיכום כדי להדגיש אותו. בסיכום: מודגש = קבוע, רגיל = תשובה.', 4600); return; }
     restoreSel(rng);
-    document.execCommand('bold');
+    const f = fieldOf(rng.startContainer), now = getSelection();
+    if (f && now.rangeCount && !now.isCollapsed) {
+      const on = !boldState(now.getRangeAt(0), f).all;
+      oneStep(() => setBold(on, f));
+    } else document.execCommand('bold');
+  }
+  // כמו בוורד: אחרי עיצוב של כמה שורות הסימון נשאר, ואפשר להמשיך לפעול עליו
+  function keepMultiSel(multi, fn) {
+    const mark = (node, off) => { const f = fieldOf(node); return { i: fieldsAll().indexOf(f), off: offIn(f, node, off) }; };
+    const a = mark(multi.startContainer, multi.startOffset), b = mark(multi.endContainer, multi.endOffset);
+    fn();
+    const list = fieldsAll(), fa = list[a.i], fb = list[b.i];
+    if (!fa || !fb) return;
+    const p = pointAtOff(fa, a.off), q = pointAtOff(fb, b.off);
+    fa.focus({ preventScroll: true });
+    getSelection().setBaseAndExtent(p.node, p.off, q.node, q.off);
+  }
+  // מסמן תחום בתוך השדה שלו (גם כשהסימון כבר בתוך הגיליון, שאז restoreSel לא עושה דבר)
+  function selectIn(r) {
+    const el = fieldOf(r.startContainer); if (el) el.focus({ preventScroll: true });
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
   }
   function restoreSel(rng) {
     if (!rng || inSheet()) return;
@@ -3321,11 +3991,26 @@
     const sh = $('#wkSheet');
     const rng = inSheet() ? getSelection().getRangeAt(0) : LASTRANGE;
     if (!rng || !sh || !sh.contains(rng.commonAncestorContainer)) { toast('לחצו בתוך הטקסט, ואז בחרו גודל.'); return; }
+    const multi = multiRange();
+    if (multi) {
+      const parts = lineRangesIn(multi);
+      keepMultiSel(multi, () => oneStep(() => parts.forEach(x => sizeIn(x.r, x.f, n))));
+      scheduleSave(); return;
+    }
     const a = rng.startContainer.nodeType === 1 ? rng.startContainer : rng.startContainer.parentElement;
     const cont = a && a.closest('.lt, .sumtext');
     if (!rng.collapsed && cont && cont.contains(rng.endContainer)) {
-      beforeStructural();
-      restoreSel(rng);
+      oneStep(() => sizeIn(rng, cont, n));
+      schedulePages(); scheduleSave(); return;
+    }
+    // בלי סימון: כל השורה או הפסקה (וגם כל הפסקאות שבבחירה)
+    const ts = blockTargets(); if (!ts.length) return;
+    oneStep(() => applySizeBlocks(ts, n));
+    schedulePages(); scheduleSave();
+  }
+  // גודל על חלק של שדה אחד (התחום כבר מסומן בתוכו)
+  function sizeIn(rng, cont, n) {
+      selectIn(rng);
       document.execCommand('fontSize', false, '7');
       let first = null, last = null;
       cont.querySelectorAll('font[size="7"], span[style*="xxx-large"]').forEach(f => {
@@ -3337,11 +4022,11 @@
       if (first) { const r2 = document.createRange(); r2.setStartBefore(first); r2.setEndAfter(last); const s = getSelection(); s.removeAllRanges(); s.addRange(r2); }
       if (cont.matches('.sumtext')) syncSum(cont);
       else { const c = ctxOf(cont); const ln = lineList(c.r, c.si)[c.li]; if (ln) setLineFromHtml(ln, cont.innerHTML); }
-      schedulePages(); scheduleSave(); return;
-    }
-    // בלי סימון: כל השורה או הפסקה (וגם כל הפסקאות שבבחירה)
-    const ts = blockTargets(); if (!ts.length) return;
-    beforeStructural();
+      schedulePages(); scheduleSave();
+  }
+
+  // בלי סימון: כל השורה או הפסקה (וגם כל הפסקאות שבבחירה)
+  function applySizeBlocks(ts, n) {
     ts.forEach(el => {
       const c = ctxOf(el);
       if (el.matches('.line')) {
@@ -3361,6 +4046,7 @@
     });
     schedulePages(); scheduleSave();
   }
+
 
   /* ---------- משנה: הוספה, הסרה, מיקום ורוחב ---------- */
   function mishnaOn() {
@@ -3526,6 +4212,14 @@
     sheet.addEventListener('click', onClick);
     sheet.addEventListener('focusout', onFocusOutNumber);
     sheet.addEventListener('mousedown', startMishnaDrag);
+    sheet.addEventListener('mousedown', selMouseDown);
+    sheet.addEventListener('mousemove', selMouseMove);
+    sheet.addEventListener('mouseup', () => { SEL_DRAG = null; });
+    sheet.addEventListener('copy', e => onCopyCut(e, false));
+    sheet.addEventListener('cut', e => onCopyCut(e, true));
+    // גרירת טקסט מסומן בעכבר (גרור ושחרר) הייתה מזיזה את הטקסט לשורה אחרת בלי שהרב ביקש: חוסמים
+    sheet.addEventListener('dragstart', e => { if (MODE !== 'open') e.preventDefault(); });
+    sheet.addEventListener('drop', e => e.preventDefault());
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
     // לחיצה על כפתור בסרגל לא לוקחת את הסמן מהטקסט (חוץ מתיבת הבחירה של הגודל)
     ROOT.querySelectorAll('.wk-top button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));

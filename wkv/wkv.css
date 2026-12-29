@@ -383,3 +383,31 @@ body.wkv-pv-open{overflow:hidden}
 /* חוסם את המסך בזמן חלוקת נושא */
 .wk-busy{position:fixed;inset:0;z-index:2147483000;background:rgba(0,30,50,.45);display:flex;align-items:center;justify-content:center;cursor:wait}
 .wk-busy div{background:#fff;color:#003048;font:800 1.2rem var(--ui,sans-serif);padding:18px 30px;border-radius:12px;direction:rtl}
+
+/* הכנס גמרא: קריאה בגמרא עם סימון קטע, בלי כותרות עמודים בטקסט המועתק */
+.wk-modal.wk-ins{width:min(920px,96vw)}
+.wk-ins .wk-row1{display:flex;gap:10px;flex-wrap:wrap}
+.wk-ins .wk-row1>span{flex:1 1 170px;min-width:0}
+.wk-ins .wk-row2{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.wk-ins .wk-row2 select{width:auto;min-width:150px}
+.wk-ins .wk-seg-mode button,.wk-ins .wk-pagenav button{font:600 .9rem var(--ui);border:1px solid var(--line,#e4e9ef);border-radius:8px;padding:6px 12px;background:#fff;cursor:pointer}
+.wk-ins .wk-seg-mode button.on{background:var(--primary,#0a4256);color:#fff;border-color:var(--primary,#0a4256)}
+.wk-ins .wk-pagenav[hidden]{display:none}
+.wk-ins .wk-pagenav{display:flex;gap:8px;align-items:center}
+.wk-read{margin-top:10px;border:1px solid var(--line,#e4e9ef);border-radius:10px;padding:10px 16px;height:min(44vh,420px);overflow:auto;font-family:var(--wk-body);font-size:1.22rem;line-height:1.95;background:#fff;user-select:text;-webkit-user-select:text}
+.wk-read .wk-pgh{user-select:none;-webkit-user-select:none;font:700 .95rem var(--ui);color:#7a2e00;margin:14px 0 4px;padding-bottom:2px;border-bottom:1px dashed #d9e1e8}
+.wk-read .wk-pgh:first-child{margin-top:2px}
+.wkv-root .wk-read .wk-seg,.wk-read .wk-seg{display:block;margin:0;padding:0 0 8px;background:none;border-radius:0}
+.wk-pickbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;background:#eef6fa;border-radius:10px;padding:8px 10px}
+.wk-pickbar[hidden]{display:none}
+.wk-pickbar .wk-count{margin:0 0 0 auto;flex:1 1 auto}
+.wk-pickbar button{font:600 .95rem var(--ui);border:1px solid var(--line,#e4e9ef);border-radius:10px;padding:8px 16px;background:#fff;cursor:pointer}
+.wk-pickbar .wk-ok{background:var(--primary,#0a4256);color:#fff;border:0}
+.wk-pickbar button:disabled{opacity:.5;cursor:not-allowed}
+.wk-modal details.wk-more{margin-top:12px}
+.wk-modal details.wk-more summary{cursor:pointer;font-weight:700;color:var(--primary-dark,#003048);margin-bottom:4px}
+
+/* חלון הגמרא: סימון רק בטקסט, וכפתורי ההכנסה וההעתקה תמיד על המסך */
+.wk-modal-bg.wk-ins-bg{user-select:none;-webkit-user-select:none}
+.wk-ins-bg input,.wk-ins-bg .wk-prev{user-select:text;-webkit-user-select:text}
+.wk-ins .wk-pickbar{position:sticky;top:0;bottom:0;z-index:2;box-shadow:0 0 8px rgba(0,30,45,.18)}
