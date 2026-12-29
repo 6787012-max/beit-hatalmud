@@ -65,3 +65,33 @@ test('כניסה ישירה לתצוגה הכללית: רק מי שקיבל writ
   assert.strictEqual(T.startsGlobal({ role: 'מנהל', perms: null }), false);
   assert.strictEqual(T.startsGlobal(null), false);
 });
+
+test('שני דיווחים באותו יום: ממוינים לפי תאריך ואז מזהה, והעדכון פונה לאחרון', () => {
+  const T = load();
+  const rows = [
+    { id: 5, date: '2026-12-29', created_by: 'u1', vals: { 1: 'b' } },
+    { id: 3, date: '2026-12-28', created_by: 'u1', vals: { 1: 'g' } },
+    { id: 9, date: '2026-12-29', created_by: 'u1', vals: { 1: 'g' } },
+  ].sort(T.byNewest);
+  assert.deepStrictEqual(plain(rows.map(r => r.id)), [9, 5, 3]);
+  assert.strictEqual(T.pickEditRow(rows, 'u1', '2026-12-29', false).id, 9);
+  assert.strictEqual(T.pickEditRow(rows, 'u1', '2026-12-29', true), null);
+  assert.strictEqual(T.pickEditRow(rows, 'u2', '2026-12-29', false), null);
+  assert.strictEqual(T.trendOf(M[0], rows), 'up');
+});
+
+test('הערות למדד: נשמרות ב-vals.notes, ריקות מושמטות, הערות של מדד כבוי לא נמחקות', () => {
+  const T = load();
+  const v = T.buildVals(M, { 1: 'g' }, { 1: '  יפה ', 2: '   ', 3: 'בלי ערך' }, { 77: 'ישנה', 1: 'תוחלף' });
+  assert.deepStrictEqual(plain(v), { 1: 'g', notes: { 1: 'יפה', 3: 'בלי ערך', 77: 'ישנה' } });
+  assert.deepStrictEqual(plain(T.buildVals(M, { 1: 'g' }, {}, {})), { 1: 'g' });
+  assert.strictEqual(T.scoreOf(M, v), 100);
+});
+
+test('הערה קודמת מוצגת כהקשר ולא מהדיווח שמעדכנים', () => {
+  const T = load();
+  const cur = { id: 2, date: '2026-12-29', vals: { notes: { 1: 'חדשה' } } };
+  const rows = [cur, { id: 1, date: '2026-12-01', vals: { notes: { 1: 'ישנה' } } }];
+  assert.deepStrictEqual(plain(T.prevNote(rows, 1, cur)), { text: 'ישנה', date: '2026-12-01' });
+  assert.strictEqual(T.prevNote(rows, 2, null), null);
+});

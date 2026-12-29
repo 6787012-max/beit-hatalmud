@@ -213,6 +213,12 @@
         window.store.list('student_photos', { select: 'student_id,mime,photo', eq: { student_id: s.id } }),
         (window.cv3Taitzer ? window.cv3Taitzer.forStudent(s.tz) : Promise.resolve(null)),
       ]);
+      // הערות למדדי הכתיבה (vals.notes): שמות המדדים נטענים רק אם יש הערה כלשהי
+      const wrtMetrics = (wrt || []).some(x => x.vals && x.vals.notes) ? await window.store.list('writing_metrics') : [];
+      const wrtNotes = x => {
+        const n = (x.vals && x.vals.notes) || {};
+        return (wrtMetrics || []).filter(m => n[m.id]).map(m => '<div class="tl-note">' + esc(m.name) + ': ' + esc(n[m.id]) + '</div>').join('');
+      };
       const ph = (photoRows || [])[0];
       const bigPhoto = ph && ph.photo ? 'data:' + (ph.mime || 'image/jpeg') + ';base64,' + ph.photo : '';
       const canTla = !window.Auth || window.Auth.canAccess('tla');
@@ -446,7 +452,7 @@
           sec('שיחות', 'bi-chat-dots', cnv, c => li(esc(c.summary), c.date, null, c.created_by)) +
           sec('אסיפות הורים', 'bi-people', mtg, x => li(esc(x.summary), x.date, null, x.created_by)) +
           sec('קריאה', 'bi-book', rdg, x => li('רמה: ' + esc(x.level) + (x.note ? ' — ' + esc(x.note) : ''), x.date, null, x.created_by)) +
-          sec('כתיבה', 'bi-pencil-square', wrt, x => li('רמה: ' + esc(x.level), x.date, null, x.created_by)) +
+          sec('כתיבה', 'bi-pencil-square', wrt, x => li('רמה: ' + esc(x.level) + wrtNotes(x), x.date, null, x.created_by)) +
           (window.cv3ReadAssess ? window.cv3ReadAssess.cardSection(raCats, raAssess) : '') +
           frmSec + vSec + tasksSec +
         '</div>' +
