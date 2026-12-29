@@ -399,7 +399,27 @@
       // המשימה מהדיווח האחרון שלפני הנוכחי, כדי לסמן אם בוצעה
       const prev = rs.find(r => r !== S.editRow && r.vals && r.vals.task);
       S.prevTask = prev ? { task: prev.vals.task, date: prev.date } : null;
+      S.snap = mapState();
     }
+
+    // ── מה עוד לא נשמר ──
+    const mapState = () => JSON.stringify([
+      Object.keys(S.draft).sort().map(k => [k, asArr(S.draft[k]).slice().sort()]),
+      Object.keys(S.notes).sort().filter(k => String(S.notes[k] || '').trim()).map(k => [k, S.notes[k].trim()]),
+      S.note.trim(), S.task.trim(), S.taskDone, S.date]);
+    const mapDirty = () => !!S.sel && !!S.draftFor && mapState() !== S.snap;
+    const formDirty = () => !!window.cv3WriteTabs && window.cv3WriteTabs.fieldsDirty($('#wtTabBody, #wtTodayBody, #wtContestsBody'));
+    if (S.canWrite) window.UI.setGuard({ dirty: () => root.isConnected && (mapDirty() || formDirty() || (!!window.cv3WriteTabs && window.cv3WriteTabs.planDirty(S.tabState))) });
+    // לחיצות שמוחקות את הדיווח הפתוח. מעבר בין לשוניות שומר על המיפוי, ולכן נבדק רק הטופס שבלשונית.
+    const LEAVES = '.wt-st, tr.go, [data-go], [data-del], #wtBack, #wtTable, #wtProg, #wtToForm, #wtCfg, #wtNew, #wtBackToday, #wtContests, #wtToday, #wtPrev, #wtNext';
+    const blocks = t => S.canWrite && (t.matches('.wt-tab') ? formDirty() : t.matches(LEAVES) && (mapDirty() || formDirty()));
+    let passed = null;
+    root.addEventListener('click', e => {
+      const t = e.target.closest('button, tr.go');
+      if (!t || t === passed || !blocks(t)) return;
+      e.preventDefault(); e.stopPropagation();
+      window.UI.askLeave().then(ok => { if (!ok) return; passed = t; try { t.click(); } finally { passed = null; } });
+    }, true);
 
     function rowHtml(m, rs) {
       const cur = S.draft[m.id];
@@ -549,7 +569,11 @@
     }
 
     // ── אירועים ──
-    sel.addEventListener('change', () => pickClass(sel.value));
+    sel.addEventListener('change', async () => {
+      const want = sel.value;
+      if (S.canWrite && (mapDirty() || formDirty())) { sel.value = S.cls; if (!await window.UI.askLeave()) return; sel.value = want; }
+      pickClass(want);
+    });
     root.addEventListener('click', e => {
       const t = e.target.closest('button, tr.go'); if (!t || !root.contains(t)) return;
       if (t.classList.contains('wt-st')) { S.sel = t.dataset.sid; S.view = 'form'; S.draftFor = null; S.forceNew = false; drawList(); drawPane(); window.scrollTo({ top: 0 }); return; }

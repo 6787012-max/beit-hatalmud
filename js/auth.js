@@ -74,7 +74,7 @@
   // חזרה מ-bfcache: הדף משוחזר כמו שהיה, כולל מה שנכתב בשדות.
   window.addEventListener('pageshow', e => {
     if (!e.persisted) return;
-    if (!DEMO && A.currentUser && window.SessionStore && !window.SessionStore.hasSession()) { location.reload(); return; }
+    if (!DEMO && A.currentUser && window.SessionStore && !window.SessionStore.hasSession()) { window.UI.setGuard(null); location.reload(); return; }
     if (!A.currentUser) clearLoginFields();
   });
 
@@ -330,10 +330,12 @@
 
   // יציאה: מנתקת רק את המכשיר הזה (scope local). גם אם הרשת נפלה, החיבור המקומי נמחק תמיד,
   // הסימון "מכשיר אישי" מתבטל, ובמצב חי הדף נטען מחדש כדי שנתוני המשתמש הקודם לא יישארו בזיכרון.
-  // אין באתר מנגנון אזהרה על עריכה שלא נשמרה (beforeunload קיים רק בדף הציבורי asifa-review), ולכן אין מה לכבד.
+  // יציאה ביוזמת המשתמש שואלת אם יש פרטים שלא נשמרו (UI.askLeave). ניתוק כפוי לא שואל.
   let loggingOut = false;
   async function logout() {
     if (loggingOut) return;
+    if (window.UI.unsaved()) { if (!await window.UI.askLeave() || loggingOut) return; }
+    window.UI.setGuard(null);
     loggingOut = true;
     const btn = $('#logoutBtn'); if (btn) btn.disabled = true;
     if (!DEMO && window.sb) {
@@ -383,7 +385,7 @@
           if (!A.currentUser || A.currentUser.id !== s.user.id) await loadProfile(s.user);
         } else if (A.currentUser) {
           if (loggingOut) return;   // logout() מנקה ומרענן בעצמו
-          if (_e === 'SIGNED_OUT' && SSt) { SSt.clearAuth(); location.reload(); return; }
+          if (_e === 'SIGNED_OUT' && SSt) { SSt.clearAuth(); window.UI.setGuard(null); location.reload(); return; }
           A.currentUser = null; window.currentUser = null; renderUserInfo(); clearLoginFields(); if (window.showPage) window.showPage('login');
         }
       });

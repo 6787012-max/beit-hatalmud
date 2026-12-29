@@ -154,7 +154,7 @@
   document.addEventListener('visibilitychange', function () { beat(); });
   window.addEventListener('pagehide', beat);
   window.addEventListener('pageshow', function (e) {
-    if (e.persisted && enforce()) { location.reload(); return; }   // bfcache אחרי פער
+    if (e.persisted && enforce()) { if (window.UI) window.UI.setGuard(null); location.reload(); return; }   // bfcache אחרי פער
     beat();
   });
 
@@ -164,7 +164,7 @@
     if (e.key !== OUT || !e.newValue) return;
     var had = hasSession() || !!window.currentUser;
     clearAuth();
-    if (had) location.reload();
+    if (had) { if (window.UI) window.UI.setGuard(null); location.reload(); }
   });
 
   window.SessionStore = {

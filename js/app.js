@@ -281,6 +281,14 @@
       if (window.UI) window.UI.toast('אין לך הרשאה למסך זה', 'err');
       id = 'home';
     }
+    if (window.UI && id !== 'login' && window.UI.unsaved()) {
+      // הכתובת אולי כבר השתנתה (כפתור אחורה). עד לתשובה היא חוזרת למסך שמוצג.
+      const cur = document.querySelector('.page.active');
+      if (cur) try { history.replaceState({}, '', '#' + cur.id.replace('page-', '')); } catch (_) {}
+      window.UI.askLeave().then(ok => { if (ok) { window.UI.setGuard(null); showPage(id); } });
+      return;
+    }
+    if (window.UI) window.UI.setGuard(null);
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     const target = document.getElementById('page-' + id) || $('#page-home');
     target.classList.add('active');
@@ -411,7 +419,9 @@
       // רישום + ריפוי-עצמי: בודק עדכון בכל טעינה, ומרענן פעם אחת כשה-SW החדש תופס שליטה
       let reloaded = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (reloaded) return; reloaded = true; location.reload();
+        if (reloaded) return;
+        if (window.UI && window.UI.unsaved()) return;   // באמצע מילוי: הגרסה החדשה תיטען בכניסה הבאה
+        reloaded = true; location.reload();
       });
       navigator.serviceWorker.register('sw.js')
         .then(reg => { try { reg.update(); } catch (_) {} })

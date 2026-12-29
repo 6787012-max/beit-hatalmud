@@ -78,10 +78,12 @@
     const plans = (await window.store.byStudent('writing_plans', sid)).slice().sort(C().byCreated);
     const cur = plans[0] || null;
     const drafts = ctx.state.plan || (ctx.state.plan = {});
+    const fresh = !drafts[sid];
     const d = drafts[sid] || (drafts[sid] = {
       goals: JSON.parse(JSON.stringify((cur && cur.goals) || [])),
       ideas: (cur && cur.ideas) || '', note: (cur && cur.note) || '', review_date: (cur && cur.review_date) || '',
     });
+    if (fresh) (ctx.state.planBase || (ctx.state.planBase = {}))[sid] = JSON.stringify(d);
 
     function draw() {
       const sug = C().suggestGoals(ctx.metrics, ctx.rows, d.goals);
@@ -554,6 +556,18 @@
     };
   }
 
+  // ── מה עוד לא נשמר ──
+  // תוכנית אישית: הטיוטה נשארת בזיכרון בין תלמידים ולשוניות, ואובדת רק ביציאה מהמסך.
+  const planDirty = state => Object.keys(state.plan || {}).some(sid => JSON.stringify(state.plan[sid]) !== state.planBase[sid]);
+  // שאר הטפסים קיימים רק בדף: משווים כל שדה לערך שאיתו צויר. לא נספרים שדות התוכנית, ושדות ההכתבה
+  // ([data-k], נשמרים במחשב תוך כדי הקלדה) וקובץ שנשמר מיד עם הבחירה ([data-later]).
+  const fieldsDirty = el => !!el && [...el.querySelectorAll('input,textarea,select')].some(f => {
+    if (f.matches('[data-k],[data-p],[data-i] [data-f],[data-later]')) return false;
+    if (f.type === 'checkbox') return f.checked !== f.defaultChecked;
+    if (f.tagName === 'SELECT') return f.selectedIndex !== Math.max(0, [...f.options].findIndex(o => o.defaultSelected));
+    return f.type === 'file' ? !!f.files.length : f.value !== f.defaultValue;
+  });
+
   const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }, { k: 'dict', t: 'הכתבה', i: 'bi-stopwatch' }, { k: 'eval', t: 'מדד והערכה', i: 'bi-graph-up' }];
   const RENDER = { plan, tasks, dict, eval: evaluate };
   async function render(tab, el, ctx) {
@@ -563,5 +577,5 @@
     catch (e) { el.innerHTML = '<div class="wt-empty"><i class="bi bi-exclamation-triangle"></i>טעינת הלשונית נכשלה: ' + esc(e && e.message || e) + '</div>'; console.error(e); }
   }
 
-  window.cv3WriteTabs = { TABS, render, today, stageBar, util: { esc, val, day, write, toast, todayStr, injectCss } };
+  window.cv3WriteTabs = { TABS, planDirty, fieldsDirty, render, today, stageBar, util: { esc, val, day, write, toast, todayStr, injectCss } };
 })();

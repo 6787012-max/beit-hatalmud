@@ -152,6 +152,21 @@
   document.addEventListener('input', e => autoGrow(e.target), true);
   document.addEventListener('focusin', e => autoGrow(e.target), true);
 
-  window.UI = { modal, toast, confirm, el: elc, fullName: fullName, autoGrow: autoGrow,
+  // ── אזהרה על יציאה בלי שמירה ──
+  // מסך עם טופס ארוך רושם guard = { dirty() }. app.js שואל לפני מעבר מסך, והדפדפן לפני סגירה.
+  // אחרי ניתוק (window.currentUser ריק) לא עוצרים: יציאה כפויה חייבת להשלים.
+  let guard = null, asking = false;
+  const setGuard = g => { guard = g || null; };
+  const unsaved = () => { try { return !!(guard && window.currentUser && guard.dirty()); } catch (_) { return false; } };
+  // מחזיר true אם מותר להמשיך. שאלה אחת בכל פעם.
+  async function askLeave() {
+    if (asking) return false;
+    asking = true;
+    try { return await confirm('יש פרטים שעוד לא נשמרו.\nלעבור בלי לשמור אותם?'); }
+    finally { asking = false; }
+  }
+  window.addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+
+  window.UI = { modal, toast, confirm, setGuard, unsaved, askLeave, el: elc, fullName: fullName, autoGrow: autoGrow,
     hebDate: hebDate, hebYear: hebYear, gematria: gematria, relativeDay: relativeDay };
 })();

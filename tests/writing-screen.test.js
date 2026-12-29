@@ -219,6 +219,8 @@ test('מעקב כתיבה: כל הלשוניות, שמירה בכל אחת, תצ
 
     // ── מדד והערכה + דף מסכם ──
     await tab('eval');
+    await page.waitForSelector('.modal-card:has-text("לא נשמרו")');   // קובץ שנבחר והשמירה שלו נכשלה
+    await page.click('.modal-card [data-act="save"]');
     await page.waitForSelector('[data-metric="1"]');
     assert.strictEqual(await page.$$eval('.wp-svg', x => x.length), 1);
     assert.match(await page.textContent('[data-notebook]'), /בוצעו 1 מתוך 1/);

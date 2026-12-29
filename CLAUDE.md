@@ -534,3 +534,5 @@ RLS מופעל עם policies בכל הטבלאות · אין רשומות יתו
 - **סריקות בטבלה `writing_scans` (base64), לא ב-Storage:** נטפרי חוסם קישורים חתומים והורדה בינארית. ההכתבה מחזיקה
   רק את הנתיב, התוכן נטען רק בלחיצה (שורה אחת, לעולם לא ברשימה) ומוצג בחלון פנימי. עד 10MB, תמונה (לא SVG) או PDF.
 - בדיקות: `node --test tests/writing-track.test.js`, ומסך מלא בדפדפן חסר-חלון: `node --test tests/writing-screen.test.js`.
+
+**אזהרה על יציאה בלי שמירה:** `UI.setGuard({dirty})` ב-`js/ui.js`. `showPage`, `logout` וסגירת הדפדפן שואלים; ניתוק כפוי מבטל את השומר לפני הרענון. מחובר כרגע רק למעקב הכתיבה. בדיקה: `node --test tests/writing-leave.test.js`.
