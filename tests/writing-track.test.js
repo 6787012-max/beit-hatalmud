@@ -120,3 +120,20 @@ test('תוכנית אישית: מזהה מטרה נשמר, מטרות ריקות
   assert.strictEqual(C.latestPlan([{ id: 7 }, { id: 8 }]).id, 8);
   assert.strictEqual(C.latestPlan([]), null);
 });
+
+test('פתוח היום: רק פתוחות שמועדן הגיע, כולל באיחור, בלי מחוקות, ממוין', () => {
+  const C = loadCore();
+  const list = C.openToday([
+    { id: 1, status: 'open', due_date: '2026-12-29', due_time: null },
+    { id: 2, status: 'open', due_date: '2026-12-29', due_time: '08:00' },
+    { id: 3, status: 'open', due_date: '2026-12-20' },
+    { id: 4, status: 'done', due_date: '2026-12-20' },
+    { id: 5, status: 'open', due_date: '2026-12-30' },
+    { id: 6, status: 'open', due_date: '2026-12-29', deleted_at: '2026-12-29T10:00:00Z' },
+  ], '2026-12-29');
+  assert.deepStrictEqual(plain(list.map(t => [t.id, t.late])), [[3, true], [2, false], [1, false]]);
+  assert.deepStrictEqual(plain(C.taskCounts([{ status: 'done' }, { status: 'open' }, { status: 'done', deleted_at: 'x' }])), { open: 1, done: 1, partial: 0, not_done: 0 });
+  assert.strictEqual(C.canManage({ created_by: 'u1' }, { id: 'u2', role: 'מלמד' }), false);
+  assert.strictEqual(C.canManage({ created_by: 'u1' }, { id: 'u1', role: 'מלמד' }), true);
+  assert.strictEqual(C.canManage({ created_by: 'u1' }, { id: 'u2', role: 'מנהל' }), true);
+});

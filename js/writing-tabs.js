@@ -109,8 +109,117 @@
     draw();
   }
 
-  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }];
-  const RENDER = { plan };
+  // ── יומן פעילות ──
+  const todayStr = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+  const STATUS_TONE = { open: '', done: 'good', partial: 'mid', not_done: 'bad' };
+
+  function taskCard(ctx, t, extra, reportOnly) {
+    const manage = !reportOnly && ctx.canWrite && C().canManage(t, window.currentUser);
+    const btns = ['done', 'partial', 'not_done'].map(k => '<button type="button" class="wt-o ' + STATUS_TONE[k] + (t.status === k ? ' on' : '') + '" data-st="' + k + '" aria-pressed="' + (t.status === k) + '">' + C().TASK_STATUS[k] + '</button>').join('');
+    return '<div class="wp-card" data-task="' + t.id + '">' + (extra || '') +
+      '<div class="wp-line"><b class="grow">' + esc(t.title) + '</b>' + (t.is_private ? '<span class="wt-chip"><i class="bi bi-lock"></i> פרטית</span>' : '') +
+      '<span class="wt-chip ' + STATUS_TONE[t.status] + '">' + C().TASK_STATUS[t.status] + '</span></div>' +
+      '<div class="wp-muted">' + day(t.due_date) + (t.due_time ? ' · ' + esc(String(t.due_time).slice(0, 5)) : '') + ' · ' + who(t.created_by) + '</div>' +
+      (t.content ? '<div style="white-space:pre-wrap">' + esc(t.content) + '</div>' : '') +
+      (t.reported_at ? '<div class="wp-muted">דווח ' + day(t.reported_at) + ' · ' + who(t.reported_by) + (t.report_note ? ' · ' + esc(t.report_note) : '') + '</div>' : '') +
+      (ctx.canWrite ? '<div class="wp-line" style="margin-top:7px"><input class="inp grow" data-rnote placeholder="הערה לדיווח (רשות)" value="' + esc(t.report_note || '') + '">' +
+        (t.is_private ? '<span class="wp-muted">לא להעתיק לכאן את מה שהתלמיד כתב, רק אם בוצע</span>' : '') + '</div><div class="wp-line">' + btns + '</div>' : '') +
+      (manage ? '<div class="wp-line"><button type="button" class="btn-ghost xs" data-tedit><i class="bi bi-pencil"></i> עריכה</button><button type="button" class="btn-ghost xs" data-tdel style="color:var(--danger)"><i class="bi bi-trash"></i> מחיקה</button></div>' : '') +
+      '</div>';
+  }
+
+  // דיווח ביצוע בלחיצה אחת. לחיצה על המצב שכבר מסומן מחזירה ל"פתוחה".
+  async function report(btn, task) {
+    const card = btn.closest('[data-task]');
+    const status = task.status === btn.dataset.st ? 'open' : btn.dataset.st;
+    const patch = { status, report_note: status === 'open' ? null : (val(card, '[data-rnote]') || null),
+      reported_at: status === 'open' ? null : new Date().toISOString(), reported_by: status === 'open' ? null : me() };
+    card.querySelectorAll('[data-st]').forEach(b => { b.disabled = true; });
+    const ok = await write('writing_tasks', patch, task.id);
+    card.querySelectorAll('[data-st]').forEach(b => { b.disabled = false; });
+    if (ok) toast('הדיווח נשמר');
+    return !!ok;
+  }
+  async function softDelete(table, id) {
+    if (!await window.UI.confirm('להעביר לסל? הרשומה לא תוצג יותר.')) return false;
+    return !!await write(table, { deleted_at: new Date().toISOString() }, id);
+  }
+
+  async function tasks(el, ctx) {
+    const sid = ctx.student.id;
+    const [rows, plans] = await Promise.all([window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_plans', sid)]);
+    const list = C().liveRows(rows).slice().sort(C().byDue);
+    const goals = ((C().latestPlan(plans) || {}).goals) || [];
+    const goalText = id => (goals.find(g => g.id === id) || {}).text || '';
+    let editId = null;
+    const goalOpts = cur => '<option value="">בלי מטרה</option>' + goals.map(g => '<option value="' + esc(g.id) + '"' + (g.id === cur ? ' selected' : '') + '>' + esc(g.text) + '</option>').join('');
+    const card = t => taskCard(ctx, t, goalText(t.goal_id) ? '<div class="wp-muted"><i class="bi bi-bullseye"></i> ' + esc(goalText(t.goal_id)) + '</div>' : '');
+
+    function form(t) {
+      t = t || {};
+      return '<div class="wp-card" data-tform><div class="wp-line"><b>' + (t.id ? 'עריכת משימה' : 'משימה חדשה') + '</b></div>' +
+        '<div class="wp-line"><label>תאריך <input type="date" class="inp" data-f="due_date" value="' + esc(t.due_date || todayStr()) + '"></label>' +
+        '<label>שעה (רשות) <input type="time" class="inp" data-f="due_time" value="' + esc(String(t.due_time || '').slice(0, 5)) + '"></label></div>' +
+        '<div class="wp-line"><input class="inp grow" data-f="title" placeholder="כותרת המשימה" value="' + esc(t.title || '') + '"></div>' +
+        '<div class="wp-line"><textarea class="inp" rows="2" data-f="content" placeholder="מה לעשות">' + esc(t.content || '') + '</textarea></div>' +
+        '<div class="wp-line"><select class="inp grow" data-f="goal_id">' + goalOpts(t.goal_id) + '</select></div>' +
+        '<div class="wp-line"><button type="button" class="btn-primary sm" data-tsave><i class="bi bi-check2-circle"></i> שמירת המשימה</button>' +
+        (t.id ? '<button type="button" class="btn-ghost sm" data-tcancel>ביטול</button>' : '') + '</div></div>';
+    }
+    function draw(edit) {
+      editId = edit ? edit.id : null;
+      const open = list.filter(t => t.status === 'open'), done = list.filter(t => t.status !== 'open').reverse();
+      el.innerHTML = '<div class="wp">' + (ctx.canWrite ? form(edit) : '') +
+        '<h4>פתוחות (' + open.length + ')</h4>' + (open.map(card).join('') || '<div class="wp-muted">אין משימות פתוחות</div>') +
+        (done.length ? '<h4>דווחו (' + done.length + ')</h4>' + done.map(card).join('') : '') + '</div>';
+    }
+    const again = async () => { await tasks(el, ctx); if (ctx.changed) ctx.changed(); };
+    el.oninput = el.onchange = null;
+    el.onclick = async e => {
+      const b = e.target.closest('button'); if (!b || !ctx.canWrite) return;
+      const box = b.closest('[data-task]');
+      const t = box && list.find(x => String(x.id) === box.dataset.task);
+      if (b.hasAttribute('data-tsave')) {
+        const f = k => val(el, '[data-tform] [data-f="' + k + '"]');
+        if (!f('title') || !f('due_date')) { toast('חובה כותרת ותאריך', 'err'); return; }
+        const row = { due_date: f('due_date'), due_time: f('due_time') || null, title: f('title'), content: f('content') || null, goal_id: f('goal_id') || null };
+        b.disabled = true;
+        const ok = await write('writing_tasks', editId == null ? Object.assign({ student_id: Number(sid), status: 'open', is_private: false }, row) : row, editId);
+        b.disabled = false;
+        if (ok) { toast('המשימה נשמרה'); await again(); }
+      } else if (b.hasAttribute('data-tcancel')) draw();
+      else if (!t) return;
+      else if (b.dataset.st) { if (await report(b, t)) await again(); }
+      else if (b.hasAttribute('data-tedit')) { draw(t); el.scrollIntoView({ block: 'start' }); }
+      else if (b.hasAttribute('data-tdel')) { if (await softDelete('writing_tasks', t.id)) await again(); }
+    };
+    draw();
+  }
+
+  // ── "פתוח היום": כל התלמידים, כולל באיחור ──
+  async function today(el, ctx) {
+    injectCss();
+    const byId = new Map(ctx.students.map(s => [String(s.id), s]));
+    const list = C().openToday(await window.store.list('writing_tasks'), todayStr()).filter(t => byId.has(String(t.student_id)));
+    const cls = s => (ctx.classes.find(c => String(c.id) === String(s.class_id)) || {}).name || '';
+    el.innerHTML = '<div class="wp"><div class="wp-muted">' + list.length + ' משימות פתוחות להיום, ' + list.filter(t => t.late).length + ' מהן באיחור</div>' +
+      (list.map(t => {
+        const s = byId.get(String(t.student_id));
+        return taskCard(ctx, t,
+          '<div class="wp-line"><button type="button" class="btn-ghost sm" data-go="' + s.id + '"><i class="bi bi-person"></i> ' + esc(window.UI.fullName(s)) + '</button><span class="wp-muted">' + esc(cls(s)) + '</span>' +
+          (t.late ? '<span class="wt-chip bad">באיחור</span>' : '') + '</div>', true);
+      }).join('') || '<div class="wt-empty"><i class="bi bi-check2-all"></i>אין משימות פתוחות להיום</div>') + '</div>';
+    el.onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.go) { ctx.openStudent(b.dataset.go); return; }
+      const box = b.closest('[data-task]');
+      const t = box && list.find(x => String(x.id) === box.dataset.task);
+      if (t && b.dataset.st && ctx.canWrite && await report(b, t)) await today(el, ctx);
+    };
+  }
+
+  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }];
+  const RENDER = { plan, tasks };
   async function render(tab, el, ctx) {
     injectCss();
     el.innerHTML = '<div class="wp wp-muted">טוען…</div>';
@@ -118,5 +227,5 @@
     catch (e) { el.innerHTML = '<div class="wt-empty"><i class="bi bi-exclamation-triangle"></i>טעינת הלשונית נכשלה: ' + esc(e && e.message || e) + '</div>'; console.error(e); }
   }
 
-  window.cv3WriteTabs = { TABS, render };
+  window.cv3WriteTabs = { TABS, render, today };
 })();

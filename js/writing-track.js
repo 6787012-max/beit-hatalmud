@@ -232,6 +232,7 @@
     target.innerHTML = '<div class="wt"><div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button><h2>מעקב כתיבה</h2>' +
       '<div class="head-actions"><button class="btn-ghost sm" id="wtTable"><i class="bi bi-table"></i> מבט כיתתי</button> ' +
       '<button class="btn-ghost sm" id="wtProg"><i class="bi bi-graph-up"></i> התקדמות לפי תאריכים</button> ' +
+      '<button class="btn-ghost sm" id="wtToday"><i class="bi bi-calendar-day"></i> פתוח היום</button> ' +
       (canEditMetrics(window.currentUser) ? '<button class="btn-ghost sm" id="wtCfg"><i class="bi bi-gear"></i> מדדים</button>' : '') + '</div></div>' +
       '<div class="wt-bar"><select class="inp" id="wtClass"><option value="">בחר כיתה…</option></select></div>' +
       '<div class="wt-main"><aside class="wt-list" id="wtList"></aside><section class="wt-pane" id="wtPane"></section></div></div>';
@@ -291,16 +292,32 @@
       }).join('') || '<div class="wt-empty">אין תלמידים בכיתה</div>';
     }
 
-    function setOpen(open) { root.classList.toggle('wt-open', !!open); root.classList.toggle('wt-wide', S.view === 'table' && S.cls === ALL); }
+    function setOpen(open) { root.classList.toggle('wt-open', !!open); root.classList.toggle('wt-wide', (S.view === 'table' && S.cls === ALL) || S.view === 'today'); }
 
     function drawPane() {
       const pane = $('#wtPane');
+      if (S.view === 'today' && window.cv3WriteTabs) { drawToday(); return; }
       if (!S.metrics.length) return;
       if (!S.cls) { pane.innerHTML = '<div class="wt-empty"><i class="bi bi-people"></i>בחר כיתה כדי להתחיל</div>'; setOpen(false); return; }
       if (S.view === 'table') { drawTable(); return; }
       if (S.view === 'progress') { drawProgress(); return; }
       if (!S.sel) { pane.innerHTML = '<div class="wt-empty"><i class="bi bi-hand-index"></i>בחר תלמיד מהרשימה</div>'; setOpen(false); return; }
       drawForm();
+    }
+
+    // ── משימות פתוחות להיום, כל התלמידים ──
+    function drawToday() {
+      setOpen(true);
+      $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>פתוח היום</h3>' +
+        '<button type="button" class="btn-ghost sm" id="wtToForm"><i class="bi bi-pencil"></i> חזרה לדיווח</button></div><div id="wtTodayBody"></div>';
+      window.cv3WriteTabs.today($('#wtTodayBody'), {
+        students, classes, canWrite: S.canWrite,
+        openStudent(id) {
+          const s = students.find(x => String(x.id) === String(id)); if (!s) return;
+          if (S.cls !== ALL && String(S.cls) !== String(s.class_id)) { sel.value = String(s.class_id); pickClass(sel.value); }
+          S.view = 'form'; S.tab = 'tasks'; S.sel = s.id; S.draftFor = null; S.forceNew = false; drawList(); drawPane();
+        },
+      });
     }
 
     // ── מבט כיתתי: תלמידים × מדדים, הערך האחרון ──
@@ -425,7 +442,7 @@
       const idx = S.kids.findIndex(k => String(k.id) === String(s.id));
       const pre = S.editRow ? 'עדכון הדיווח של היום' : (S.forceNew ? 'דיווח חדש נוסף להיום' : (S.src ? 'ממולא מהדיווח מתאריך ' + S.src.date : 'דיווח ראשון לתלמיד'));
       const modeBtn = !S.canWrite || !S.todayRow ? '' : (S.forceNew
-        ? '<button type="button" class="btn-ghost sm" id="wtToday"><i class="bi bi-pencil"></i> חזרה לעדכון הדיווח של היום</button>'
+        ? '<button type="button" class="btn-ghost sm" id="wtBackToday"><i class="bi bi-pencil"></i> חזרה לעדכון הדיווח של היום</button>'
         : '<button type="button" class="btn-ghost sm" id="wtNew"><i class="bi bi-plus-lg"></i> דיווח חדש</button>');
       setOpen(true);
       const head = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>' + esc(window.UI.fullName(s)) + '</h3>' +
@@ -560,7 +577,8 @@
         case 'wtCfg': editMetrics(async () => { S.metrics = await loadMetrics(false); S.draftFor = null; drawPane(); }); return;
         case 'wtClear': S.draft = {}; S.notes = {}; S.openNotes = {}; drawForm(); return;
         case 'wtNew': S.forceNew = true; S.draftFor = null; drawForm(); return;
-        case 'wtToday': S.forceNew = false; S.draftFor = null; drawForm(); return;
+        case 'wtBackToday': S.forceNew = false; S.draftFor = null; drawForm(); return;
+        case 'wtToday': S.view = 'today'; S.sel = null; drawList(); drawPane(); return;
         case 'wtPrev': case 'wtNext': {
           const i = S.kids.findIndex(k => String(k.id) === String(S.sel)); const n = S.kids[i + (t.id === 'wtNext' ? 1 : -1)];
           if (n) { S.sel = n.id; S.draftFor = null; S.forceNew = false; drawList(); drawPane(); window.scrollTo({ top: 0 }); } return;

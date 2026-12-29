@@ -31,5 +31,21 @@
     }).filter(Boolean).sort((a, b) => a.priority - b.priority);
   }
 
-  window.cv3WriteCore = { newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals };
+  // ── יומן פעילות ──
+  const TASK_STATUS = { open: 'פתוחה', done: 'בוצעה', partial: 'בוצעה חלקית', not_done: 'לא בוצעה' };
+  const liveRows = rows => (rows || []).filter(r => !r.deleted_at);
+  const byDue = (a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')) ||
+    String(a.due_time || '99').localeCompare(String(b.due_time || '99')) || a.id - b.id;
+  // "פתוח היום": פתוחות שמועדן היום או שעבר (באיחור)
+  const openToday = (tasks, today) => liveRows(tasks).filter(t => t.status === 'open' && t.due_date && t.due_date <= today)
+    .sort(byDue).map(t => Object.assign({}, t, { late: t.due_date < today }));
+  function taskCounts(tasks) {
+    const c = { open: 0, done: 0, partial: 0, not_done: 0 };
+    liveRows(tasks).forEach(t => { if (c[t.status] != null) c[t.status]++; });
+    return c;
+  }
+  const canManage = (row, user) => !!(user && (user.role === 'מנהל' || String(row.created_by) === String(user.id)));
+
+  window.cv3WriteCore = { newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
+    TASK_STATUS, liveRows, byDue, openToday, taskCounts, canManage };
 })();
