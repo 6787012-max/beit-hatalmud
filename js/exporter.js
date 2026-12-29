@@ -130,6 +130,21 @@
       async cols() { return []; },
       async rows() { return []; },
     },
+    marks: {
+      label: 'דף סימון V', icon: 'bi-check2-square', marksMode: true,
+      cols: [
+        { k: 'idx', t: '#', def: true },
+        { k: 'name', t: 'שם התלמיד', def: true, fixed: true },
+        { k: 'cls', t: 'שיעור', def: true },
+      ],
+      // בעמודה רק מה שלפני " - " (בלי שם הרב); group שומר את השם המלא לפיצול ולמיון
+      async rows(ctx) {
+        return ctx.students.map(s => {
+          const full = ctx.clsName(s.class_id);
+          return { name: nm(s), cls: full.split(' - ')[0], group: full, _s: s };
+        });
+      },
+    },
     passport: {
       needs: 'cv3Passport',
       // אותם שדות כמו בחוברת הדרכון ובמסך הדרכון — כדי שהמודפס יתאים למה שרואים
@@ -232,6 +247,18 @@
     famOf(a._s).localeCompare(famOf(b._s), 'he') ||
     String(a.name || '').localeCompare(String(b.name || ''), 'he');
 
+  // ── דף סימון V: שמירה במחשב בלבד, לפי מזהה תלמיד ומספר עמודה (בלי שמות) ──
+  const marksKey = () => 'cv3-marks:' + ((window.currentUser && window.currentUser.id) || '');
+  const clampCols = v => Math.max(1, Math.min(40, Math.floor(Number(v)) || 20));
+  function loadMarks() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(marksKey())); } catch (_) {}
+    d = d || {};
+    return { n: clampCols(d.n), marks: d.marks || {}, heads: d.heads || {} };
+  }
+  function saveMarks(d) { try { localStorage.setItem(marksKey(), JSON.stringify(d)); } catch (_) {} }
+  const MK_MIN = 4 * 96 / 25.4;   // 4 מ"מ בפיקסלים
+
   async function render(page) {
     const [classes, students] = await Promise.all([
       window.store.list('classes'),
@@ -296,6 +323,12 @@
         '</select></label>' +
         '<label class="fld" style="min-width:220px"><span>כותרת</span><input class="inp mb0" id="exTitle" placeholder="לדוגמה: רשימת תלמידים תשפ״ז"></label>' +
       '</div>' +
+      '<div id="exMarksBar" style="display:none;border-top:1px dashed var(--line);margin-top:10px;padding-top:10px">' +
+        '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">' +
+          '<label class="fld"><span>כמה עמודות סימון</span><input class="inp mb0" id="exMcols" type="number" min="1" max="40"></label>' +
+          '<button class="btn-ghost sm" id="exMclear"><i class="bi bi-eraser"></i> נקה סימונים</button>' +
+          '<span class="tl-note" style="font-size:.8rem">לחיצה על ריבוע מסמנת ✓, לחיצה נוספת מוחקת. הסימונים נשמרים במחשב הזה.</span>' +
+        '</div></div>' +
       '<div id="exBlankBar" style="display:none;border-top:1px dashed var(--line);margin-top:10px;padding-top:10px">' +
         '<div class="qr-grid" style="grid-template-columns:2fr 1fr 1fr 1fr;gap:10px">' +
           '<label class="fld"><span>כותרות העמודות <small style="font-weight:400;color:var(--muted)">— מופרדות בפסיק</small></span>' +
@@ -328,21 +361,24 @@
 
     const $ = s => page.querySelector(s);
     let cols = [];
+    const mk = loadMarks();
+    $('#exMcols').value = mk.n;
 
     async function buildCols() {
       const src = SOURCES[$('#exSrc').value];
       const blank = !!src.blankMode;
       $('#exBlankBar').style.display = blank ? '' : 'none';
+      $('#exMarksBar').style.display = src.marksMode ? '' : 'none';
       $('#exCols').closest('.fld').style.display = blank ? 'none' : '';
       cols = typeof src.cols === 'function' ? await src.cols({ }) : src.cols.slice();
       // עמודת שם משפחה זמינה בכל דוח — היא מה שמסתדר לפי א"ב ברשימת כיתה,
       // בעוד שהעמודה "שם התלמיד" היא "פרטי + משפחה".
-      if (!blank && !cols.some(c => c.k === 'family')) {
+      if (!blank && !src.marksMode && !cols.some(c => c.k === 'family')) {
         const at = Math.max(1, cols.findIndex(c => c.k === 'name'));
         cols.splice(at, 0, { k: 'family', t: 'שם משפחה', def: false });
       }
       $('#exCols').innerHTML = cols.map((c, i) =>
-        '<label class="cb"><input type="checkbox" data-col="' + i + '"' + (c.def ? ' checked' : '') + '> ' + esc(c.t) + '</label>').join('');
+        '<label class="cb"><input type="checkbox" data-col="' + i + '"' + (c.def ? ' checked' : '') + (c.fixed ? ' disabled' : '') + '> ' + esc(c.t) + '</label>').join('');
       $('#exCols').querySelectorAll('input').forEach(x => x.addEventListener('change', draw));
     }
 
@@ -404,10 +440,13 @@
       const sort = $('#exSort').value;
       if (sort === 'family') rows.sort(byFamily);
       else if (sort === 'name') rows.sort((a, b) => String(a.name).localeCompare(String(b.name), 'he'));
-      else if (sort === 'cls') rows.sort((a, b) => String(a.cls).localeCompare(String(b.cls), 'he') || byFamily(a, b));
+      else if (sort === 'cls') rows.sort((a, b) => String(a.group || a.cls).localeCompare(String(b.group || b.cls), 'he') || byFamily(a, b));
 
       rows.forEach(r => { if (r.family == null) r.family = (r._s && r._s.family) || ''; });
       const picked = [...$('#exCols').querySelectorAll('input:checked')].map(x => cols[Number(x.dataset.col)]);
+      if (src.marksMode) {
+        for (let i = 1; i <= mk.n; i++) picked.push({ k: 'm' + i, mark: i, t: mk.heads[i] != null ? mk.heads[i] : String(i) });
+      }
       return paint(rows, picked, src, false);
     }
 
@@ -420,10 +459,18 @@
       const zebra = $('#exZebra').checked, grid = $('#exGrid').checked;
 
       const rowH = isBlank ? Number($('#exBh').value || 34) : 0;
-      const head = '<tr>' + picked.map(c =>
-        '<th' + (c.weekend ? ' class="wk"' : '') + ' style="' + (c.w ? 'width:' + c.w + 'px;' : '') + '">' + esc(c.t) + '</th>').join('') + '</tr>';
-      const bodyOf = rs => rs.map((r, i) => '<tr' + (rowH ? ' style="height:' + rowH + 'px"' : '') + '>' + picked.map(c =>
-        '<td' + (c.weekend ? ' class="wk"' : '') + '>' +
+      const marks = !!src.marksMode;
+      const head = '<tr>' + picked.map(c => c.mark
+        ? '<th class="ex-mkh" data-col="' + c.mark + '">' + esc(c.t) + '</th>'
+        : '<th' + (c.weekend ? ' class="wk"' : '') + (marks ? ' data-txt="' + c.k + '"' : '') +
+          ' style="' + (c.w ? 'width:' + c.w + 'px;' : '') + '">' + esc(c.t) + '</th>').join('') + '</tr>';
+      const markCell = (r, c) => {
+        const sid = String(r._s.id), on = (mk.marks[sid] || []).indexOf(c.mark) > -1;
+        return '<td class="ex-mk" contenteditable="false" tabindex="0" role="checkbox" aria-checked="' + on +
+          '" data-sid="' + esc(sid) + '" data-col="' + c.mark + '"><span class="ex-box">' + (on ? '✓' : '') + '</span></td>';
+      };
+      const bodyOf = rs => rs.map((r, i) => '<tr' + (rowH ? ' style="height:' + rowH + 'px"' : '') + '>' + picked.map(c => c.mark ? markCell(r, c) :
+        '<td' + (c.weekend ? ' class="wk"' : '') + (marks ? ' data-txt="' + c.k + '"' : '') + '>' +
         (c.k === 'idx' ? (i + 1) : (c.blank ? '' : esc(r[c.k] == null ? '' : r[c.k]))) + '</td>').join('') + '</tr>').join('');
 
       const today = new Date().toLocaleDateString('he-IL');
@@ -439,7 +486,7 @@
             '<h1>' + esc(ttl) + '</h1>' +
             ($('#exDate').checked ? '<div class="ex-date">' + esc(today) + (isBlank ? '' : ' · ' + rs.length + ' רשומות') + '</div>' : '') +
             '</div></div>' : '<h1 class="ex-plain">' + esc(ttl) + '</h1>') +
-          '<table class="ex-table' + (zebra ? ' zebra' : '') + (grid ? ' grid' : '') + '">' +
+          '<table class="ex-table' + (zebra ? ' zebra' : '') + (grid ? ' grid' : '') + (marks ? ' ex-marks' : '') + '">' +
             '<thead>' + head + '</thead><tbody>' + bodyOf(rs) + '</tbody></table>' +
           ($('#exSign').checked ? '<div class="ex-sign"><div>חתימה: ____________________</div><div>תאריך: ____________</div></div>' : '') +
         '</div>';
@@ -450,7 +497,7 @@
       if (split) {
         const groups = [];
         rows.forEach(r => {
-          const k = r.cls || 'ללא שיעור';
+          const k = r.group || r.cls || 'ללא שיעור';
           let g = groups.find(x => x.k === k);
           if (!g) groups.push(g = { k: k, rs: [] });
           g.rs.push(r);
@@ -464,10 +511,71 @@
       page._rows = rows; page._picked = picked; page._title = title;
       // עצה קטנה במקום שהמשתמש יגלה לבד שהדף צר מדי
       const hint = page.querySelector('#exHint');
-      if (hint) hint.innerHTML = (picked.length > 7 && !land)
+      if (hint) hint.innerHTML = (picked.length > 7 && !land && !marks)
         ? '<i class="bi bi-lightbulb"></i> נבחרו ' + picked.length + ' עמודות — כדאי לעבור ל"דף לרוחב" כדי שיהיה מרווח.' : '';
       // אחרון — כדי שהחיווי של ההתאמה לא יידרס ע"י ההערה על העמודות
       fitToPage();
+      // מדידה חוזרת אחרי שהגופן נטען, אחרת רוחב השמות נמדד בגופן חלופי
+      if (marks && document.fonts) document.fonts.ready.then(fitToPage);
+    }
+
+    // ── דף סימון V: עמודות הטקסט ברוחב התוכן הרחב ביותר (מדידה אחרי ציור),
+    // ועמודות הסימון (בלי רוחב, table-layout:fixed) חולקות את השאר שווה בשווה. ──
+    function layoutMarks() {
+      const tables = [...page.querySelectorAll('.ex-table.ex-marks')];
+      if (!tables.length) return;
+      const range = document.createRange();
+      let narrow = Infinity, shrunk = false;
+      tables.forEach(t => {
+        const sh = t.closest('.ex-sheet'), head = t.tHead.rows[0];
+        const n = [...head.cells].filter(c => !c.dataset.txt).length;
+        const measure = () => {
+          const need = {};
+          t.querySelectorAll('[data-txt]').forEach(c => {
+            range.selectNodeContents(c);
+            const cs = getComputedStyle(c);
+            const w = Math.ceil(range.getBoundingClientRect().width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)) + 2;
+            need[c.dataset.txt] = Math.max(need[c.dataset.txt] || 0, w);
+          });
+          let used = 0;
+          [...head.cells].forEach(th => {
+            if (!th.dataset.txt) return;
+            th.style.width = need[th.dataset.txt] + 'px';
+            used += need[th.dataset.txt];
+          });
+          const room = sh.clientWidth - padX(sh);
+          return { w: n ? (room - used) / n : Infinity, used: used, room: room };
+        };
+        let m = measure();
+        // מוצא אחרון (גופן ענק והרבה עמודות): מקטינים את הטקסט כדי שלא לגלוש מהדף
+        let px = parseFloat(sh.style.fontSize);
+        if (m.w < 8 && px > 6) {
+          // קפיצה לגודל המשוער (רוחב הטקסט יחסי לגופן), ואז תיקון בצעדים קטנים
+          px = Math.max(6, Math.min(px - 0.5, Math.floor(px * (m.room - n * 8) / m.used * 2) / 2));
+          do { sh.style.fontSize = px + 'px'; m = measure(); } while (m.w < 8 && px > 6 && (px = Math.max(6, px - 0.5)));
+          shrunk = true;
+        }
+        const w = m.w;
+        narrow = Math.min(narrow, w);
+        t.style.setProperty('--mk-fs', Math.max(6, Math.min(px * 0.95, w * 0.62)).toFixed(1) + 'px');
+        t.style.setProperty('--mk-box', Math.max(6, Math.min(14, Math.floor(w) - 3)) + 'px');
+      });
+      const hint = page.querySelector('#exHint');
+      if (!hint) return;
+      const old = hint.querySelector('.ex-mk-hint'); if (old) old.remove();
+      const msg = [];
+      if (narrow < MK_MIN) msg.push('הריבועים צרים מ-4 מ"מ — כדאי לעבור לדף לרוחב או לבחור פחות עמודות.');
+      if (shrunk) msg.push('הטקסט הוקטן כדי שהטבלה לא תחרוג מהדף.');
+      if (msg.length) {
+        const el = document.createElement('div');
+        el.className = 'ex-mk-hint';
+        el.innerHTML = '<i class="bi bi-lightbulb"></i> ' + msg.join(' ');
+        hint.appendChild(el);
+      }
+    }
+    function padX(el) {
+      const cs = getComputedStyle(el);
+      return parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
     }
 
     // ── התאמה אוטומטית לגודל A4 ──────────────────────────────────────────
@@ -475,6 +583,11 @@
     // עובדים על גודל הפונט ולא על transform:scale, כי scale משבש שבירת
     // עמודים בהדפסה ומקטין גם את השוליים; שינוי פונט נשאר טיפוגרפיה אמיתית.
     function fitToPage() {
+      fitFont();
+      layoutMarks();
+    }
+
+    function fitFont() {
       const mode = ($('#exFit') || {}).value || '';
       const base = Number($('#exFont').value) || 13;
       const sheets = [...page.querySelectorAll('.ex-sheet')];
@@ -489,6 +602,9 @@
       sheets.forEach(sh => {
         const tbl = sh.querySelector('.ex-table');
         if (!tbl) return;
+        // בדף סימון לא מגדילים טקסט: זה היה רק מצר את הריבועים. "לרוחב" מטופל ב-layoutMarks.
+        const marks = tbl.classList.contains('ex-marks');
+        if (marks && mode === 'width') return;
         const cs = getComputedStyle(sh);
         const availW = sh.clientWidth - parseFloat(cs.paddingInlineStart || cs.paddingLeft)
                                       - parseFloat(cs.paddingInlineEnd || cs.paddingRight);
@@ -536,8 +652,9 @@
             sh.style.setProperty('--ex-pad', Math.max(1, px * 0.45).toFixed(1) + 'px');
             return sh.scrollHeight <= pageH * want - 2;
           };
-          let lo = 4, hi = 28;
-          if (!fits(lo)) { size = lo; }                  // אפילו 4px לא נכנס
+          let lo = 4, hi = marks ? base : 28;
+          if (marks && fits(hi)) { size = hi; }
+          else if (!fits(lo)) { size = lo; }             // אפילו 4px לא נכנס
           else {
             for (let i = 0; i < 22; i++) {
               const mid = (lo + hi) / 2;
@@ -642,7 +759,57 @@
       _reflow = setTimeout(fitToPage, 450);
     });
 
-    ['#exSrc'].forEach(s => $(s).addEventListener('change', async () => { await buildCols(); draw(); }));
+    function toggleMark(td) {
+      const sid = td.dataset.sid, col = Number(td.dataset.col);
+      const set = new Set(mk.marks[sid] || []);
+      const on = !set.has(col);
+      if (on) set.add(col); else set.delete(col);
+      if (set.size) mk.marks[sid] = [...set]; else delete mk.marks[sid];
+      saveMarks(mk);
+      td.setAttribute('aria-checked', on);
+      td.querySelector('.ex-box').textContent = on ? '✓' : '';
+    }
+    const wrap = $('#exSheetWrap');
+    wrap.addEventListener('click', e => {
+      const td = e.target.closest('td.ex-mk');
+      if (td) toggleMark(td);
+    });
+    wrap.addEventListener('keydown', e => {
+      if ((e.key !== ' ' && e.key !== 'Enter') || !e.target.matches('td.ex-mk')) return;
+      e.preventDefault();
+      if (!e.repeat) toggleMark(e.target);
+    });
+    // כותרת עמודה שנערכה: אירוע input מגיע מהגיליון כולו, ולכן מאתרים את התא לפי הסמן
+    wrap.addEventListener('input', () => {
+      const node = window.getSelection().anchorNode;
+      const el = node && (node.nodeType === 1 ? node : node.parentElement);
+      const th = el && el.closest('th.ex-mkh');
+      if (!th) return;
+      const col = th.dataset.col, text = th.textContent.trim();
+      if (text === col) delete mk.heads[col]; else mk.heads[col] = text;
+      saveMarks(mk);
+      wrap.querySelectorAll('th.ex-mkh[data-col="' + col + '"]').forEach(o => { if (o !== th) o.textContent = text; });
+    });
+    $('#exMcols').addEventListener('input', () => {
+      if (!$('#exMcols').value) return;   // באמצע הקלדה
+      mk.n = clampCols($('#exMcols').value); saveMarks(mk); draw();
+    });
+    $('#exMcols').addEventListener('change', () => { $('#exMcols').value = mk.n; });
+    $('#exMclear').addEventListener('click', async () => {
+      const answer = window.UI.confirm('למחוק את כל הסימונים בדף הסימון?');
+      // כפתור האישור של המערכת הוא btn-primary, שמוסתר בצפייה-בלבד
+      const btns = document.querySelectorAll('.modal-ov [data-act="save"]');
+      if (btns.length) btns[btns.length - 1].classList.add('always-on');
+      if (!await answer) return;
+      mk.marks = {}; saveMarks(mk); draw();
+    });
+
+    ['#exSrc'].forEach(s => $(s).addEventListener('change', async () => {
+      if (SOURCES[$('#exSrc').value].marksMode) {
+        $('#exPaper').value = 'a4'; $('#exOrient').value = 'portrait'; $('#exSort').value = 'cls';
+      }
+      await buildCols(); draw();
+    }));
     ['#exSort', '#exOrient', '#exFont', '#exTitle', '#exSplit', '#exFit', '#exSides', '#exPaper', '#exPages'].forEach(s => {
       $(s).addEventListener('input', draw);
       $(s).addEventListener('change', draw);   // select משנה דרך change, לא רק input

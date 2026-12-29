@@ -382,6 +382,9 @@ body.mode-readonly .det-actions{ display:none !important; }
 body.mode-readonly .qr-card input, body.mode-readonly .qr-card select, body.mode-readonly .qr-card textarea{ pointer-events:none; opacity:.6; }
 /* חריג — פעולות אישיות (שינוי סיסמה) חייבות לעבוד בכל מצב, גם בצפייה-בלבד */
 body.mode-readonly .btn-primary.always-on, body.mode-writeonly .btn-primary.always-on{ display:inline-flex !important; }
+/* חריג — "יצוא והדפסה" רק קורא ומדפיס (אין בו כתיבה למסד), ולכן הוא פעיל גם בצפייה-בלבד */
+body.mode-readonly #page-exporter .btn-primary{ display:inline-flex !important; }
+body.mode-readonly #page-exporter .qr-card input, body.mode-readonly #page-exporter .qr-card select{ pointer-events:auto; opacity:1; }
 /* מצב הזנה-בלבד (מלמד) — טופס הזנה בלבד, בלי צפייה ברשימות/דוחות */
 body.mode-writeonly #timeline, body.mode-writeonly .table-wrap, body.mode-writeonly #recList,
 body.mode-writeonly #logList, body.mode-writeonly .dash-grid, body.mode-writeonly .stat-row,
@@ -738,6 +741,17 @@ body.mode-writeonly .att-pop .ap-act{display:flex !important}
 
 .ex-cell-sel{outline:2px solid #f0b429; outline-offset:-2px}
 @media print{.ex-cell-sel{outline:none !important}}
+
+/* ===== דף סימון V ===== */
+.ex-table.ex-marks [data-txt]{white-space:nowrap; overflow-wrap:normal; word-break:normal;
+  padding:calc(var(--ex-pad) / 3) 5px}
+.ex-table.ex-marks th.ex-mkh{padding:2px 0; text-align:center; font-size:var(--mk-fs,.8em)}
+.ex-table.ex-marks td.ex-mk{padding:calc(var(--ex-pad) / 3) 0; text-align:center; vertical-align:middle;
+  cursor:pointer; user-select:none}
+.ex-box{display:block; margin:0 auto; width:min(var(--mk-box,14px),1.1em); height:min(var(--mk-box,14px),1.1em);
+  border:1px solid #333; line-height:min(var(--mk-box,14px),1.1em); font-weight:800; overflow:hidden}
+.ex-mk:focus-visible{outline:2px solid #f0b429; outline-offset:-2px}
+@media print{.ex-mk:focus-visible{outline:none}}
 
 /* ===== רשימות ממוינות: שורת קיבוץ ועמודת מספור ===== */
 .tbl td.idx{color:var(--muted,#6b7280); font-variant-numeric:tabular-nums; text-align:center; width:44px}
