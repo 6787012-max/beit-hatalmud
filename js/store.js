@@ -180,7 +180,7 @@
     meetings: 1, passport: 1, projects: 1, reading: 1, reading_assessments: 1,
     student_docs: 1, tasks: 1, tests: 1, tla_class_templates: 1, tla_goals: 1,
     tla_meetings: 1, tla_plans: 1, tla_schedule: 1, voice_reports: 1, weekly_reports: 1,
-    writing: 1, writing_plans: 1, writing_tasks: 1,
+    writing: 1, writing_plans: 1, writing_tasks: 1, writing_texts: 1, writing_dictations: 1,
   };
 
   function stampAuthor(table, row) {

@@ -137,3 +137,48 @@ test('פתוח היום: רק פתוחות שמועדן הגיע, כולל בא�
   assert.strictEqual(C.canManage({ created_by: 'u1' }, { id: 'u1', role: 'מלמד' }), true);
   assert.strictEqual(C.canManage({ created_by: 'u1' }, { id: 'u2', role: 'מנהל' }), true);
 });
+
+test('סטופר: עצירת תלמיד נספרת, השהיה לא נספרת, מבוסס חותמות זמן ושורד שמירה כ-JSON', () => {
+  const C = loadCore();
+  let s = C.swStart(1000);
+  s = C.swAct(s, 'stop', 11000);
+  s = C.swAct(s, 'stop', 16000);
+  s = C.swAct(s, 'pause', 21000);
+  s = JSON.parse(JSON.stringify(s));
+  assert.strictEqual(C.swAct(s, 'stop', 25000).stopAt, null);
+  assert.strictEqual(C.swRead(s, 51000).excluded_ms, 30000);
+  s = C.swAct(s, 'pause', 51000);
+  s = C.swAct(s, 'stop', 56000);
+  s = C.swAct(s, 'end', 61000);
+  const r = C.swRead(s, 999999);
+  assert.deepStrictEqual(plain([r.duration_ms, r.excluded_ms, r.net_ms]), [60000, 30000, 30000]);
+  assert.deepStrictEqual(plain(r.stops), [{ at_ms: 10000, len_ms: 5000 }, { at_ms: 25000, len_ms: 5000 }]);
+  let p = C.swAct(C.swAct(C.swStart(0), 'stop', 1000), 'pause', 3000);
+  assert.deepStrictEqual(plain(p.stops), [{ at_ms: 1000, len_ms: 2000 }]);
+});
+
+test('מהירות ואחוז: בלי חלוקה באפס', () => {
+  const C = loadCore();
+  assert.strictEqual(C.wpm(30, 90000, 30000), 30);
+  assert.strictEqual(C.wpm(30, 30000, 30000), null);
+  assert.strictEqual(C.wpm('', 60000, 0), null);
+  assert.strictEqual(C.wpm(0, 60000, 0), 0);
+  assert.strictEqual(C.pctOf(25, 50), 50);
+  assert.strictEqual(C.pctOf(25, 0), null);
+  assert.strictEqual(C.wordCount('שלום  וברכה,\nלכולם - כן.'), 4);
+});
+
+test('חציון והשוואה לשיעור: הבדיקה האחרונה של כל תלמיד אחר, ובפחות מ-3 אין השוואה', () => {
+  const C = loadCore();
+  assert.strictEqual(C.median([5, 1, 9]), 5);
+  assert.strictEqual(C.median([4, 2]), 3);
+  assert.strictEqual(C.median([]), null);
+  const d = (id, student_id, words, extra) => Object.assign({ id, student_id, text_id: 1, kind: 'הכתבה', date: '2026-12-0' + id, duration_ms: 60000, excluded_ms: 0, words_written: words, text_words: 100 }, extra);
+  const cur = d(9, 1, 50);
+  const all = [cur, d(1, 2, 90), d(2, 2, 10), d(3, 3, 20), d(4, 4, 30, { text_id: 2 }), d(5, 5, 30, { kind: 'העתקה' }), d(6, 6, 70, { deleted_at: 'x' }), d(7, 7, 80)];
+  let c = C.compareClass(all, cur, [1, 2, 3, 4, 5, 6]);
+  assert.deepStrictEqual(plain([c.n, c.ok, c.wpm]), [2, false, null]);
+  c = C.compareClass(all, cur, [1, 2, 3, 7]);
+  assert.deepStrictEqual(plain([c.n, c.ok, c.wpm, c.pct]), [3, true, 20, 20]);
+  assert.deepStrictEqual(plain(C.previousOwn([cur, d(8, 1, 40), d(3, 1, 30, { kind: 'העתקה' })], cur).map(x => x.id)), [8]);
+});

@@ -35,6 +35,16 @@
       '.wp-line .grow{flex:1 1 180px;min-width:0}',
       '.wp-muted{color:var(--muted);font-size:.82rem}',
       '.wp .btn-primary{width:auto}',
+      '.wp-time{font-size:2.4rem;font-weight:800;font-variant-numeric:tabular-nums;direction:ltr;text-align:center}',
+      '.wp .wp-num{width:90px}.wp input[type=file]{max-width:100%}',
+      '#wtPrintArea{display:none}',
+      '@media print{body.printing-wt>*:not(#wtPrintArea){display:none !important}body.printing-wt #wtPrintArea{display:block !important}@page{size:A4;margin:16mm}}',
+      '#wtPrintArea .wtp{direction:rtl;color:#000;font-size:13pt}',
+      '#wtPrintArea h1{font-size:18pt;margin:0 0 8px;text-align:center}#wtPrintArea h3{font-size:13pt;margin:12px 0 4px}',
+      '#wtPrintArea .wtp-meta{display:flex;justify-content:space-between;margin-bottom:14px}',
+      '#wtPrintArea .wtp-text{white-space:pre-wrap;font-size:16pt;line-height:2}',
+      '#wtPrintArea .wtp-line{border-bottom:1px solid #777;height:11mm}',
+      '#wtPrintArea table{width:100%;border-collapse:collapse}#wtPrintArea td,#wtPrintArea th{border:1px solid #444;padding:3px 6px;text-align:right}',
     ].join('\n');
     document.head.appendChild(st);
   }
@@ -218,8 +228,197 @@
     };
   }
 
-  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }];
-  const RENDER = { plan, tasks };
+  // ── הדפסה: בתוך הדף עצמו (לא חלון חדש) ──
+  function print(html) {
+    let host = document.getElementById('wtPrintArea');
+    if (!host) { host = document.createElement('div'); host.id = 'wtPrintArea'; document.body.appendChild(host); }
+    host.innerHTML = '<div class="wtp">' + html + '</div>';
+    const done = () => { document.body.classList.remove('printing-wt'); host.innerHTML = ''; };
+    window.addEventListener('afterprint', done, { once: true });
+    document.body.classList.add('printing-wt');
+    window.print();
+  }
+  const sheetHead = (title, name, date) => '<h1>' + esc(title) + '</h1><div class="wtp-meta"><span>שם: ' + (name ? esc(name) : '______________') + '</span><span>תאריך: ' + (date ? esc(date) : '______________') + '</span></div>';
+
+  // ── קבצים סרוקים: bucket פרטי student-docs, נתיב {student_id}/..., צפייה בקישור חתום בלבד ──
+  const BUCKET = 'student-docs';
+  const MAX_SCAN = 10 * 1048576;
+  const scanError = f => !(/^image\//.test(f.type) || f.type === 'application/pdf') ? 'מותר לצרף רק תמונה או PDF' : f.size > MAX_SCAN ? 'הקובץ גדול מ-10MB' : '';
+  async function removeScans(paths) {
+    if (!window.sb || !paths.length) return;
+    const { error } = await window.sb.storage.from(BUCKET).remove(paths);
+    if (error) console.warn('[writing] מחיקת קובץ מהאחסון נכשלה:', error.message);
+  }
+  async function uploadScan(sid, f) {
+    if (!window.sb) throw new Error('קבצים זמינים רק במערכת החיה');
+    const ext = (/\.[A-Za-z0-9]{1,5}$/.exec(f.name) || [''])[0].toLowerCase();
+    const path = sid + '/wt-' + C().newId('f') + ext;
+    const { error } = await window.sb.storage.from(BUCKET).upload(path, f, { contentType: f.type, upsert: false });
+    if (error) throw new Error('ההעלאה נכשלה: ' + error.message);
+    return path;
+  }
+  // מעלה ואז שומר שורה. אם ההעלאה או השמירה נכשלו, הקבצים שהועלו נמחקים.
+  async function saveWithScans(sid, files, row, id) {
+    const paths = [];
+    try {
+      for (const [col, f] of files) { const p = await uploadScan(sid, f); paths.push(p); row[col] = p; }
+    } catch (e) { await removeScans(paths); toast(e.message || String(e), 'err'); return null; }
+    const saved = await write('writing_dictations', row, id);
+    if (!saved) await removeScans(paths);
+    return saved;
+  }
+  const SCANS = { scan_path: 'הדף שכתב', marked_scan_path: 'הדף אחרי סימון' };
+
+  // ── הכתבה ──
+  const lsKey = sid => 'wt_sw_' + (me() || 'x') + '_' + sid;
+  const lsLoad = sid => { try { return JSON.parse(localStorage.getItem(lsKey(sid))) || {}; } catch (_) { return {}; } };
+  const lsSave = (sid, d) => { try { localStorage.setItem(lsKey(sid), JSON.stringify(d)); } catch (_) {} };
+  const lsDrop = sid => { try { localStorage.removeItem(lsKey(sid)); } catch (_) {} };
+
+  async function dict(el, ctx) {
+    const sid = ctx.student.id;
+    const [all, texts] = await Promise.all([window.store.list('writing_dictations'), window.store.list('writing_texts')]);
+    const textOf = id => texts.find(t => String(t.id) === String(id)) || null;
+    const mine = C().liveRows(all).filter(d => String(d.student_id) === String(sid)).sort(C().byDate);
+    const mates = ctx.students.filter(s => String(s.class_id) === String(ctx.student.class_id)).map(s => s.id);
+    const canText = t => ctx.canWrite && (C().canManage(t, window.currentUser) || window.cv3WriteTrack.canEditMetrics(window.currentUser));
+    const d = lsLoad(sid);
+    if (!d.date) d.date = todayStr();
+    if (!d.kind) d.kind = C().KINDS[0];
+    let editText = null;
+
+    function swHtml() {
+      const s = d.sw, r = C().swRead(s, Date.now()), running = !!s && s.end == null;
+      return '<div class="wp-time" data-time>' + C().fmtMs(r.net_ms) + '</div><div class="wp-muted">' +
+        (!s ? 'המדידה לא התחילה' : s.end != null ? 'המדידה הסתיימה' : s.pauseAt != null ? 'המדידה מושהית' : s.stopAt != null ? 'התלמיד עצר (הזמן נספר)' : 'מודד') +
+        (s ? ' · עצירות של התלמיד: ' + (r.stops.length + (s.stopAt != null ? 1 : 0)) + ' · זמן שלא נספר: ' + C().fmtMs(r.excluded_ms) : '') + '</div><div class="wp-line">' +
+        (!s ? '<button type="button" class="btn-primary sm" data-sw="start"><i class="bi bi-play-fill"></i> התחל</button>' : '') +
+        (running ? '<button type="button" class="btn-ghost sm" data-sw="stop"' + (s.pauseAt != null ? ' disabled' : '') + '>' + (s.stopAt != null ? 'התלמיד המשיך' : 'התלמיד עצר') + '</button>' +
+          '<button type="button" class="btn-ghost sm" data-sw="pause">' + (s.pauseAt != null ? 'חידוש המדידה' : 'השהיית המדידה') + '</button>' +
+          '<button type="button" class="btn-primary sm" data-sw="end"><i class="bi bi-stop-fill"></i> סיים</button>' : '') +
+        (s ? '<button type="button" class="btn-ghost xs" data-sw="reset">איפוס</button>' : '') + '</div>';
+    }
+    const active = () => texts.filter(t => t.active !== false);
+    function formHtml() {
+      return '<div class="wp-card" data-dform><div class="wp-line"><select class="inp grow" data-k="textId"><option value="">בחר טקסט…</option>' +
+        active().map(t => '<option value="' + t.id + '"' + (String(d.textId) === String(t.id) ? ' selected' : '') + '>' + esc(t.title) + ' (' + (t.word_count || 0) + ' מילים)</option>').join('') + '</select>' +
+        '<select class="inp" data-k="kind">' + C().KINDS.map(k => '<option' + (d.kind === k ? ' selected' : '') + '>' + k + '</option>').join('') + '</select>' +
+        '<input type="date" class="inp" data-k="date" value="' + esc(d.date) + '"></div>' +
+        '<div class="wp-line"><button type="button" class="btn-ghost sm" data-print="blank"><i class="bi bi-printer"></i> דף ריק</button><button type="button" class="btn-ghost sm" data-print="text"><i class="bi bi-printer"></i> דף עם הטקסט</button></div>' +
+        '<div data-swbox>' + swHtml() + '</div>' +
+        '<div class="wp-line"><label><input type="checkbox" data-k="manual"' + (d.manual ? ' checked' : '') + '> הזנת זמן ידנית</label>' +
+        '<label>דקות <input type="number" min="0" class="inp wp-num" data-k="min" value="' + esc(d.min || '') + '"></label><label>שניות <input type="number" min="0" class="inp wp-num" data-k="sec" value="' + esc(d.sec || '') + '"></label></div>' +
+        '<div class="wp-line"><label>מילים שנכתבו <input type="number" min="0" class="inp wp-num" data-k="words" value="' + esc(d.words == null ? '' : d.words) + '"></label></div>' +
+        '<div class="wp-line"><textarea class="inp" rows="2" data-k="note" placeholder="הערה (רשות)">' + esc(d.note || '') + '</textarea></div>' +
+        Object.keys(SCANS).map(c => '<div class="wp-line"><label>' + SCANS[c] + ' (תמונה או PDF, עד 10MB) <input type="file" data-file="' + c + '" accept="image/*,application/pdf"></label></div>').join('') +
+        '<div class="wp-line"><button type="button" class="btn-primary sm" data-dsave><i class="bi bi-check2-circle"></i> שמירת הבדיקה</button></div></div>';
+    }
+    function cardHtml(r) {
+      const speed = C().wpm(r.words_written, r.duration_ms, r.excluded_ms), pct = C().pctOf(r.words_written, r.text_words);
+      const cmp = C().compareClass(all, r, mates), prev = C().previousOwn(all, r);
+      const prevSpeed = prev.length ? C().wpm(prev[0].words_written, prev[0].duration_ms, prev[0].excluded_ms) : null;
+      const manage = ctx.canWrite && C().canManage(r, window.currentUser);
+      return '<div class="wp-card" data-dict="' + r.id + '"><div class="wp-line"><b class="grow">' + esc((textOf(r.text_id) || {}).title || 'טקסט') + ' · ' + esc(r.kind) + '</b><span class="wp-muted">' + day(r.date) + ' · ' + who(r.created_by) + '</span></div>' +
+        '<div><b>' + (speed === null ? '—' : speed) + '</b> מילים בדקה · ' + (pct === null ? '—' : pct + '%') + ' מהטקסט · זמן ' + C().fmtMs(r.duration_ms - r.excluded_ms) + ' · ' + (r.stops || []).length + ' עצירות</div>' +
+        '<div class="wp-muted">' + (cmp.ok ? 'חציון השיעור: ' + cmp.wpm + ' מילים בדקה, ' + (cmp.pct === null ? '—' : cmp.pct + '%') + ' (' + cmp.n + ' תלמידים)' : 'אין מספיק נתונים להשוואה (' + cmp.n + ' תלמידים)') + '</div>' +
+        '<div class="wp-muted">' + (prevSpeed === null || speed === null ? 'אין בדיקה קודמת להשוואה' : 'בבדיקה הקודמת (' + day(prev[0].date) + '): ' + prevSpeed + ' מילים בדקה') + '</div>' +
+        (r.note ? '<div>' + esc(r.note) + '</div>' : '') + '<div class="wp-line">' +
+        Object.keys(SCANS).map(c => r[c] ? '<button type="button" class="btn-ghost xs" data-view="' + c + '"><i class="bi bi-file-earmark-image"></i> ' + SCANS[c] + '</button>'
+          : manage ? '<label class="wp-muted">הוספת ' + SCANS[c] + ' <input type="file" data-later="' + c + '" accept="image/*,application/pdf"></label>' : '').join('') +
+        (manage ? '<button type="button" class="btn-ghost xs" data-ddel style="color:var(--danger)"><i class="bi bi-trash"></i> מחיקה</button>' : '') + '</div></div>';
+    }
+    function textsHtml() {
+      const t = editText || {};
+      const list = texts.map(x => '<div class="wp-line" data-text="' + x.id + '"><span class="grow">' + esc(x.title) + ' <span class="wp-muted">(' + (x.word_count || 0) + ' מילים' + (x.active === false ? ', כבוי' : '') + ')</span></span>' +
+        (canText(x) ? '<button type="button" class="btn-ghost xs" data-xedit>עריכה</button><button type="button" class="btn-ghost xs" data-xact>' + (x.active === false ? 'הפעלה' : 'כיבוי') + '</button>' : '') + '</div>').join('');
+      return '<details class="wp-card"' + (editText || !active().length ? ' open' : '') + '><summary>טקסטים להכתבה ולהעתקה (' + texts.length + ')</summary>' + list +
+        (ctx.canWrite ? '<div class="wp-line" style="margin-top:8px"><input class="inp grow" data-x="title" placeholder="כותרת הטקסט" value="' + esc(t.title || '') + '"></div>' +
+          '<div class="wp-line"><textarea class="inp" rows="4" data-x="body" placeholder="הטקסט">' + esc(t.body || '') + '</textarea></div>' +
+          '<div class="wp-line"><button type="button" class="btn-ghost sm" data-xsave>' + (t.id ? 'שמירת השינוי' : 'הוספת טקסט') + '</button></div>' : '') + '</details>';
+    }
+    function draw() {
+      el.innerHTML = '<div class="wp">' + (ctx.canWrite ? formHtml() + textsHtml() : '') +
+        '<h4>בדיקות קודמות (' + mine.length + ')</h4>' + (mine.map(cardHtml).join('') || '<div class="wp-muted">עדיין אין בדיקות</div>') + '</div>';
+    }
+    const again = async () => { await dict(el, ctx); if (ctx.changed) ctx.changed(); };
+    const swDraw = () => { const b = el.querySelector('[data-swbox]'); if (b) b.innerHTML = swHtml(); };
+
+    clearInterval(ctx.state.timer);
+    ctx.state.timer = setInterval(() => {
+      if (!el.isConnected) { clearInterval(ctx.state.timer); return; }
+      const t = el.querySelector('[data-time]'); if (t && d.sw && d.sw.end == null) t.textContent = C().fmtMs(C().swRead(d.sw, Date.now()).net_ms);
+    }, 500);
+
+    el.oninput = e => {
+      const k = e.target.dataset.k; if (!k) return;
+      d[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; lsSave(sid, d);
+    };
+    el.onchange = async e => {
+      const col = e.target.dataset.later;
+      if (!col) return el.oninput(e);
+      const f = e.target.files[0]; if (!f || !ctx.canWrite) return;
+      if (scanError(f)) { toast(scanError(f), 'err'); return; }
+      const id = Number(e.target.closest('[data-dict]').dataset.dict);
+      if (await saveWithScans(sid, [[col, f]], {}, id)) { toast('הקובץ נשמר'); await again(); }
+    };
+    el.onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const card = b.closest('[data-dict]');
+      const row = card && mine.find(x => String(x.id) === card.dataset.dict);
+      if (b.dataset.view) {
+        const { data, error } = window.sb ? await window.sb.storage.from(BUCKET).createSignedUrl(row[b.dataset.view], 300) : { error: { message: 'זמין רק במערכת החיה' } };
+        if (error || !data) { toast('אי אפשר לפתוח את הקובץ: ' + ((error && error.message) || ''), 'err'); return; }
+        const a = document.createElement('a'); a.href = data.signedUrl; a.target = '_blank'; a.rel = 'noopener'; a.className = 'btn-ghost xs';
+        a.textContent = 'פתיחה: ' + SCANS[b.dataset.view] + ' (תקף 5 דקות)'; b.replaceWith(a);
+        return;
+      }
+      if (!ctx.canWrite) return;
+      if (b.dataset.sw) {
+        const act = b.dataset.sw;
+        if (act === 'start') d.sw = C().swStart(Date.now());
+        else if (act === 'reset') { if (!await window.UI.confirm('לאפס את המדידה?')) return; delete d.sw; }
+        else d.sw = C().swAct(d.sw, act, Date.now());
+        lsSave(sid, d); swDraw();
+      } else if (b.dataset.print) {
+        const t = textOf(d.textId);
+        if (b.dataset.print === 'text' && !t) { toast('בחר טקסט קודם', 'err'); return; }
+        print(sheetHead(t ? t.title : d.kind, window.UI.fullName(ctx.student), day(d.date)) +
+          (b.dataset.print === 'text' ? '<div class="wtp-text">' + esc(t.body) + '</div>' : '<div class="wtp-line"></div>'.repeat(20)));
+      } else if (b.hasAttribute('data-dsave')) {
+        const t = textOf(d.textId);
+        if (!t) { toast('בחר טקסט', 'err'); return; }
+        if (d.sw && d.sw.end == null && !d.manual) { toast('המדידה עדיין רצה. לחץ "סיים"', 'err'); return; }
+        const time = d.manual ? { duration_ms: Math.round((Number(d.min || 0) * 60 + Number(d.sec || 0)) * 1000), excluded_ms: 0, stops: [] } : C().swRead(d.sw, Date.now());
+        if (!(time.duration_ms - time.excluded_ms > 0)) { toast('אין זמן מדידה', 'err'); return; }
+        const words = Number(d.words);
+        if (d.words == null || d.words === '' || !Number.isInteger(words) || words < 0) { toast('נא להזין כמה מילים נכתבו', 'err'); return; }
+        const files = Object.keys(SCANS).map(c => [c, ((el.querySelector('[data-file="' + c + '"]') || {}).files || [])[0]]).filter(x => x[1]);
+        const bad = files.map(x => scanError(x[1])).find(Boolean);
+        if (bad) { toast(bad, 'err'); return; }
+        b.disabled = true;
+        const saved = await saveWithScans(sid, files, { student_id: Number(sid), text_id: t.id, date: d.date || todayStr(), kind: d.kind,
+          duration_ms: time.duration_ms, excluded_ms: time.excluded_ms, stops: time.stops, text_words: t.word_count || C().wordCount(t.body),
+          words_written: words, note: String(d.note || '').trim() || null });
+        b.disabled = false;
+        if (saved) { lsDrop(sid); toast('הבדיקה נשמרה'); await again(); }
+      } else if (b.hasAttribute('data-ddel')) { if (await softDelete('writing_dictations', row.id)) await again(); }
+      else if (b.hasAttribute('data-xsave')) {
+        const title = val(el, '[data-x="title"]'), body = val(el, '[data-x="body"]');
+        if (!title || !body) { toast('חובה כותרת וטקסט', 'err'); return; }
+        const r = { title, body, word_count: C().wordCount(body) };
+        const ok = await write('writing_texts', editText ? r : Object.assign({ active: true }, r), editText ? editText.id : undefined);
+        if (ok) { d.textId = String(ok.id); lsSave(sid, d); toast('הטקסט נשמר'); await again(); }
+      } else if (b.hasAttribute('data-xedit') || b.hasAttribute('data-xact')) {
+        const x = texts.find(y => String(y.id) === b.closest('[data-text]').dataset.text);
+        if (b.hasAttribute('data-xedit')) { editText = x; draw(); }
+        else if (await write('writing_texts', { active: x.active === false }, x.id)) await again();
+      }
+    };
+    draw();
+  }
+
+  const TABS = [{ k: 'map', t: 'מיפוי', i: 'bi-clipboard-check' }, { k: 'plan', t: 'תוכנית אישית', i: 'bi-bullseye' }, { k: 'tasks', t: 'יומן פעילות', i: 'bi-journal-check' }, { k: 'dict', t: 'הכתבה', i: 'bi-stopwatch' }];
+  const RENDER = { plan, tasks, dict };
   async function render(tab, el, ctx) {
     injectCss();
     el.innerHTML = '<div class="wp wp-muted">טוען…</div>';

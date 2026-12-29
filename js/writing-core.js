@@ -46,6 +46,70 @@
   }
   const canManage = (row, user) => !!(user && (user.role === 'מנהל' || String(row.created_by) === String(user.id)));
 
-  window.cv3WriteCore = { newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
+  // ── הכתבה: סטופר על חותמות זמן (לא ספירת interval), כדי לשרוד רענון ──
+  // duration = זמן השעון מההתחלה לסוף. excluded = השהיות בגלל הפרעה חיצונית.
+  // עצירה של התלמיד נרשמת ב-stops והזמן שלה נספר.
+  const KINDS = ['הכתבה', 'העתקה'];
+  const swStart = now => ({ start: now, end: null, stops: [], stopAt: null, stopAtMs: 0, pauseAt: null, excluded: 0 });
+  function closeStop(s, now) {
+    if (s.stopAt != null) { s.stops.push({ at_ms: s.stopAtMs, len_ms: Math.max(0, now - s.stopAt) }); s.stopAt = null; }
+  }
+  function closePause(s, now) {
+    if (s.pauseAt != null) { s.excluded += Math.max(0, now - s.pauseAt); s.pauseAt = null; }
+  }
+  // action: stop (התלמיד עצר/המשיך), pause (השהיה/חידוש), end
+  function swAct(state, action, now) {
+    if (!state || state.end != null) return state;
+    const s = Object.assign({}, state, { stops: state.stops.slice() });
+    if (action === 'stop') {
+      if (s.pauseAt != null) return s;
+      if (s.stopAt != null) closeStop(s, now);
+      else { s.stopAt = now; s.stopAtMs = Math.max(0, now - s.start - s.excluded); }
+    } else if (action === 'pause') {
+      if (s.pauseAt != null) closePause(s, now);
+      else { closeStop(s, now); s.pauseAt = now; }
+    } else if (action === 'end') { closeStop(s, now); closePause(s, now); s.end = now; }
+    return s;
+  }
+  function swRead(s, now) {
+    if (!s) return { duration_ms: 0, excluded_ms: 0, net_ms: 0, stops: [] };
+    const duration = Math.max(0, (s.end != null ? s.end : now) - s.start);
+    const excluded = s.excluded + (s.pauseAt != null ? Math.max(0, now - s.pauseAt) : 0);
+    return { duration_ms: duration, excluded_ms: excluded, net_ms: Math.max(0, duration - excluded), stops: s.stops };
+  }
+  const isNum = v => v !== null && v !== undefined && v !== '' && isFinite(Number(v));
+  const round1 = x => Math.round(x * 10) / 10;
+  function wpm(words, durationMs, excludedMs) {
+    const net = Number(durationMs || 0) - Number(excludedMs || 0);
+    return isNum(words) && net > 0 ? round1(Number(words) / (net / 60000)) : null;
+  }
+  const pctOf = (words, textWords) => isNum(words) && Number(textWords) > 0 ? Math.round(Number(words) / Number(textWords) * 100) : null;
+  const wordCount = body => String(body || '').split(/\s+/).filter(w => /[\u0590-\u05FFA-Za-z0-9]/.test(w)).length;
+  function median(xs) {
+    const a = xs.filter(isNum).map(Number).sort((x, y) => x - y);
+    if (!a.length) return null;
+    const m = a.length >> 1;
+    return round1(a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2);
+  }
+  const byDate = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || b.id - a.id;
+  const MIN_COMPARE = 3;
+  // חציון הבדיקה האחרונה של כל תלמיד אחר מאותו שיעור, באותו טקסט ובאותו סוג
+  function compareClass(all, cur, classmateIds) {
+    const mates = new Set(classmateIds.map(String)); mates.delete(String(cur.student_id));
+    const last = new Map();
+    liveRows(all).filter(d => mates.has(String(d.student_id)) && String(d.text_id) === String(cur.text_id) && d.kind === cur.kind &&
+      wpm(d.words_written, d.duration_ms, d.excluded_ms) !== null).sort(byDate)
+      .forEach(d => { if (!last.has(String(d.student_id))) last.set(String(d.student_id), d); });
+    const rows = Array.from(last.values());
+    const ok = rows.length >= MIN_COMPARE;
+    return { n: rows.length, ok,
+      wpm: ok ? median(rows.map(d => wpm(d.words_written, d.duration_ms, d.excluded_ms))) : null,
+      pct: ok ? median(rows.map(d => pctOf(d.words_written, d.text_words))) : null };
+  }
+  // הבדיקות של התלמיד עצמו שקדמו לזו (אותו סוג), מהחדשה לישנה
+  const previousOwn = (all, cur) => liveRows(all).filter(d => String(d.student_id) === String(cur.student_id) && d.kind === cur.kind && byDate(d, cur) > 0).sort(byDate);
+  const fmtMs = ms => { const s = Math.floor(Math.max(0, ms) / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+  window.cv3WriteCore = { KINDS, swStart, swAct, swRead, wpm, pctOf, wordCount, median, byDate, compareClass, previousOwn, fmtMs, MIN_COMPARE, newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
     TASK_STATUS, liveRows, byDue, openToday, taskCounts, canManage };
 })();
