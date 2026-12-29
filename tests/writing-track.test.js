@@ -95,3 +95,28 @@ test('הערה קודמת מוצגת כהקשר ולא מהדיווח שמעדכ
   assert.deepStrictEqual(plain(T.prevNote(rows, 1, cur)), { text: 'ישנה', date: '2026-12-01' });
   assert.strictEqual(T.prevNote(rows, 2, null), null);
 });
+
+function loadCore() {
+  const window = { UI: { fullName: s => s.name } };
+  const ctx = { window, localStorage: { getItem: () => null, setItem: () => {} }, document: {} };
+  vm.createContext(ctx);
+  ['writing-track.js', 'writing-core.js'].forEach(f => vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', f), 'utf8'), ctx));
+  return window.cv3WriteCore;
+}
+
+test('תוכנית אישית: הצעת מטרות מהדיווח האחרון בלבד, בלי כפילות, bad קודם', () => {
+  const C = loadCore();
+  const rows = [{ id: 2, date: '2026-12-29', vals: { 1: 'm', 2: 'b', 3: 'x' } }, { id: 1, date: '2026-12-01', vals: { 1: 'b' } }];
+  assert.deepStrictEqual(plain(C.suggestGoals(M, rows, []).map(s => [s.metric_id, s.priority])), [[2, 1], [1, 2]]);
+  assert.deepStrictEqual(plain(C.suggestGoals(M, rows, [{ metric_id: 2 }]).map(s => s.metric_id)), [1]);
+  assert.deepStrictEqual(plain(C.suggestGoals(M, [], [])), []);
+});
+
+test('תוכנית אישית: מזהה מטרה נשמר, מטרות ריקות מושמטות, הגרסה האחרונה היא הנוכחית', () => {
+  const C = loadCore();
+  const g = C.cleanGoals([{ id: 'g1', text: ' א ', priority: '9', metric_id: '2', status: 'x' }, { id: 'g2', text: '  ' }]);
+  assert.deepStrictEqual(plain(g), [{ id: 'g1', text: 'א', priority: 2, metric_id: 2, status: 'open' }]);
+  assert.strictEqual(C.latestPlan([{ id: 1, created_at: '2026-12-01' }, { id: 2, created_at: '2026-12-20' }]).id, 2);
+  assert.strictEqual(C.latestPlan([{ id: 7 }, { id: 8 }]).id, 8);
+  assert.strictEqual(C.latestPlan([]), null);
+});

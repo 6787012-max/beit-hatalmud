@@ -382,12 +382,15 @@
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   if (!window.PAGE_RENDERERS.writetrack) {
     window.PAGE_RENDERERS.writetrack = function (target) {
-      return new Promise((resolve, reject) => {
+      const load = src => new Promise((resolve, reject) => {
         const s = document.createElement('script');
-        s.src = 'js/writing-track.js'; s.onload = resolve;
+        s.src = src; s.onload = resolve;
         s.onerror = () => reject(new Error('טעינת מסך מעקב הכתיבה נכשלה. בדוק חיבור ורענן.'));
         document.head.appendChild(s);
-      }).then(() => window.cv3WriteTrack.render(target))
+      });
+      // הקבצים הנלווים קודם: writing-track.js מחליף את הרנדרר הזה ברגע שהוא נטען
+      return Promise.all(['js/writing-core.js', 'js/writing-tabs.js'].map(load)).then(() => load('js/writing-track.js'))
+        .then(() => window.cv3WriteTrack.render(target))
         .catch(e => { target.innerHTML = '<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><div>' + String(e && e.message || e) + '</div></div>'; });
     };
   }

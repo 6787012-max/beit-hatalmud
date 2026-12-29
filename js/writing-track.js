@@ -208,6 +208,9 @@
       '.wm-o{display:flex;gap:6px;align-items:center;margin-bottom:6px}',
       '.wm-o .inp{margin:0;flex:1;min-width:0}.wm-o select.inp{flex:0 0 130px}',
       '.wm-hint{font-size:.78rem;color:var(--muted);margin:2px 0 8px;line-height:1.5}',
+      '.wt-tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:2px solid var(--line);margin-bottom:10px}',
+      '.wt-tab{border:0;background:none;color:var(--muted);font-family:inherit;font-size:.9rem;font-weight:700;padding:9px 11px;white-space:nowrap;cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-2px}',
+      '.wt-tab.on{color:var(--primary-dark);border-bottom-color:var(--primary)}',
       '.wt.wt-wide .wt-main{grid-template-columns:minmax(0,1fr)}.wt.wt-wide .wt-list{display:none}',
       '@media (max-width:760px){',
       '.wt-main{grid-template-columns:minmax(0,1fr)}',
@@ -224,7 +227,7 @@
   // ── המסך ──
   async function renderPage(target) {
     injectCss();
-    const S = { cls: '', kids: [], rows: new Map(), metrics: [], sel: null, view: 'form', from: '', to: '', draft: {}, base: {}, editRow: null, saving: false, canWrite: !isReadonly() };
+    const S = { cls: '', kids: [], rows: new Map(), metrics: [], sel: null, view: 'form', from: '', to: '', draft: {}, base: {}, editRow: null, saving: false, canWrite: !isReadonly(), tab: 'map', tabState: {} };
 
     target.innerHTML = '<div class="wt"><div class="page-head"><button class="back" onclick="showPage(\'home\')">→ חזרה לתפריט</button><h2>מעקב כתיבה</h2>' +
       '<div class="head-actions"><button class="btn-ghost sm" id="wtTable"><i class="bi bi-table"></i> מבט כיתתי</button> ' +
@@ -425,10 +428,19 @@
         ? '<button type="button" class="btn-ghost sm" id="wtToday"><i class="bi bi-pencil"></i> חזרה לעדכון הדיווח של היום</button>'
         : '<button type="button" class="btn-ghost sm" id="wtNew"><i class="bi bi-plus-lg"></i> דיווח חדש</button>');
       setOpen(true);
-      $('#wtPane').innerHTML =
-        '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>' + esc(window.UI.fullName(s)) + '</h3>' +
+      const head = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>' + esc(window.UI.fullName(s)) + '</h3>' +
         '<button type="button" class="btn-ghost xs" id="wtPrev"' + (idx <= 0 ? ' disabled' : '') + ' title="התלמיד הקודם"><i class="bi bi-chevron-right"></i></button>' +
         '<button type="button" class="btn-ghost xs" id="wtNext"' + (idx >= S.kids.length - 1 ? ' disabled' : '') + ' title="דלג לתלמיד הבא"><i class="bi bi-chevron-left"></i></button></div>' +
+        (window.cv3WriteTabs ? '<nav class="wt-tabs" role="tablist">' + window.cv3WriteTabs.TABS.map(t =>
+          '<button type="button" role="tab" class="wt-tab' + (S.tab === t.k ? ' on' : '') + '" data-tab="' + t.k + '" aria-selected="' + (S.tab === t.k) + '"><i class="bi ' + t.i + '"></i> ' + t.t + '</button>').join('') + '</nav>' : '');
+      if (S.tab !== 'map' && window.cv3WriteTabs) {
+        $('#wtPane').innerHTML = head + '<div id="wtTabBody"></div>';
+        window.cv3WriteTabs.render(S.tab, $('#wtTabBody'), {
+          student: s, students, classes, metrics: S.metrics, rows: rs, canWrite: S.canWrite, state: S.tabState,
+        });
+        return;
+      }
+      $('#wtPane').innerHTML = head +
         '<div class="wt-meta"><span class="pre"><i class="bi bi-magic"></i> ' + esc(pre) + '</span><label>תאריך: <input type="date" id="wtDate" value="' + esc(S.date) + '"></label>' +
         modeBtn + (S.canWrite ? '<button type="button" class="btn-ghost xs" id="wtClear">ניקוי הכול</button>' : '') + '</div>' +
         (S.prevTask ? '<div class="wt-prevtask"><b>המשימה מ-' + esc(S.prevTask.date) + ':</b> ' + esc(S.prevTask.task) + '<div class="wt-opts" style="margin-top:6px">' +
@@ -511,6 +523,7 @@
       const t = e.target.closest('button, tr.go'); if (!t || !root.contains(t)) return;
       if (t.classList.contains('wt-st')) { S.sel = t.dataset.sid; S.view = 'form'; S.draftFor = null; S.forceNew = false; drawList(); drawPane(); window.scrollTo({ top: 0 }); return; }
       if (t.matches('tr.go')) { S.sel = t.dataset.sid; S.view = 'form'; S.draftFor = null; S.forceNew = false; drawList(); drawPane(); return; }
+      if (t.dataset.tab) { S.tab = t.dataset.tab; drawForm(); return; }
       if (t.dataset.nbtn) {
         const inp = t.closest('.wt-row').querySelector('.wt-noteline'); if (!inp) return;
         const open = inp.hidden || !!inp.value.trim();
@@ -649,7 +662,7 @@
   }
 
   window.cv3WriteTrack = { render: renderPage, editMetrics, canEditMetrics, startsGlobal, loadMetrics, trendOf, summarize, scoreOf, orderKids, progressOf,
-    byNewest, notesOf, prevNote, pickEditRow, buildVals };
+    byNewest, notesOf, prevNote, pickEditRow, buildVals, shown, toneOf };
   window.PAGE_RENDERERS = window.PAGE_RENDERERS || {};
   window.PAGE_RENDERERS.writetrack = renderPage;
 })();
