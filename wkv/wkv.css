@@ -346,3 +346,40 @@ body.wkv-pv-open{overflow:hidden}
 .wk-modal label.wk-check{display:flex;align-items:center;gap:8px;font-weight:700;color:var(--primary-dark,#003048)}
 .wk-modal label.wk-check input{width:auto}
 .wk-modal .wk-count{margin-top:6px;font-weight:700;color:#7a2e00}
+/* טקסט חופשי: שורה בלי ריבוע */
+.wkv-root .line.free,.wkv-root .pg .line.free{display:block}
+.wkv-root .line.free .lt{display:block}
+.wk-modal .wk-pick{display:flex;flex-direction:column;gap:4px;margin-top:10px;max-height:46vh;overflow:auto}
+.wk-modal .wk-pick button{text-align:right;font:600 .9rem var(--ui);border:1px solid var(--line,#e4e9ef);border-radius:8px;padding:8px 12px;background:#fff;cursor:pointer}
+.wk-modal .wk-pick button:hover{background:#f0f7fa}
+.wkv-root .wk-toast button{margin-inline-start:12px;font:700 .88rem var(--ui);border:0;border-radius:8px;padding:5px 12px;background:#ffd34d;color:#3a2b00;cursor:pointer}
+/* ===== סרגל נמוך, כדי שיהיה יותר מקום לדף ===== */
+.wkv-root .wk-hrow{display:flex;flex-wrap:wrap;align-items:stretch;background:#2b579a}
+.wkv-root .wk-hrow .wk-title{flex:0 1 auto;gap:8px;padding:2px 10px}
+.wkv-root .wk-hrow .wk-title .wk-sp{display:none}
+.wkv-root .wk-hrow .wk-banner{flex:1 1 420px;min-width:0;display:flex;align-items:center;gap:8px;margin:0;padding:1px 10px;flex-wrap:nowrap;white-space:nowrap}
+.wkv-root .wk-hrow .wk-banner b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:1rem}
+.wkv-root .wk-hrow .wk-banner .wb-mode{font-size:.8rem;padding:1px 10px}
+.wkv-root .wk-hrow .wk-banner .wk-tbtn{flex:none}
+.wkv-root .wk-trow{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;background:#f7f7f7;border-bottom:1px solid #d0d0d0}
+.wkv-root .wk-trow .wk-tabs{order:1;border-bottom:0;background:transparent}
+.wkv-root .wk-trow .wk-quick{order:2;border-bottom:0;background:transparent;padding:1px 8px;gap:2px}
+.wkv-root .wk-trow .wk-quick .rb{padding:1px 6px}
+.wkv-root .wk-trow .wk-quick .wk-sp{display:none}
+.wkv-root .wk-ribbon{padding:1px 8px}
+.wkv-root .wk-ribbon .rb{gap:0;padding:1px 3px;font-size:.69rem}
+.wkv-root .wk-ribbon .rb .ri{height:20px}
+.wkv-root .wk-ribbon .rb .ri svg{width:19px;height:19px}
+.wkv-root .wk-ribbon .rb .ri b{font-size:1.15rem}
+.wkv-root .wk-ribbon .rb,.wkv-root .wk-ribbon .rb *{line-height:1.1}
+.wkv-root .wk-ribbon .rb-sel .ri select{height:20px;padding:0 2px}
+.wkv-root .wk-ribbon .rb-seg .seg{gap:1px}
+.wkv-root .wk-ribbon .rb-seg .seg button{padding:0 4px}
+.wkv-root .wk-ribbon .rg-mode{padding:1px 4px;border-width:1px}
+.wkv-root .wk-ribbon .rg-print{flex-direction:row;align-items:center;gap:6px;max-width:none}
+.wkv-root .wk-ribbon .rg-print .rg-cap{display:none}
+.wkv-root .wk-ribbon .rg-print .rg-help{max-width:190px;font-size:.64rem;line-height:1.2;padding:0}
+.wkv-root .wk-ribbon .rb-mode{min-width:0;border-width:1px;padding:1px 8px}
+/* חוסם את המסך בזמן חלוקת נושא */
+.wk-busy{position:fixed;inset:0;z-index:2147483000;background:rgba(0,30,50,.45);display:flex;align-items:center;justify-content:center;cursor:wait}
+.wk-busy div{background:#fff;color:#003048;font:800 1.2rem var(--ui,sans-serif);padding:18px 30px;border-radius:12px;direction:rtl}

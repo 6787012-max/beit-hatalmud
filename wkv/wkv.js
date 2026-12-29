@@ -46,11 +46,16 @@
   let changeSeq = 0;        // מונה שינויים, כדי לדעת אם שמירה שהסתיימה כבר ישנה
   let ACT = { si: -1, li: -1 };   // המקום שבו נמצא הסמן: שלב ושורה (לכפתורי הסרגל העליון)
   let NAVLIST = [];         // רשימת הסוגיות השמורות לחלונית הצד
-  window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', e => { exitSave(); if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  // יציאה מהדף (רענון, סגירה): שינוי שעוד לא נשמר נכתב מיד ליומן היציאה, ומשוחזר בפתיחה הבאה
+  window.addEventListener('pagehide', () => { exitSave(); });
 
   const $ = (s, r) => (r || ROOT || document).querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const clean = s => String(s).replace(/\s+/g, ' ').trim();
+  // שדה של שורה אחת: רווח בסוף נשמר (בא מ-Enter), כדי שהמילה הבאה לא תידבק אחרי שמירה וטעינה מחדש
+  // בנתונים הרווח נשמר כרווח רגיל. בתצוגה (ראו edgeSpaceToNbsp) הוא הופך ל-nbsp, כי רווח רגיל בסוף שדה עריכה נכווץ והמילה שתבוא אחריו דורסת אותו
+  const keepEdge = s => { const c = clean(s); return c && /\s$/.test(String(s)) ? c + ' ' : c; };
 
   function heNum(n) {
     const ones = ['', 'א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט'], tens = ['', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ'];
@@ -98,6 +103,13 @@
     d.mishna = d.mishna || []; d.stages = d.stages || [];
     if (d.hasMishna === undefined) d.hasMishna = d.mishna.length > 0;   // נתונים ישנים: יש משנה רק אם יש בה טקסט
     d.top = d.top || []; d.mid = d.mid || []; d.pre = d.pre || [];
+    // ערכים ריקים (null) בדף פגום: מסוננים כדי שהדף ייפתח. אין בהם טקסט
+    ['mishna', 'top', 'mid', 'pre', 'stages'].forEach(k => { d[k] = d[k].filter(x => x != null); });
+    d.stages.forEach(s => {
+      const ls = s.lines || [];
+      (s.sums || []).forEach(sm => { if (sm && typeof sm.at === 'number') sm.at -= ls.slice(0, sm.at).filter(x => x == null).length; });
+      s.lines = ls.filter(x => x != null); s.sums = (s.sums || []).filter(x => x != null);
+    });
     if (d.number) d.number = numStore(d.number);
     if (!d.stages.length) d.stages = [{ title: 'כותרת השלב', lines: [{ t: '', k: '' }], sums: [] }];
     const fixLine = l => { if (l.k) l.k = fixK(l.k); if (l.h) { const s = String(l.h); l.h = sanitizeInline(s); if (!l.h) delete l.h; } };
@@ -201,11 +213,11 @@
     });
   }
   const pageKey = (owner, id) => owner + '|' + id;
-  const pagesOf = async owner => (await idbRun('pages', 'readonly', st => st.getAll()) || []).filter(p => p.owner === owner);
-  const pageGet = async (owner, id) => (await idbRun('pages', 'readonly', st => st.get(pageKey(owner, id)))) || null;
+  const pagesOf = async owner => (await recovered(), await idbRun('pages', 'readonly', st => st.getAll()) || []).filter(p => p.owner === owner);
+  const pageGet = async (owner, id) => (await recovered(), await idbRun('pages', 'readonly', st => st.get(pageKey(owner, id)))) || null;
   const pagePut = rec => idbRun('pages', 'readwrite', st => st.put(rec));
   const pageDel = (owner, id) => idbRun('pages', 'readwrite', st => st.delete(pageKey(owner, id)));
-  const queueOf = async owner => ((await idbRun('queue', 'readonly', st => st.getAll())) || []).filter(q => q.owner === owner).sort((a, b) => a.qid - b.qid);
+  const queueOf = async owner => ((await recovered(), await idbRun('queue', 'readonly', st => st.getAll())) || []).filter(q => q.owner === owner).sort((a, b) => a.qid - b.qid);
   // עסקה אחת על התור והעותקים: fn(queue, pages) קורא וכותב בלי שמישהו נכנס באמצע
   async function idbBoth(fn) {
     const db = await idbOpen();
@@ -262,19 +274,54 @@
         mine.forEach(x => queue.delete(x.qid));
         // דף שמעולם לא נשלח לאתר: אין מה למחוק שם. אם כבר נשלח (אולי הגיע), המחיקה נשלחת
         if (mine.some(x => x.kind === 'create' && !x.sent)) return;
-        queue.add({ owner, kind: 'delete', id: pg.id, title: '', data: null, base: pg.base || null, at: now });
+        queue.add({ owner, kind: 'delete', id: pg.id, title: '', data: null, base: pg.base || null, at: now, after: pg.after });
         return;
       }
       const cur = mine.find(x => x.kind === 'create' || x.kind === 'update');
-      if (cur) { cur.title = pg.title; cur.data = pg.data; cur.at = now; cur.rev = (cur.rev || 0) + 1; queue.put(cur); return; }
+      if (cur) {
+        cur.title = pg.title; cur.data = pg.data; cur.at = now; cur.rev = (cur.rev || 0) + 1;
+        if (pg.after) cur.after = [...new Set((cur.after || []).concat(pg.after))];
+        queue.put(cur); return;
+      }
       // הגרסה הבסיסית נקראת מהעותק עכשיו, ולא ממה שנקרא לפני כן
-      got(pages.get(pageKey(owner, pg.id)), p => queue.add({ owner, kind, id: pg.id, title: pg.title, data: pg.data, base: (p && p.base) || pg.base || null, updated_at: pg.updated_at || now, at: now, rev: 0 }));
+      got(pages.get(pageKey(owner, pg.id)), p => queue.add({ owner, kind, id: pg.id, title: pg.title, data: pg.data, base: (p && p.base) || pg.base || null, updated_at: pg.updated_at || now, at: now, rev: 0, after: pg.after }));
     });
   }
   const enqueue = (owner, kind, pg) => idbBoth((q, p) => mergeQueue(q, p, owner, kind, pg));
 
   // "גרסה" של דף = התוכן שלו. ככה פתיחה או סנכרון של אותו תוכן לא נחשבים שינוי
   const verOf = d => canonJson(copyOf(d));
+  // לשוניות אחרות של הדפדפן: מודיעים שדף השתנה, כדי שפעולות מבנה לא ירוצו שם על גרסה ישנה
+  const BUS = window.BroadcastChannel ? new BroadcastChannel('wkv-pages') : null;
+  const told = id => { try { if (BUS) BUS.postMessage(id); } catch (e) { } };
+  async function changedElsewhere() {
+    const cur = CUR;
+    if (!cur || !cur.id || cur.ver === undefined) return false;
+    let data = null;
+    if (isLocal()) { const x = localAll().find(y => y.id === cur.id); data = x && x.data; }
+    else { const p = OWNER && await pageGet(OWNER, cur.id); data = p && p.data; }
+    return !data || verOf(data) !== cur.ver;
+  }
+  if (BUS) BUS.onmessage = async e => {
+    const cur = CUR;
+    if (!cur || cur.id !== e.data) return;
+    const changed = await changedElsewhere();
+    if (CUR === cur) cur.stale = changed;
+  };
+  const STALE_MSG = 'הדף נערך בלשונית אחרת. פותחים אותו מחדש ואז ממשיכים.';
+  // id0 = הדף שהיה פתוח לפני השמירה. אם העורך עבר לדף אחר, מה שהוקלד נשמר בו
+  function staleMsg(id0) {
+    if (!id0 || !CUR || CUR.id === id0) return STALE_MSG;
+    const t = String(CUR.title || '');
+    return ([COPY_MARK, MASK_MARK].some(m => t.endsWith(m)) ? 'הדף נערך בלשונית אחרת.' : 'הדף נמחק בינתיים.')
+      + ' מה שהוקלד כאן נשמר כדף נוסף בשם "' + t + '", והוא זה שפתוח עכשיו. הפעולה לא בוצעה.';
+  }
+  function staleStop() {
+    if (!CUR || !CUR.stale) return false;
+    toast(STALE_MSG, 9000);
+    if (dirty) saveNow();   // מה שהוקלד כאן נשמר כדף נוסף
+    return true;
+  }
   const putDownloaded = (uid, id, row, seen) => idbBoth((queue, pages, ret) => got(queue.getAll(), all => got(pages.get(pageKey(uid, id)), now => {
     if (now && (all.some(x => x.owner === uid && x.id === id) || !seen || now.local_at !== seen.local_at)) { ret(now.data); return; }
     pages.put({ key: pageKey(uid, id), owner: uid, id, title: row.title, data: row.data, base: row.updated_at, local_at: row.updated_at });
@@ -394,9 +441,17 @@
   }
   async function flushOnce() {
     const owner = (await sessionOwner()).id; if (!owner) return;   // שולחים רק עם חיבור אמיתי
+    const failed = new Set();   // דפים שהאתר דחה בסבב הזה: מדלגים עליהם, בלי לשנות את סדר הפעולות של אותו דף
     for (;;) {
-      const q = await queueOf(owner); if (!q.length) break;
-      const it = q[0];
+      const q = await queueOf(owner);
+      const held = new Set(failed);
+      const it = q.find(x => {
+        if (held.has(x.id)) return false;
+        // עדכון מחכה ליצירה של הדף האחר. מחיקה מחכה גם לעדכון שלו (שם נמצא מה שהיה בדף הנמחק)
+        if (!(x.after || []).some(a => q.some(y => y.id === a && (y.kind === 'create' || (x.kind === 'delete' && y.kind === 'update'))))) return true;
+        held.add(x.id); return false;
+      });
+      if (!it) break;
       // מסמנים שהפריט יוצא לדרך, וקוראים את המצב העדכני שלו
       const live = await idbBoth((queue, pages, ret) => got(queue.get(it.qid), c => { if (!c) return; c.sent = true;
         // חותמת אחת לכל תוכן: ניסיון חוזר של אותו תוכן שומר על החותמת שלו
@@ -405,8 +460,11 @@
       if (!live) continue;
       const res = await applyOp(owner, live);
       if (res === 'done') { NET_OK = true; await finalize(owner, live); continue; }
-      if (res === 'net') NET_OK = false;
-      break;
+      if (res === 'net') { NET_OK = false; break; }
+      // האתר דחה (לא תקלת רשת): מסמנים, כדי שמי שיצר את הדף יידע
+      await idbBoth(queue => got(queue.get(live.qid), c => { if (c) { c.rejected = true; queue.put(c); } }));
+      NET_OK = true;   // השרת ענה (דחה), אז הרשת עובדת. בלי זה שורת הרשת תציג "אין רשת" גם אחרי שהחיבור חזר
+      failed.add(live.id);
     }
   }
   // סנכרון אחד בכל זמן, גם בין לשוניות פתוחות (נעילה של הדפדפן). לשונית שמסנכרנת כבר: השנייה מחכה לתור
@@ -422,13 +480,19 @@
     if (navigator.locks && navigator.locks.request) return navigator.locks.request('wkv-sync', { ifAvailable: true }, lock => lock ? runFlush() : null);
     return runFlush();
   }
+  // לפריט מחיקה אין שם דף
+  function rejectedName(no) {
+    const names = [...new Set(no.map(x => x.title).filter(Boolean))];
+    return names.length ? 'השינוי בדף "' + names.join('", "') + '"' : 'מחיקת הדף';
+  }
   // מציג בשורת הסטטוס: אין רשת, או כמה שינויים מחכים לאתר. והודעה חד-פעמית אם היה קונפליקט
   async function refreshNet() {
     const el = document.getElementById('wkNet');
-    let n = 0;
-    try { if (OWNER) n = (await queueOf(OWNER)).length; } catch (e) { }
+    let n = 0, no = [];
+    try { if (OWNER) { const q = await queueOf(OWNER); n = q.length; no = q.filter(x => x.rejected); } } catch (e) { }
     if (el) {
       const txt = !NET_OK ? 'אין רשת. ממשיכים לעבוד, הכול נשמר במחשב הזה ויעלה לאתר כשתחזור הרשת' + (n ? ' (' + n + ' שינויים ממתינים)' : '')
+        : no.length ? 'האתר לא קיבל את ' + rejectedName(no) + '. השינוי שמור במחשב הזה, עוד לא נקלט באתר, והתוכנה מנסה שוב' + (n > no.length ? ' (ממתינים עוד ' + (n - no.length) + ')' : '')
         : (n ? 'ממתין לשליחה לאתר: ' + n + ' שינויים' : '');
       el.hidden = !txt; el.textContent = txt;
     }
@@ -508,12 +572,12 @@
       if (p) {
         // יש עותק במחשב: בקשה אחת, ואם אין רשת פותחים את העותק
         const r = OFFLINE_ID ? { ok: false, net: true } : await RS.get(id);
-        if (r.masked) return mine ? { ok: true, data: mine.data } : { ok: false, error: MASKED_MSG, retry: true, masked: true };
+        if (r.masked) return mine ? { ok: true, data: mine.data, masked: true } : { ok: false, error: MASKED_MSG, retry: true, masked: true };
         if (r.ok && r.data[0]) {
           NET_OK = true;
           const row = r.data[0];
           const data = await putDownloaded(uid, id, row, p);
-          refreshNet();
+          told(id); refreshNet();
           return { ok: true, data };
         }
         if (r.ok) { await pageDel(uid, id); return { ok: false, error: 'לא נמצא' }; }
@@ -541,40 +605,56 @@
         }
         if (r.ok) return { ok: false, error: 'לא נמצא' };
         if (!r.net) return { ok: false, error: r.msg || 'שגיאה' };
-        NET_OK = false; refreshNet();
-        if (navigator.onLine === false) return { ok: false, error: 'אין רשת במחשב, והדף הזה עוד לא נשמר בו', retry: true };
+        // בלי "אין רשת" בזמן הניסיונות: מסמנים רק אם הדפדפן עצמו מנותק. אחרת מחכים לתשובה של הבקשה הקלה
+        if (navigator.onLine === false) { NET_OK = false; refreshNet(); return { ok: false, error: 'אין רשת במחשב, והדף הזה עוד לא נשמר בו', retry: true }; }
         if (i === 0 && opt.open && ROOT) toast('טוען את הדף, הרשת איטית...', 6000);
       }
       // כל הניסיונות נכשלו: בקשה קלה בלי תוכן, כדי לדעת אם האתר עונה
       const lt = await RS.light(id);
       if (lt.ok) {
         NET_OK = true; refreshNet();
-        if (lt.data[0]) return { ok: false, error: 'הדף לא הגיע למחשב. הטקסט שלך שמור באתר.', retry: true };
+        // האתר עונה, והבקשה לתוכן נחסמת בדרך: לא מציגים "אין רשת". מציינים שהאתר עונה, ולא מעקפים את החסימה
+        if (lt.data[0]) return { ok: false, error: 'הדף לא הגיע למחשב. הטקסט שלך שמור באתר. האתר עונה, ולכן כנראה סינון האינטרנט חוסם את הדף הזה, והטקסט לא נמחק.', retry: true };
         return { ok: false, error: 'לא נמצא' };
       }
       if (!lt.net) return { ok: false, error: lt.msg || 'שגיאה' };
       NET_OK = false; refreshNet();
       return { ok: false, error: 'האתר לא ענה בזמן. כדאי לנסות שוב בעוד רגע', retry: true };
     },
-    async create(title, data) {
+    // ed (לא חובה): העורך. mk = הדף שנוצר ברגע זה, כדי שיומן היציאה יתייחס אליו ולא ייצור עוד אחד
+    async create(title, data, ed) {
       if (isLocal()) { const id = 'loc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7); const arr = localAll(); arr.push({ id, title, data, updated_at: new Date().toISOString() }); localPut(arr); return { ok: true, id }; }
       const uid = await curOwner();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
-      const id = uuid(), now = new Date().toISOString();
+      const mine = ed && !ed.id && ed.cid ? ed.cid : null, old = mine ? await pageGet(uid, mine) : null;
+      if (old && exitPrev.includes(verOf(old.data))) {   // לשונית אחרת כבר יצרה אותו מהיומן: ממשיכים באותו דף
+        ed.id = mine; ed.ver = verOf(old.data);
+        const u = await Store.update(mine, title, data, ed);
+        return u.ok ? { ok: true, id: mine, pending: u.pending } : u;
+      }
+      const id = mine && !old ? mine : uuid(), now = new Date().toISOString();
+      if (ed) ed.mk = { id, title, ver: verOf(data) };
       await pagePut({ key: pageKey(uid, id), owner: uid, id, title, data: copyOf(data), base: null, local_at: now });
       await enqueue(uid, 'create', { id, title, data: copyOf(data), base: null, updated_at: now });
       await syncNow();
-      const pending = (await queueOf(uid)).some(x => x.id === id);
-      return { ok: true, id, pending };
+      const item = (await queueOf(uid)).find(x => x.id === id);
+      return { ok: true, id, pending: !!item, rejected: !!(item && item.rejected) };
     },
-    // ed (לא חובה): העורך. ed.ver = התוכן שהוא פתח או שמר. אם במחשב יש תוכן אחר, לא דורסים
+    // מוחק דף שהאתר לא קיבל: מהמחשב ומהתור בלבד (באתר הוא לא קיים)
+    async discard(id) {
+      const uid = await curOwner();
+      if (!uid) return;
+      await idbBoth((queue, pages) => { got(queue.getAll(), all => all.filter(x => x.owner === uid && x.id === id).forEach(x => queue.delete(x.qid))); pages.delete(pageKey(uid, id)); });
+    },
+    // ed (לא חובה): העורך. ed.ver = הגרסה שהוא פתח או שמר. אם במחשב יש גרסה אחרת, לא דורסים
     async update(id, title, data, ed) {
-      const next = verOf(data);
-      const differs = old => !!ed && ed.ver !== undefined && verOf(old) !== ed.ver && verOf(old) !== next;
+      const next = verOf(data), known = ed && ed.ver !== undefined;
+      const differs = old => known && verOf(old) !== ed.ver && verOf(old) !== next;
       if (isLocal()) {
         const arr = localAll(); const x = arr.find(y => y.id === id);
+        if (known && !x) return { ok: false, missing: true, error: 'לא נמצא' };
         if (x && differs(x.data)) return { ok: false, conflict: true, error: 'הדף השתנה' };
-        if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); if (ed) ed.ver = next; }
+        if (x) { x.title = title; x.data = data; x.updated_at = new Date().toISOString(); localPut(arr); if (ed) ed.ver = next; told(id); }
         return { ok: true };
       }
       const uid = await curOwner();
@@ -586,23 +666,26 @@
         if (differs(p.data)) { ret('conflict'); return; }
         p.title = title; p.data = snap; p.local_at = now;
         pages.put(p);
-        if (ed) ed.ver = next;
-        mergeQueue(queue, pages, uid, 'update', { id, title, data: snap, base: p.base, updated_at: now });
-        ret(true);
+        if (ed) { ed.was = ed.ver; ed.ver = next; }
+        mergeQueue(queue, pages, uid, 'update', { id, title, data: snap, base: p.base, updated_at: now, after: ed && ed.after });
+        ret('ok');
       }));
       if (found === 'conflict') return { ok: false, conflict: true, error: 'הדף השתנה' };
-      if (!found) return { ok: false, error: 'הדף לא נטען מהאתר. צריך חיבור לאתר פעם אחת כדי לפתוח אותו' };
+      if (!found) return { ok: false, missing: true, error: 'הדף לא נטען מהאתר. צריך חיבור לאתר פעם אחת כדי לפתוח אותו' };
+      if (ed) ed.was = undefined;   // העסקה הסתיימה: אם הדף יחזור לגרסה הקודמת, זה שינוי של מישהו אחר
+      told(id);
       await syncNow();
       const pending = (await queueOf(uid)).some(x => x.id === id);
       return { ok: true, pending };
     },
-    async remove(id) {
+    async remove(id, after) {
       if (isLocal()) { localPut(localAll().filter(x => x.id !== id)); return { ok: true }; }
       const uid = await curOwner();
       if (!uid) return { ok: false, error: 'צריך להתחבר שוב לאתר' };
       const p = await pageGet(uid, id);
       await pageDel(uid, id);
-      await enqueue(uid, 'delete', { id, base: p ? p.base : null });
+      await enqueue(uid, 'delete', { id, base: p ? p.base : null, after });
+      told(id);
       await syncNow();
       return { ok: true };
     }
@@ -617,6 +700,57 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(doSave, AUTOSAVE_MS);
   }
+  // יומן יציאה: ביציאה מהדף אי אפשר לחכות ל-IndexedDB, ולכן השינוי שעוד לא נשמר נכתב מיד ל-localStorage.
+  // בפתיחה הבאה recoverExit מכניס אותו לעותק ולתור, עם אותה בדיקת גרסה של שמירה רגילה: אם הדף השתנה בינתיים, נוצר דף נוסף.
+  // vers = הגרסה שהעורך שמר לאחרונה וזו שלפניה (שמירה שהתחילה ונקטעה ביציאה). cid = המזהה של הדף הנוסף, קבוע מראש, כדי ששתי לשוניות לא ייצרו שניים
+  const EXIT_PRE = 'wkv-exit-v1|';
+  let exitKey = null, exitCid = null, exitPrev = [], RECOVER = null;
+  function exitSave() {
+    if (!S || !CUR || !dirty) return;
+    const cur = CUR, data = copyOf(S), mk = cur.mk;
+    const title = recordTitle(S) + ([COPY_MARK, MASK_MARK].find(m => String((mk || cur).title || '').endsWith(m)) || '');
+    if (isLocal()) { if (cur.id) Store.update(cur.id, title, data, cur); return; }
+    if (!OWNER) return;
+    if (!exitCid) { exitCid = uuid(); exitKey = EXIT_PRE + exitCid; }
+    const vers = (mk ? [mk.ver] : [cur.ver, cur.was]).filter(v => v !== undefined), now = verOf(data), prev = exitPrev.filter(v => v !== now);
+    exitPrev = prev.concat(now).slice(-5);
+    if (!cur.id && !mk) cur.cid = exitCid;   // הדף ייווצר במזהה הזה, כדי שלא יהיו שניים
+    try { localStorage.setItem(exitKey, JSON.stringify({ owner: OWNER, id: (mk || cur).id || '', cid: exitCid, title, data, vers, prev, after: cur.after })); }
+    catch (e) { console.warn('[wkv] exit save', e); }
+  }
+  // השינוי נשמר בדרך הרגילה: היומן של הלשונית הזאת כבר לא נחוץ
+  function exitClear() { if (exitKey) { try { localStorage.removeItem(exitKey); } catch (e) { } exitKey = exitCid = null; exitPrev = []; } }
+  const recovered = () => RECOVER || (RECOVER = recoverExit());
+  async function recoverExit() {
+    let keys = [];
+    try { keys = Object.keys(localStorage).filter(k => k.startsWith(EXIT_PRE)); } catch (e) { }
+    for (const k of keys) {
+      try {
+        const x = JSON.parse(localStorage.getItem(k) || 'null');
+        if (x && x.owner && x.data) {
+          const now = new Date().toISOString(), next = verOf(x.data), prev = x.prev || [], own = (x.vers || []).concat(prev);
+          await idbBoth((queue, pages) => got(pages.get(pageKey(x.owner, x.id)), p => {
+            if (p && verOf(p.data) === next) return;                       // כבר נשמר
+            if (p && own.includes(verOf(p.data))) {
+              p.title = x.title; p.data = x.data; p.local_at = now; pages.put(p);
+              mergeQueue(queue, pages, x.owner, p.base ? 'update' : 'create', { id: x.id, title: x.title, data: x.data, base: p.base, updated_at: now, after: x.after });
+              return;
+            }
+            got(pages.get(pageKey(x.owner, x.cid)), c => {                 // הדף השתנה או נמחק: שומרים כדף נוסף
+              if (c && verOf(c.data) === next) return;
+              // הדף הנוסף כבר נוצר מיומן קודם של אותה לשונית (יציאה שבוטלה): מעדכנים אותו. אם מישהו ערך אותו מאז, נוצר עוד דף
+              const same = c && prev.includes(verOf(c.data)), id = c && !same ? uuid() : x.cid;
+              const title = x.title + ((p || (c && !same)) && !x.title.endsWith(COPY_MARK) ? COPY_MARK : ''), base = same ? c.base : null;
+              pages.put({ ...(same ? c : {}), key: pageKey(x.owner, id), owner: x.owner, id, title, data: x.data, base, local_at: now });
+              mergeQueue(queue, pages, x.owner, base ? 'update' : 'create', { id, title, data: x.data, base, updated_at: now });
+            });
+          }));
+          if (x.id) told(x.id);
+        }
+        localStorage.removeItem(k);
+      } catch (e) { console.warn('[wkv] exit recover', e); }              // היומן נשאר, וננסה שוב בפתיחה הבאה
+    }
+  }
   // שמירה שנכשלה מנסה שוב לבד, גם בלי הקלדה נוספת: אחרי 5 שניות, ואז בהפסקות של עד חצי דקה
   const RETRY_MIN = 5000, RETRY_MAX = 30000;
   let retryMs = RETRY_MIN;
@@ -626,13 +760,14 @@
   function keepBackup(title, data) {
     try { localStorage.setItem(BACKUP_KEY, JSON.stringify({ title, data, at: Date.now() })); } catch (e) { }
   }
-  // הדף השתנה בלשונית אחרת או במחשב אחר: מה שכתוב כאן נשמר כדף נוסף, והעורך עובר אליו
-  async function saveAside(cur, snap) {
-    const title = recordTitle(snap) + ([COPY_MARK, MASK_MARK].find(m => String(cur.title || '').endsWith(m)) || COPY_MARK);
-    const c = await Store.create(title, snap);
+  // הדף השתנה בלשונית אחרת, או נמחק: מה שכתוב כאן נשמר כדף חדש, והעורך עובר אליו
+  async function saveAside(cur, snap, conflict) {
+    const title = recordTitle(snap) + ([COPY_MARK, MASK_MARK].find(m => String(cur.title || '').endsWith(m)) || (conflict ? COPY_MARK : ''));
+    const c = await Store.create(title, snap, cur);
     if (!c.ok) return c;
-    cur.id = c.id; cur.title = title; cur.ver = verOf(snap);
-    toast('הדף נערך בלשונית אחרת או במחשב אחר. מה שכתוב כאן נשמר כדף נוסף בשם "' + title + '", והגרסה השנייה לא שונתה.', 15000);
+    cur.id = c.id; cur.title = title; cur.ver = verOf(snap); cur.stale = false; cur.after = undefined; cur.was = undefined; cur.mk = undefined;
+    toast(conflict ? 'הדף נערך בלשונית אחרת או במחשב אחר. מה שכתוב כאן נשמר כדף נוסף בשם "' + title + '", והגרסה השנייה לא שונתה.'
+      : 'הדף נמחק בינתיים. יצרנו אותו מחדש כדף חדש עם הטקסט שלכם.', 15000);
     return { ok: true, pending: c.pending };
   }
   async function doSave() {
@@ -649,12 +784,12 @@
       let r;
       const sentId = cur.id;
       if (!cur.id) {
-        r = await Store.create(title, snap);
-        if (r.ok) { cur.id = r.id; cur.ver = verOf(snap); }
+        r = await Store.create(title, snap, cur);
+        if (r.ok) { cur.id = r.id; cur.ver = verOf(snap); cur.mk = undefined; }
       } else {
         r = await Store.update(cur.id, title, snap, cur);
         if (!r.ok && cur.id !== sentId) r = await Store.update(cur.id, title, snap, cur);   // הסנכרון כבר העביר את העורך לעותק
-        if (!r.ok && r.conflict) r = await saveAside(cur, snap);
+        if (!r.ok && (r.conflict || (r.missing && cur.ver !== undefined))) r = await saveAside(cur, snap, r.conflict);
       }
       const navChanged = !cur.id || cur.title !== title || !NAVLIST.some(x => x.id === cur.id);
       if (!sentId || cur.id === sentId) cur.title = title;   // בזמן השמירה אולי עברנו לעותק התנגשות
@@ -662,6 +797,7 @@
       if (r.ok) {
         try { const b = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); if (b && b.title === title) localStorage.removeItem(BACKUP_KEY); } catch (e) { }
         if (navChanged && view === 'editor') fillNav();
+        if (seq === changeSeq) exitClear();
         if (CUR === cur && seq === changeSeq) dirty = false;
         setStatus((isLocal() ? 'נשמר במחשב הזה בלבד ' : (r.pending ? 'נשמר במחשב, ממתין לאתר ' : 'נשמר ')) + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }));
       } else {
@@ -678,6 +814,17 @@
       retryMs = Math.min(retryMs * 2, RETRY_MAX);
     }
     return saved;
+  }
+  // שומר עכשיו, ומחזיר אם הדף נשמר (לפחות במחשב ובתור לאתר). לפני פעולה שמוחקת משהו
+  async function saveNow() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S) return false;
+    while (saving) await new Promise(r => setTimeout(r, 80));
+    if (!dirty) return true;
+    const ok = await doSave();
+    clearTimeout(saveTimer); saveTimer = null; pendingSave = false;
+    if (dirty) scheduleSave();
+    return !!ok;
   }
 
   /* ---------- ביטול וחזרה (עד 50 צעדים): מחסנית אחת של התוכנה, בלי ה-undo המובנה של הדפדפן ---------- */
@@ -733,8 +880,11 @@
     if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לבטל.'); return; }
     endTextBurst();
     if (!UNDO.length) { toast('אין עוד פעולות לבטל.', 2200); return; }
+    const entry = UNDO.pop();
+    // אחרי ביטול של חלוקת נושא אין "חזרה", כדי שלא ייעלמו שלבים
+    if (entry.split) { REDO = []; applySnapshot(entry); undoSplit(entry.split); return; }
     REDO.push({ j: JSON.stringify(S), c: caretNow() });
-    applySnapshot(UNDO.pop());
+    applySnapshot(entry);
   }
   function redo() {
     if (!S) return;
@@ -930,6 +1080,7 @@
   function lineHtml(ln, li, open, ce, showCtl) {
     const ctl = showCtl ? `<span class="lctl"><button data-act="delline" title="${DEL_TIP.line}">✕</button></span>` : '';
     if (ln.hd) return `<div class="line hd" data-li="${li}"${alAttr(ln.al)}><span class="lt" data-f="line"${ce}${szAttr(ln.sz, DEF_PT.head)}>${lineInner(ln)}</span>${ctl}</div>`;
+    if (ln.free) return `<div class="line free" data-li="${li}"${alAttr(ln.al)}><span class="lt" data-f="line"${ce}${szAttr(ln.sz, DEF_PT.line)}>${lineInner(ln)}</span>${ctl}</div>`;
     const k = open ? '' : ln.k;
     const sug = !open && ln.g && ln.k ? ' sug' : '';
     return `<div class="line" data-li="${li}"${alAttr(ln.al)}><span class="sq${sug}" data-act="sq" title="${ln.g ? 'הצעה: לחיצה מאשרת או משנה' : 'לחיצה מחליפה אות'}">${esc(k)}</span><span class="lt" data-f="line"${ce}${szAttr(ln.sz, DEF_PT.line)}>${lineInner(ln)}</span>${ctl}</div>`;
@@ -1131,6 +1282,10 @@
     watchFonts();
     const bp = buildPages(MODE, !open);
     PAGESIG = bp.sig; host.replaceChildren(...bp.pages);
+    if (S && ACT.kind) {
+      const st = ACT.si >= 0 ? S.stages[ACT.si] : null, list = ACT.r && ACT.r !== 'st' ? S[ACT.r] : st && st.lines;
+      if ((ACT.kind === 'line' && !(list && list[ACT.li])) || (ACT.kind === 'sum' && !(st && st.sums[ACT.xi])) || (ACT.kind === 'stitle' && !st)) ACT = { kind: '', r: 'st', si: -1, li: -1, xi: -1 };
+    }
     ROOT.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
     ROOT.querySelectorAll('[data-edit]').forEach(b => b.classList.toggle('dis', open));
     fillNavStages();
@@ -1201,13 +1356,13 @@
     noteTextChange();
     const f = el.dataset.f, c = ctxOf(el);
     if (f === 'number') S.number = numStore(el.textContent);
-    else if (f === 'title') S.title = clean(el.textContent);
-    else if (f === 'chapter') S.chapter = clean(el.textContent);
-    else if (f === 'hw1') S.hw1 = clean(el.textContent);
-    else if (f === 'hw2') S.hw2 = clean(el.textContent);
-    else if (f === 'range') S.range = clean(el.textContent);
+    else if (f === 'title') S.title = keepEdge(el.textContent);
+    else if (f === 'chapter') S.chapter = keepEdge(el.textContent);
+    else if (f === 'hw1') S.hw1 = keepEdge(el.textContent);
+    else if (f === 'hw2') S.hw2 = keepEdge(el.textContent);
+    else if (f === 'range') S.range = keepEdge(el.textContent);
     else if (f === 'mishna') S.mishna = el.innerText.split('\n').map(x => x.trim()).filter(Boolean);
-    else if (f === 'stitle') S.stages[c.si].title = clean(el.textContent);
+    else if (f === 'stitle') S.stages[c.si].title = keepEdge(el.textContent);
     else if (f === 'line') { const ln = lineList(c.r, c.si)[c.li]; if (ln) setLineFromHtml(ln, el.innerHTML); }
     else if (f === 'cell') { const sm = S.stages[c.si].sums[c.xi], rw = sm && sm.tbl && sm.tbl.rows[+el.dataset.ri], cl = rw && rw.cells[+el.dataset.ci]; if (cl) cl.html = sanitizeSum(el.innerHTML); }
     else if (f === 'sum') S.stages[c.si].sums[c.xi].html = sanitizeSum(sameFields(el).map(x => x.innerHTML).join(''));
@@ -1247,6 +1402,35 @@
     } else S[r].splice(li, 1);
   }
   // ביטול/חזרה, יישור וגודל פועלים על האלמנט שבו עומד הסמן
+  // Enter או Shift+Enter בשדה של שורה אחת: רווח אחד במקום הסמן, רק אם יש מילה לפניו ואין כבר רווח לידו
+  // טקסט מסומן לא נמחק: הסמן מתכנס לסוף הסימון, ורק אז נכנס הרווח
+  function spaceAtCaret(el) {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const v = el.value; let a = el.selectionStart, b = el.selectionEnd;
+      if (a == null) return;
+      if (a !== b) { el.setSelectionRange(b, b); a = b; }
+      const pv = v.slice(0, a).slice(-1), nx = v.slice(b, b + 1);
+      if (!pv || /\s/.test(pv) || (nx && /\s/.test(nx))) return;
+      el.focus(); document.execCommand('insertText', false, ' ');
+      return;
+    }
+    const s = getSelection(); if (!s || !s.rangeCount) return;
+    if (!s.getRangeAt(0).collapsed) s.collapseToEnd();
+    const r = s.getRangeAt(0); if (!el.contains(r.startContainer)) return;
+    const pre = document.createRange(); pre.selectNodeContents(el); pre.setEnd(r.startContainer, r.startOffset);
+    const post = document.createRange(); post.selectNodeContents(el); post.setStart(r.endContainer, r.endOffset);
+    const pv = pre.toString().slice(-1), nx = post.toString().charAt(0);
+    if (!pv || /\s/.test(pv) || (nx && /\s/.test(nx))) return;
+    el.focus(); document.execCommand('insertText', false, ' ');
+  }
+  // כשנכנסים לשדה שורה אחת שמסתיים ברווח: הרווח האחרון מוצג כ-nbsp (לא נכווץ). הנתונים נשארים רווח רגיל
+  function edgeSpaceToNbsp(e) {
+    const el = e.target.closest && e.target.closest('[data-f="stitle"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
+    if (!el) return;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let last = null, n;
+    while ((n = w.nextNode())) last = n;
+    if (last && / $/.test(last.data)) last.data = last.data.slice(0, -1) + '\u00a0';
+  }
   function onKeyDown(e) {
     if (MODE === 'open') return;
     const sx = e.target.closest('.sumbox .sumtext, .shortbox .sumtext');
@@ -1284,6 +1468,7 @@
         }
         const nl = { t: '', k: '' };
         if (cur.hd) nl.hd = true;
+        if (cur.free) nl.free = true;
         if (cur.sz) nl.sz = cur.sz;
         if (cur.al) nl.al = cur.al;
         if (hadText && !clean(headH.replace(/<[^>]*>/g, ''))) {
@@ -1302,22 +1487,46 @@
     }
     const nEl = e.target.closest && e.target.closest('[data-f="number"]');
     if (nEl && e.key === 'Enter') { e.preventDefault(); applyNumberField(nEl); nEl.blur(); return; }
-    if (e.target.closest('[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]') && e.key === 'Enter') e.preventDefault();
+    const single = e.target.closest && e.target.closest('[data-f="stitle"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
+    if (single && e.key === 'Enter') { e.preventDefault(); spaceAtCaret(single); }
   }
   function onPaste(e) {
     if (MODE === 'open') return;
     const el = e.target.closest('[contenteditable]'); if (!el) return;
     e.preventDefault();
     const txt = (e.clipboardData || window.clipboardData).getData('text/plain');
+    if (/\n/.test(txt.trim()) && el.dataset.f === 'line') {
+      const c = ctxOf(el), cur = lineList(c.r, c.si)[c.li], sel = getSelection();
+      if (cur && cur.free && sel.rangeCount && el.contains(sel.anchorNode)) { pasteLines(el, c, cur, txt); return; }
+    }
     const single = el.closest('[data-f="line"],[data-f="stitle"],[data-f="number"],[data-f="title"],[data-f="range"],[data-f="chapter"],[data-f="hw1"],[data-f="hw2"]');
     document.execCommand('insertText', false, single ? txt.replace(/\s*\n\s*/g, ' ') : txt);
     // הדבקה בשדה המספר: מפרקים מיד ("נושא ה - ..." נכנס למספר ולשם), כי ההדבקה היא הקלט המלא
     if (el.dataset.f === 'number') setTimeout(() => applyNumberField(el), 0);
   }
+  function pasteLines(el, c, cur, txt) {
+    const parts = txt.split(/\r?\n/).filter(x => x.trim());
+    beforeStructural();
+    const rg = getSelection().getRangeAt(0);
+    rg.deleteContents();
+    const tail = document.createRange(); tail.selectNodeContents(el); tail.setStart(rg.endContainer, rg.endOffset);
+    const dv = document.createElement('div'); dv.appendChild(tail.extractContents());
+    const tailH = dv.innerHTML;
+    setLineFromHtml(cur, el.innerHTML + esc(parts[0]));
+    parts.slice(1).forEach((p, i) => {
+      const nl = { t: '', k: '', free: true };
+      if (cur.sz) nl.sz = cur.sz;
+      if (cur.al) nl.al = cur.al;
+      setLineFromHtml(nl, esc(clean(p)) + (i === parts.length - 2 ? tailH : ''));
+      addLineAt(c.r, c.si, c.li + 1 + i, nl);
+    });
+    render(); focusLine(c.si, c.li + parts.length - 1, c.r); scheduleSave();
+  }
   function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b || MODE === 'open') return;
     const act = b.dataset.act; const c = ctxOf(b);
     if (act === 'mrz') return;
+    if (act !== 'sq' && staleStop()) return;
     const st = S.stages[c.si];
     if (act !== 'delstage') beforeStructural();   // מחיקת שלב נרשמת רק אחרי אישור
     if (act === 'sq') {
@@ -1337,6 +1546,265 @@
     render(); scheduleSave();
   }
 
+  /* ---------- עבודה על המבנה: חלוקה, איחוד והזזה. כל פעולה היא צעד ביטול אחד ---------- */
+  const DEF_STAGE = 'כותרת השלב';
+  const noPlace = () => ({ kind: '', r: 'st', si: -1, li: -1, xi: -1 });
+  // פעולות המבנה פועלות רק על המקום שבו הסמן נמצא עכשיו בדף, ולא על מקום שנזכר מלפני שינוי
+  function syncAct() {
+    ACT = noPlace();
+    const s = getSelection(), n = s && s.rangeCount && s.anchorNode, el = n && (n.nodeType === 1 ? n : n.parentElement), sheet = $('#wkSheet');
+    if (!el || !sheet || !sheet.contains(el)) return;
+    const c = ctxOf(el), st = c.si >= 0 ? S.stages[c.si] : null;
+    let kind = '';
+    if (el.closest('.line')) { const list = c.r && c.r !== 'st' ? S[c.r] : st && st.lines; if (list && list[c.li]) kind = 'line'; }
+    else if (el.closest('.sumbox, .shortbox')) { if (st && st.sums[c.xi]) kind = 'sum'; }
+    else if (el.closest('h2.sh')) { if (st) kind = 'stitle'; }
+    if (kind) ACT = { kind, r: c.r, si: c.si, li: c.li, xi: c.xi };
+  }
+  const hasStage = () => ACT.si >= 0 && ACT.si < S.stages.length;
+  // אחרי פעולה: מציירים, שומרים, ומחזירים את הסמן למקום החדש
+  function afterMove(c) {
+    render(); scheduleSave();
+    ACT = c;
+    restoreCaret({ k: c.kind, r: c.r, si: c.si, li: c.li, xi: c.xi });
+  }
+  // מהשורה של הסמן והלאה נפתח שלב חדש
+  function splitStage() {
+    if (!needEdit()) return;
+    syncAct();
+    const A = ACT;
+    if (!hasStage() || (A.kind !== 'line' && A.kind !== 'sum') || (A.kind === 'line' && A.r !== 'st')) { toast('לוחצים בתוך השורה שממנה יתחיל השלב החדש.'); return; }
+    const si = A.si, st = S.stages[si];
+    let cut = A.li;
+    if (A.kind === 'sum') { const sm = st.sums[A.xi]; cut = sm && !isShort(sm) ? slotOf(st, sm) : -1; }
+    if (cut <= 0 || cut >= st.lines.length) { toast('אין מה לחלק כאן: עומדים בשורה שאינה הראשונה בשלב.', 4000); return; }
+    beforeStructural(); resolveSlots(st);
+    const nx = { title: DEF_STAGE, lines: st.lines.splice(cut), sums: st.sums.filter(sm => !isShort(sm) && sm.at > cut) };
+    st.sums = st.sums.filter(sm => nx.sums.indexOf(sm) < 0);
+    nx.sums.forEach(sm => { sm.at -= cut; });
+    S.stages.splice(si + 1, 0, nx);
+    afterMove({ kind: 'line', r: 'st', si: si + 1, li: 0, xi: -1 });
+  }
+  // השלב הבא מצטרף לשלב שבו הסמן. הכותרת שלו נשמרת כשורת כותרת
+  function mergeStage() {
+    if (!needEdit()) return;
+    syncAct();
+    if (!hasStage() || ACT.si >= S.stages.length - 1) { toast('לוחצים בתוך שלב שיש אחריו עוד שלב.'); return; }
+    const si = ACT.si, st = S.stages[si], nx = S.stages[si + 1];
+    beforeStructural(); resolveSlots(st); resolveSlots(nx);
+    if (clean(nx.title || '') && clean(nx.title) !== DEF_STAGE) {
+      const hd = { t: nx.title, k: '', hd: true };
+      if (nx.tsz) hd.sz = nx.tsz;
+      if (nx.tal) hd.al = nx.tal;
+      st.lines.push(hd);
+    }
+    const off = st.lines.length;
+    nx.sums.forEach(sm => { if (!isShort(sm)) sm.at += off; });
+    st.lines.push(...nx.lines); st.sums.push(...nx.sums);
+    S.stages.splice(si + 1, 1);
+    render(); scheduleSave();
+  }
+  function moveStage(dir) {
+    if (!needEdit()) return;
+    syncAct();
+    if (!hasStage()) { toast('לוחצים בתוך השלב שרוצים להזיז.'); return; }
+    const si = ACT.si, to = si + dir;
+    if (to < 0 || to >= S.stages.length) { toast(dir < 0 ? 'זה כבר השלב הראשון.' : 'זה כבר השלב האחרון.'); return; }
+    beforeStructural();
+    [S.stages[si], S.stages[to]] = [S.stages[to], S.stages[si]];
+    afterMove(Object.assign({}, ACT, { si: to }));
+  }
+  // שורה זזה יחד עם תיבות הסיכום שעומדות מיד אחריה. בקצה של שלב היא עוברת לשלב השכן
+  function moveLine(dir) {
+    if (!needEdit()) return;
+    syncAct();
+    const A = ACT;
+    if (A.kind !== 'line' || A.li < 0) { toast('לוחצים בתוך השורה שרוצים להזיז.'); return; }
+    const edge = () => toast(dir < 0 ? 'זו כבר השורה הראשונה.' : 'זו כבר השורה האחרונה.');
+    const li = A.li, to = li + dir;
+    if (A.r !== 'st') {
+      const list = S[A.r];
+      if (to < 0 || to >= list.length) return edge();
+      beforeStructural();
+      [list[li], list[to]] = [list[to], list[li]];
+      return afterMove(Object.assign({}, A, { li: to }));
+    }
+    const st = S.stages[A.si], inside = to >= 0 && to < st.lines.length, other = inside ? null : S.stages[A.si + dir];
+    if (!inside && !other) return edge();
+    beforeStructural(); resolveSlots(st);
+    const after = n => st.sums.filter(sm => !isShort(sm) && sm.at === n);
+    if (inside) {
+      const mine = after(li + 1), theirs = after(to + 1);
+      // שתי שורות סמוכות מתחלפות, כל אחת עם התיבות שאחריה
+      const top = Math.min(li, to), lower = dir < 0 ? mine : theirs, upper = dir < 0 ? theirs : mine;
+      lower.forEach(sm => { sm.at = top + 1; });
+      upper.forEach(sm => { sm.at = top + 2; });
+      [st.lines[li], st.lines[to]] = [st.lines[to], st.lines[li]];
+      return afterMove(Object.assign({}, A, { li: to }));
+    }
+    resolveSlots(other);
+    const mine = after(li + 1), [line] = st.lines.splice(li, 1);
+    st.sums = st.sums.filter(sm => mine.indexOf(sm) < 0);
+    st.sums.forEach(sm => { if (!isShort(sm) && sm.at > li) sm.at--; });
+    if (!st.lines.length) st.lines.push({ t: '', k: '' });   // שלב לא נשאר בלי שורה
+    const at = dir < 0 ? other.lines.length : 0;
+    if (dir > 0) other.sums.forEach(sm => { if (!isShort(sm) && sm.at > 0) sm.at++; });
+    other.lines.splice(at, 0, line);
+    mine.forEach(sm => { sm.at = at + 1; });
+    other.sums.push(...mine);
+    afterMove({ kind: 'line', r: 'st', si: A.si + dir, li: at, xi: -1 });
+  }
+
+  // מהשלב של הסמן והלאה עובר לדף חדש
+  let TOPIC_BUSY = false;   // חלוקה או איחוד נושאים כבר בתהליך: לחיצה נוספת לא פותחת עוד אחד
+  // שכבה על כל המסך שחוסמת עכבר, מקלדת וקיצורים. מחזירה פונקציה שמסירה אותה
+  function blockUI(text) {
+    const o = document.createElement('div'); o.className = 'wk-busy';
+    const t = document.createElement('div'); t.textContent = text; o.appendChild(t);
+    document.body.appendChild(o);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    const kinds = ['keydown', 'keypress', 'keyup', 'beforeinput', 'paste', 'cut', 'drop', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'touchstart'];
+    const stop = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+    kinds.forEach(k => window.addEventListener(k, stop, true));
+    return () => { kinds.forEach(k => window.removeEventListener(k, stop, true)); o.remove(); };
+  }
+  async function splitTopic() {
+    if (!needEdit()) return;
+    if (TOPIC_BUSY) { toast('הפעולה הקודמת על הנושא עדיין רצה, רגע, ואז לוחצים שוב.', 4000); return; }
+    if (document.querySelector('.wk-modal-bg')) { toast('סוגרים קודם את החלון הפתוח.', 4000); return; }
+    syncAct();
+    if (!hasStage()) { toast('לוחצים בתוך השלב שממנו יתחיל הנושא החדש.'); return; }
+    const si = ACT.si, sheet = S;
+    if (S.stages.length < 2) { toast('בדף הזה יש שלב אחד בלבד, ולכן אין מה להעביר לדף חדש.', 5000); return; }
+    if (si === 0) { toast('כדי לחלק, לוחצים בתוך שלב מאוחר יותר. ממנו והלאה הכול יעבור לדף חדש.', 5000); return; }
+    let unblock = null;
+    TOPIC_BUSY = true;
+    try {
+      const v = await newSugyaDialog({ heading: 'העברה לדף חדש', ok: 'העבר לדף חדש', hint: 'השלבים מ-' + heNum(si + 1) + (heNum(si + 1).length === 1 ? "'" : '') + ' והלאה עוברים לדף חדש. בוחרים לו פרק, מספר ושם.' });
+      if (!v || S !== sheet || view !== 'editor' || si >= S.stages.length) return;
+      unblock = blockUI('מחלק את הנושא...');
+      const id0 = CUR.id;
+      if (!(await saveNow()) || S !== sheet) { toast('הדף לא נשמר, ולכן הוא לא חולק.', 7000); return; }
+      if ((id0 && CUR.id !== id0) || await changedElsewhere()) { toast(staleMsg(id0), 9000); return; }
+      const data = newSugyaData(v.chapter, v.number, v.title);
+      data.stages = copyOf(S.stages.slice(si));
+      if (S.hw1) data.hw1 = S.hw1;
+      if (S.hw2) data.hw2 = S.hw2;
+      const sent = canonJson(data.stages);
+      let c, timer = null;
+      try {
+        c = await Promise.race([Store.create(recordTitle(data), data), new Promise(res => { timer = setTimeout(() => res({ ok: false, timeout: true }), 60000); })]);
+      } catch (e) { c = { ok: false, error: String(e && e.message || e) }; }
+      clearTimeout(timer);
+      if (c.timeout) { toast('לא התקבלה תשובה, והדף הזה לא שונה. לפני שמנסים שוב, בודקים ברשימה אם נוצר דף חדש.', 15000); fillNav(); return; }
+      if (!c.ok) { toast('הדף החדש לא נוצר, והדף הזה לא שונה. ' + (c.error || ''), 9000); return; }
+      if (c.rejected) { await Store.discard(c.id); toast('האתר לא קיבל את הדף החדש, ולכן שום דבר לא השתנה.', 9000); return; }
+      // מסירים רק אם זה אותו דף, והשלבים זהים בדיוק למה שנשלח
+      if (S !== sheet || view !== 'editor' || await changedElsewhere() || canonJson(S.stages.slice(si)) !== sent) {
+        toast('הדף החדש נוצר, אבל הדף שממנו חילקתם השתנה בינתיים, ולכן לא הוסר ממנו כלום. עכשיו שני הדפים מכילים את השלבים.', 15000); fillNav(); return;
+      }
+      beforeStructural();
+      UNDO[UNDO.length - 1].split = { id: c.id, data: canonJson(normalize(copyOf(data))) };
+      S.stages.splice(si);
+      CUR.after = (CUR.after || []).concat(c.id);
+      ACT = noPlace();
+      render(); scheduleSave();
+      await saveNow();
+      fillNav();
+      toast('השלבים עברו לדף חדש: ' + recordTitle(data), 15000);
+      const t = ROOT.querySelector('.wk-toast');
+      if (t) {
+        const b = document.createElement('button'); b.id = 'wkOpenNew'; b.textContent = 'פתיחת הדף החדש';
+        b.onclick = async () => { t.remove(); if (await flush()) { dirty = false; openRecord(c.id); } };
+        t.appendChild(b);
+      }
+    } catch (e) {
+      console.warn('[wkv] split topic', e);
+      toast('ההעברה לדף חדש לא הושלמה. ' + String(e && e.message || e), 9000);
+    } finally {
+      if (unblock) unblock();
+      TOPIC_BUSY = false;
+    }
+  }
+  // ביטול של חלוקת נושא: הדף החדש נמחק רק אם לא השתנה מאז שנוצר
+  async function undoSplit(sp) {
+    let msg = 'השלבים חזרו לכאן. את הדף החדש לא הצלחתי לבדוק, ולכן הוא נשאר ברשימה.';
+    const sheet = S;
+    try {
+      const id0 = CUR.id;
+      if (!(await saveNow()) || S !== sheet || (id0 && CUR.id !== id0)) { toast('השלבים חזרו לכאן, אבל הדף לא נשמר במקומו, ולכן הדף החדש לא נמחק.', 9000); return; }
+      const g = await Store.get(sp.id);
+      const unsure = !isLocal() && !NET_OK && !(await queueOf(OWNER)).some(x => x.id === sp.id);
+      if (g.ok && !g.masked && !unsure) {
+        if (canonJson(normalize(copyOf(g.data))) !== sp.data) msg = 'השלבים חזרו לכאן. הדף החדש השתנה מאז שנוצר, ולכן הוא נשאר ברשימה.';
+        else if ((await Store.remove(sp.id, CUR && CUR.id ? [CUR.id] : undefined)).ok) msg = 'ההעברה לדף חדש בוטלה, והדף החדש נמחק.';
+      }
+    } catch (e) { console.warn('[wkv] undo split', e); }
+    toast(msg, 7000); fillNav();
+  }
+  // שלבים של נושא אחר מתווספים לסוף הדף. הנושא האחר לא נמחק
+  async function mergeTopic() {
+    if (!needEdit()) return;
+    if (TOPIC_BUSY) { toast('הפעולה הקודמת על הנושא עדיין רצה, רגע, ואז לוחצים שוב.', 4000); return; }
+    if (document.querySelector('.wk-modal-bg')) { toast('סוגרים קודם את החלון הפתוח.', 4000); return; }
+    TOPIC_BUSY = true;
+    try { await mergeTopicRun(); } finally { TOPIC_BUSY = false; }
+  }
+  async function mergeTopicRun() {
+    const sheet = S, r = await Store.list();
+    if (!r.ok) { toast(r.error, 5000); return; }
+    const rows = r.data.filter(x => !CUR || x.id !== CUR.id);
+    if (!rows.length) { toast('אין עוד נושא ברשימה.'); return; }
+    const id = await new Promise(res => {
+      const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
+      d.innerHTML = `<div class="wk-modal"><h3>צירוף מנושא אחר</h3>
+        <div style="font-size:.88rem;color:#5f6f7e">בוחרים נושא. השלבים שלו יתווספו לסוף הדף הפתוח. הנושא שבוחרים לא נמחק.</div>
+        <div class="wk-pick">${rows.map(x => `<button data-merge="${esc(x.id)}">${esc(x.title)}</button>`).join('')}</div>
+        <div class="wk-actions"><button data-merge="">ביטול</button></div></div>`;
+      d.onclick = e => { const b = e.target.closest('[data-merge]'); if (b || e.target === d) { d.remove(); res(b ? b.dataset.merge : ''); } };
+      document.body.appendChild(d);
+    });
+    if (!id) return;
+    const g = await Store.get(id);
+    if (!g.ok) { toast('לא הצלחתי לפתוח את הנושא: ' + g.error, 5000); return; }
+    if (S !== sheet || view !== 'editor') { toast('הדף השתנה בינתיים, ולכן הנושא לא צורף.', 7000); return; }
+    if (await changedElsewhere()) {
+      const id0 = CUR.id;
+      if (dirty) await saveNow();   // מה שהוקלד כאן ועוד לא נשמר
+      toast(staleMsg(id0), 9000); return;
+    }
+    if (isMasked(g.data)) { toast('חלק מהמילים בנושא הזה הוחלפו באותיות x, ולכן הוא לא צורף.', 9000); return; }
+    if (S !== sheet) return;
+    const o = normalize(copyOf(g.data));
+    beforeStructural();
+    // הכותרת והטווח של הנושא האחר נשמרים כשורות כותרת בראש השלב הראשון שלו
+    const heads = [o.title !== DEFAULT_TITLE ? o.title : '', o.range].filter(x => clean(x || '')).map(x => ({ t: x, k: '', hd: true }));
+    const first = o.stages[0];
+    resolveSlots(first);
+    first.sums.forEach(sm => { if (!isShort(sm)) sm.at += heads.length; });
+    first.lines.unshift(...heads);
+    S.stages.push(...o.stages);
+    ['top', 'mid', 'pre'].forEach(k => { S[k].push(...o[k]); });
+    if (o.hasMishna) {
+      if (!S.hasMishna) { S.hasMishna = true; S.mishna = []; ['mw', 'mpos', 'msz', 'mal'].forEach(k => { if (o[k]) S[k] = o[k]; }); }
+      S.mishna.push(...o.mishna);
+    }
+    render(); scheduleSave();
+    toast('הנושא צורף לסוף הדף. הנושא המקורי לא נמחק, ואפשר למחוק אותו מהרשימה.', 8000);
+  }
+  // Alt+Shift+חץ, כמו בוורד: בשורה מזיז את השורה, ובכותרת שלב או בתיבה את השלב
+  document.addEventListener('keydown', e => {
+    if (view !== 'editor' || !ROOT || !S || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    if (e.target && e.target.closest && e.target.closest('.wk-modal, input, textarea, select')) return;
+    e.preventDefault(); e.stopPropagation();
+    if (document.querySelector('.wk-modal-bg')) return;   // שאלה פתוחה: לא מזיזים מתחתיה
+    endTextBurst();
+    syncAct();
+    const dir = e.key === 'ArrowUp' ? -1 : 1;
+    if (ACT.kind === 'line') moveLine(dir);
+    else if (ACT.kind === 'stitle' || ACT.kind === 'sum') moveStage(dir);
+  }, true);
+
   /* ---------- הצעת אותיות (להתחלה בלבד; הרב מחליט) ---------- */
   function guessLetter(t) {
     t = t.trim();
@@ -1348,7 +1816,7 @@
     beforeStructural();
     let n = 0;
     S.stages.forEach(st => st.lines.forEach(ln => {
-      if (ln.k) return;
+      if (ln.k || ln.free || ln.hd) return;
       const g = guessLetter(ln.t);
       if (g) { ln.k = g; ln.g = true; n++; }
     }));
@@ -1459,6 +1927,7 @@
       return -1;
     }
     function update() {
+      if (!rec) return;   // הפרק עוד נטען (או נכשל): ההודעה על כך נשארת, והבחירה תופעל כשיגיע
       const all = allSegs();
       const from = clean(bg.querySelector('#wkFrom').value), to = clean(bg.querySelector('#wkTo').value);
       const q = clean(bg.querySelector('#wkSearch').value);
@@ -1502,7 +1971,7 @@
 
     bg.querySelector('#wkOk').onclick = () => {
       if (maskedSel && segs.length) { toast(maskedMsg, 9000); return; }
-      if (!segs.length) { toast('אין טקסט לטווח שנבחר.'); return; }
+      if (!segs.length) { toast(rec ? 'אין טקסט לטווח שנבחר.' : 'הפרק עדיין לא נטען.'); return; }
       beforeStructural();
       const pickSt = bg.querySelector('#wkStage').value;
       if (pickSt === 'new') S.stages.push(newStage());
@@ -1856,6 +2325,7 @@
     const runs = lineRuns(ln);
     if (ln.hd) return P(runs.map(r => R(r.t, { b: true, sz: (r.sz || ln.sz || DEF_PT.head) * 2 })).join(''), Object.assign({ jc: jcOf(ln.al, 'c'), keepNext: true, before: 60, after: 60 }, extra || {}));
     const body = runs.map(r => R(r.t, { b: r.b, sz: (r.sz || ln.sz || DEF_PT.line) * 2 })).join('');
+    if (ln.free) return P(body, Object.assign({ keepLines: true, after: 60, jc: jcOf(ln.al, 'j') }, extra || {}));
     return P(sqRun(open ? '' : fixK(ln.k)) + '<w:r><w:tab/></w:r>' + body, Object.assign({ keepLines: true, after: 60, ind: [480, 0], hang: 480, jc: jcOf(ln.al, 'j') }, extra || {}));
   }
   function mishnaParas() {
@@ -2007,11 +2477,11 @@
   async function loadAllSheets() {
     const r = await Store.list();
     if (!r.ok) throw new Error(r.error || 'לא הצלחתי לטעון את הרשימה');
-    const seen = new Set(), pick = [];
+    const seen = new Set(), pick = [], dups = [];
     r.data.forEach(x => {
       if (/\(העתק\)/.test(x.title || '')) return;   // עותקים שנוצרו בשכפול לא נכנסים לחוברת
       const p = parseTitle(x.title), key = p.ch < 900 ? p.mas + '|' + p.ch + '|' + p.no : x.id;
-      if (seen.has(key)) return;
+      if (seen.has(key)) { dups.push(x.title); return; }
       seen.add(key); pick.push(x);
     });
     const out = [], miss = [];
@@ -2026,6 +2496,7 @@
     // דף עם מילים מוחלפות לא ייטען לעולם בלי לשנות את האתר: שואלים אם להכין את החוברת בלעדיו
     if (miss.length && (await askTwo('לא נטענו: ' + miss.join(', ') + '. להכין את החוברת בלעדיהן?', 'ביטול', 'להכין בלעדיהן'))) throw new Error('החוברת לא הוכנה.');
     if (!out.length) throw new Error('אין עדיין סוגיות שמורות');
+    out.dups = dups;   // דפים נוספים באותו פרק ומספר, שלא נכללו
     return out;
   }
   // שורות המפתח, חלוקה לעמודי מפתח ומספרי העמודים. items: [{ d, np }]
@@ -2137,8 +2608,74 @@
       toast('לא הצלחתי להכין את החוברת: ' + (e && e.message ? e.message : e), 9000);
     } finally { bookBusy = false; if (btn) btn.classList.remove('dis'); }
   }
+  /* ---------- דף סיכומים נפרד, בסדר של "סדורה משנתו" ---------- */
+  const SUMS_NAMES = { sum: 'הסיכומים', short: 'הסיכומים הקצרים', all: 'כל הסיכומים' };
+  function sumsOf(st, which) { return (st.sums || []).filter(sm => which === 'all' || (which === 'short') === isShort(sm)); }
+  function sumsDocx(all, which) {
+    const items = all.map(d => ({ d, stages: (d.stages || []).map((st, si) => ({ st, si, sums: sumsOf(st, which) })).filter(x => x.sums.length) })).filter(x => x.stages.length);
+    if (!items.length) throw new Error('אין עדיין ' + SUMS_NAMES[which] + ' בסוגיות השמורות');
+    const toc = [], body = []; let bm = 0, lastCh = null, tocCh = null;
+    const mark = (p, id) => p.replace('</w:pPr>', `</w:pPr><w:bookmarkStart w:id="${id}" w:name="wkvs${id}"/>`).replace(/<\/w:p>$/, `<w:bookmarkEnd w:id="${id}"/></w:p>`);
+    const entry = (text, id, lvl) => toc.push(P(R(text, { sz: lvl ? 22 : 24, b: !lvl }) + '<w:r><w:tab/></w:r>' + pageRef('wkvs' + id, ''), { jc: 'start', before: lvl ? 0 : 80, ind: [lvl ? 400 : 0, 0] }).replace('<w:bidi/>', `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${CW}"/></w:tabs><w:bidi/>`));
+    items.forEach(({ d, stages }) => {
+      if (d.chapter && d.chapter !== lastCh) {
+        lastCh = d.chapter;
+        body.push(P(R(d.chapter, { font: HEAD_FONT, sz: 36 }), { jc: 'center', before: 360, after: 120, keepNext: true, outline: 0 }));
+      }
+      if (d.chapter && d.chapter !== tocCh) { tocCh = d.chapter; toc.push(P(R(d.chapter, { font: HEAD_FONT, sz: 28 }), { jc: 'start', before: 200, keepNext: true })); }
+      const title = `נושא ${topicNum(d.number)} – ${d.title}`;
+      bm++;
+      body.push(mark(P(R(title, { font: HEAD_FONT, sz: 30 }), { jc: 'center', before: 280, after: 40, keepNext: true, outline: 1 }), bm));
+      entry(title, bm, 0);
+      if (d.range) body.push(P(R(d.range, { sz: 22 }), { jc: 'center', after: 100, keepNext: true }));
+      stages.forEach(({ st, si, sums }) => {
+        const head = heNum(si + 1) + '] ' + (st.title || '');
+        bm++;
+        body.push(mark(P(R(head, { b: true, sz: 26 }), { jc: 'start', before: 160, after: 60, keepNext: true, outline: 2 }), bm));
+        entry(head, bm, 1);
+        sums.forEach(sm => {
+          const nm = sm.name || (isShort(sm) ? 'סיכום קצר' : 'סיכום');
+          if (nm !== 'סיכום' && !(which === 'short' && nm === 'סיכום קצר')) body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));
+          if (sm.tbl) { body.push(tblXml(sm, false), P('', { line: 120 })); return; }
+          parseRuns(sm.html).forEach((p, i) => {
+            const mk = sm.num === 'dec' ? (i + 1) + '.' : '•';
+            const runs = R(mk, { sz: 24 }) + '<w:r><w:tab/></w:r>' + p.runs.map(r => R(r.t, { b: r.b, sz: 24 })).join('');
+            body.push(P(runs, { jc: jcOf(p.al, 'j'), after: 40, ind: [HANG_TW, 0], hang: HANG_TW }));
+          });
+        });
+      });
+    });
+    const sect = `<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/><w:pgSz w:w="${PAGE_W}" w:h="16838"/><w:pgMar w:top="1250" w:right="${PAGE_M}" w:bottom="1400" w:left="${PAGE_M}" w:header="450" w:footer="350" w:gutter="0"/><w:cols w:space="708"/><w:bidi/><w:rtlGutter/></w:sectPr>`;
+    const headTxt = 'וקשרתם וכתבתם – ' + SUMS_NAMES[which];
+    const header = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${NSW}>${P(R(headTxt, { font: HEAD_FONT, sz: 24 }), { jc: 'center' })}</w:hdr>`;
+    const footer = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ${NSW}>${P('<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>', { jc: 'center' })}</w:ftr>`;
+    const tocHead = P(R('תוכן העניינים', { font: HEAD_FONT, sz: 40 }), { jc: 'center', after: 200 });
+    const first = P('', { pbb: true, line: 20, exact: true });
+    const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NSW}><w:body>${tocHead}${toc.join('')}${first}${body.join('')}${sect}</w:body></w:document>`;
+    const files = [
+      { name: '[Content_Types].xml', data: CT }, { name: '_rels/.rels', data: RELS },
+      { name: 'word/document.xml', data: doc }, { name: 'word/_rels/document.xml.rels', data: DOCRELS },
+      { name: 'word/styles.xml', data: STYLES }, { name: 'word/settings.xml', data: SETTINGS.replace('<w:defaultTabStop', '<w:updateFields w:val="true"/><w:defaultTabStop') },
+      { name: 'word/header1.xml', data: header }, { name: 'word/footer1.xml', data: footer }
+    ];
+    return { blob: zipStore(files), count: items.length, xml: doc };
+  }
+  async function exportSums(which, btn) {
+    if (bookBusy) { toast('הקובץ הקודם עוד בהכנה, רגע אחד.'); return; }
+    bookBusy = true; if (btn) btn.classList.add('dis');
+    try {
+      toast('אוסף את הסיכומים מכל הסוגיות...', 600000); await nextPaint();
+      const all = await loadAllSheets(), r = sumsDocx(all, which);
+      download('וקשרתם וכתבתם - ' + SUMS_NAMES[which] + '.docx', r.blob);
+      toast(`${SUMS_NAMES[which]} ירדו לתיקיית ההורדות (${r.count} סוגיות). כשוורד שואל אם לעדכן שדות, לוחצים "כן". אם מספרי העמודים בתוכן לא נכונים: Ctrl+A ואז F9.`
+        + (all.dups.length ? ' שימו לב, לא נכללו דפים כפולים: ' + all.dups.join(', ') + '.' : ''), all.dups.length ? 25000 : 14000);
+    } catch (e) {
+      console.warn('[wkv] sums', e);
+      toast('לא הצלחתי להכין את הקובץ: ' + (e && e.message ? e.message : e), 9000);
+    } finally { bookBusy = false; if (btn) btn.classList.remove('dis'); }
+  }
   // לבדיקות: מחזיר את ה-XML של הוורד
-  window.__wkvDocx = { booklet: bookletPages, bookletDocx: buildBookletDocx, pages: buildPages, pdf: buildPdf, build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
+  window.__wkvDocx = { sums: sumsDocx, booklet: bookletPages, bookletDocx: buildBookletDocx, pages: buildPages, pdf: buildPdf, build: buildDocument, header: buildHeader, footer: buildFooter, docx: buildDocx, getS: () => S };
 
   /* ---------- ייבוא מוורד (קובץ הרב עם התשובות) ---------- */
   const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -2296,7 +2833,7 @@
     clearTimeout(saveTimer); saveTimer = null;
     clearTimeout(txtTimer); txtTimer = null; TXT_BASE = null;
     UNDO = []; REDO = [];
-    if (rec && rec.id) rec.ver = verOf(data);   // לפני normalize, שמשנה את data
+    if (rec && rec.id && !rec.nover) rec.ver = verOf(data);
     S = normalize(data); CUR = rec; MODE = 'closed'; view = 'editor'; ACT = { kind: "", r: "st", si: -1, li: -1, xi: -1 }; LASTRANGE = null; INS_POS = "below";
     ROOT.innerHTML = editorShell();
     render();
@@ -2366,7 +2903,7 @@
   }
   async function openFromNav(id) {
     const seq = ++OPEN_SEQ;   // פתיחה חדשה מבטלת טעינה קודמת שעוד ממתינה
-    if (CUR && CUR.id === id) return;   // חזרה לדף הנוכחי מבטלת את הטעינה שמחכה
+    if (CUR && CUR.id === id && !CUR.stale) return;   // חזרה לדף הנוכחי מבטלת את הטעינה שמחכה
     if (!(await flush())) return;
     if (seq !== OPEN_SEQ) return;
     const g = await getPage(id, 'לא הצלחתי לפתוח: ');
@@ -2428,6 +2965,7 @@
         const rr = resolveNumberInput(no.value, titleIn);
         done({ chapter: chapterLabel(pl.name(), +chSel.value), number: rr.num === null ? '' : numStore(rr.num), title: rr.title !== null ? rr.title : titleIn, msg: rr.msg });
       };
+      d.querySelector('#wkNsTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); spaceAtCaret(e.target); } });
       no.focus();
     });
   }
@@ -2445,6 +2983,7 @@
         <div class="wk-actions" style="margin-top:12px"><button class="wk-ok" id="wkTdOk">שמירה</button><button id="wkTdCancel">ביטול</button></div></div>`;
       document.body.appendChild(d);
       const done = v => { d.remove(); res(v); };
+      d.querySelectorAll('#wkTdCh,#wkTdTi,#wkTdH1,#wkTdH2').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); spaceAtCaret(i); } }));
       d.querySelector('#wkTdCancel').onclick = () => done(null);
       d.addEventListener('click', e => { if (e.target === d) done(null); });
       d.querySelector('#wkTdOk').onclick = () => {
@@ -2607,6 +3146,17 @@
     all: '<path d="M3 5h18M3 10h12M3 15h18M3 20h12"/>',
     alj: '<path d="M3 5h18M3 10h18M3 15h18M3 20h18"/>'
   };
+  Object.assign(ICONS, {
+    splitst: '<rect x="4" y="3" width="16" height="6" rx="1"/><rect x="4" y="15" width="16" height="6" rx="1"/><path d="M3 12h18" stroke-dasharray="3 2"/>',
+    mergest: '<rect x="4" y="3" width="16" height="6" rx="1"/><rect x="4" y="15" width="16" height="6" rx="1"/><path d="M12 9v6M9.5 12.5L12 15l2.5-2.5"/>',
+    stup: '<rect x="4" y="13" width="16" height="8" rx="1"/><path d="M12 10V3M8.5 6.5L12 3l3.5 3.5"/>',
+    stdown: '<rect x="4" y="3" width="16" height="8" rx="1"/><path d="M12 14v7M8.5 17.5L12 21l3.5-3.5"/>',
+    lnup: '<path d="M4 17h16M4 21h10M12 13V3M8.5 6.5L12 3l3.5 3.5"/>',
+    lndown: '<path d="M4 3h16M4 7h10M12 11v10M8.5 17.5L12 21l3.5-3.5"/>',
+    splittp: '<path d="M5 3h9l4 4v3M5 3v18h13v-7"/><path d="M2 12h20" stroke-dasharray="3 2"/>',
+    mergetp: '<path d="M4 3h7v8H4zM13 3h7v8h-7zM8 15h8v6H8z"/><path d="M12 11v4"/>',
+    free: '<path d="M4 6h16M4 12h16M4 18h9"/>'
+  });
   const ic = n => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
   const rb = (id, icon, label, title, extra) => `<button class="rb${extra && extra.cls ? ' ' + extra.cls : ''}" id="${id}" title="${esc(title)}"${extra && extra.attr ? ' ' + extra.attr : ''}><span class="ri">${icon}</span><span class="rl">${label}</span></button>`;
   const rbFile = (id, icon, label, title, accept) => `<label class="rb" title="${esc(title)}"><span class="ri">${icon}</span><span class="rl">${label}</span><input id="${id}" type="file" accept="${accept}" hidden></label>`;
@@ -2615,7 +3165,13 @@
   let LASTRANGE = null;         // הבחירה האחרונה בתוך הדף (נשמרת כשהפוקוס עובר לתיבת הבחירה של הגודל)
 
   const curSi = () => (ACT.si >= 0 && ACT.si < S.stages.length) ? ACT.si : S.stages.length - 1;
-  const needEdit = () => { if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return false; } return true; };
+  // לפני כל פעולה שתלויה במיקום הסמן: מרעננים את המיקום מהבחירה הנוכחית בדף. כך לחיצה מיד אחרי הצבת הסמן
+  // לא נעשית לפני שאירוע selectionchange טופל. אם הבחירה כבר לא בדף, נשאר המיקום השמור.
+  function freshAct() {
+    const s = getSelection(), n = s && s.rangeCount && s.anchorNode, el = n && (n.nodeType === 1 ? n : n.parentElement), sheet = $('#wkSheet');
+    if (el && sheet && sheet.contains(el)) syncAct();
+  }
+  const needEdit = () => { if (MODE === 'open') { toast('עוברים ללשונית "סגור" כדי לערוך.'); return false; } freshAct(); return !staleStop(); };
   // המסכת והפרק של הדף הפתוח (ברירת המחדל בחלונות)
   function curPlace() { const p = parseTitle((S && S.chapter) || ''); return { mas: p.mas, ch: p.ch <= MAX_CH ? p.ch : 1 }; }
 
@@ -2671,11 +3227,11 @@
   }
   /* שורה חדשה או כותרת חדשה במקום הסמן, כמו בוורד: מתחת לשורה שבה עומד הסמן (או מעליה, לפי הבחירה "מעל"),
      ואם הסמן בתיבת סיכום, במשנה, בשם הנושא או בכותרת של שלב: בהתאם למקום. */
-  function insertBlock(hd) {
+  function insertBlock(hd, free) {
     if (!needEdit()) return;
     beforeStructural();
     const above = INS_POS === 'above';
-    const nl = hd ? { t: '', k: '', hd: true } : { t: '', k: '' };
+    const nl = hd ? { t: '', k: '', hd: true } : free ? { t: '', k: '', free: true } : { t: '', k: '' };
     const A = ACT; let at;   // at = { r, si, li }
     const lastSi = S.stages.length - 1;
     const endOfStage = si => { const st = S.stages[si]; resolveSlots(st); return { r: 'st', si, li: st.lines.length }; };
@@ -2708,7 +3264,7 @@
   function setLetter(k) {
     if (!needEdit()) return;
     const ln = ACT.kind === 'line' && ACT.li >= 0 ? lineList(ACT.r, ACT.si)[ACT.li] : null;
-    if (!ln || ln.hd) { toast('לחצו בתוך שורת גמרא, ואז בחרו אות.'); return; }
+    if (!ln || ln.hd || ln.free) { toast('לחצו בתוך שורת גמרא, ואז בחרו אות.'); return; }
     beforeStructural();
     ln.k = k; delete ln.g;
     const q = ACT.r === 'st' ? `.stage[data-si="${ACT.si}"] .line[data-li="${ACT.li}"] .sq` : `.rgn[data-r="${ACT.r}"] .line[data-li="${ACT.li}"] .sq`;
@@ -2868,7 +3424,7 @@
   });
 
   // הלשונית שפתוחה בסרגל. נזכרת בין כניסות (במחשב הזה)
-  const RIBBON_TABS = ['edit', 'add', 'file'];
+  const RIBBON_TABS = ['edit', 'add', 'struct', 'file'];
   function getRibbonTab() {
     try { const t = localStorage.getItem('wkv-ribbon-tab'); return RIBBON_TABS.indexOf(t) >= 0 ? t : 'edit'; } catch (e) { return 'edit'; }
   }
@@ -2887,8 +3443,11 @@
     const alb = (a, icon, label, title) => rb('wkAl' + a, ic(icon), label, title, { attr: `data-edit data-al-btn="${a}"` });
     return `<div class="wkv-root mode-closed wk-ed" id="wkRoot">
       <div class="wk-top">
+        <div class="wk-hrow">
         <header class="wk-title"><span class="wk-tt">וקשרתם וכתבתם</span><span class="wk-status" id="wkStatus"></span><span class="wk-net" id="wkNet" hidden></span><span class="wk-sp"></span><button class="wk-tbtn" id="wkHelp" title="הסבר קצר על העבודה בתוכנה">עזרה</button><a class="wk-tbtn" href="#home" data-home title="חזרה לאתר הראשי">האתר הראשי</a></header>
-        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><button class="wk-tbtn wb-edit" id="wkEditTitle" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים של הדף">עריכת כותרת</button><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
+        <div class="wk-banner"><span class="wb-l">הסוגיה הפתוחה עכשיו:</span><b id="wkBannerName"></b><button class="wk-tbtn wb-edit" id="wkEditTitle" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים של הדף. שינוי המספר מזיז את הנושא ברשימה">עריכת כותרת</button><span class="wk-sp"></span><span class="wb-mode" id="wkBannerMode"></span></div>
+        </div>
+        <div class="wk-trow">
         <div class="wk-quick" role="toolbar" aria-label="פעולות תמידיות">
           ${rb('wkUndo', ic('undo'), 'ביטול', 'מבטל את הפעולה האחרונה (קיצור: Ctrl+Z)')}${rb('wkRedo', ic('redo'), 'חזרה', 'מחזיר פעולה שבוטלה (קיצור: Ctrl+Y)')}
           <span class="wk-qsep" aria-hidden="true"></span>
@@ -2899,7 +3458,9 @@
         <div class="wk-tabs" role="tablist" aria-label="לשוניות הסרגל">
           <button class="wk-tab" role="tab" data-tab="edit" id="wkTabEdit">עריכה</button>
           <button class="wk-tab" role="tab" data-tab="add" id="wkTabAdd">הוספה</button>
+          <button class="wk-tab" role="tab" data-tab="struct" id="wkTabStruct">מבנה</button>
           <button class="wk-tab" role="tab" data-tab="file" id="wkTabFile">הדפסה וקבצים</button>
+        </div>
         </div>
         <div class="wk-ribbon" role="toolbar">
         <div class="wk-tabpanel" data-tab="edit" id="wkPanelEdit" role="tabpanel">
@@ -2911,6 +3472,11 @@
         <div class="wk-tabpanel" data-tab="add" id="wkPanelAdd" role="tabpanel">
           <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkHang', ic('num'), 'אותיות בחוץ', 'סיכום קצר שבו עומד הסמן: האות או המספר עומדים מחוץ לשורות, וכל הטקסט מיושר לידם', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
+        </div>
+        <div class="wk-tabpanel" data-tab="struct" id="wkPanelStruct" role="tabpanel">
+          <div class="rg">${rb('wkSplitStage', ic('splitst'), 'חלוקת שלב כאן', 'מהשורה שבה עומד הסמן והלאה נפתח שלב חדש', { attr: 'data-edit' })}${rb('wkMergeStage', ic('mergest'), 'איחוד עם הבא', 'מצרף את השלב הבא לשלב שבו עומד הסמן. הכותרת שלו נשמרת כשורת כותרת', { attr: 'data-edit' })}${rb('wkStageUp', ic('stup'), 'שלב למעלה', 'מזיז את כל השלב למעלה (Alt+Shift+חץ למעלה, כשהסמן בכותרת השלב)', { attr: 'data-edit' })}${rb('wkStageDown', ic('stdown'), 'שלב למטה', 'מזיז את כל השלב למטה (Alt+Shift+חץ למטה, כשהסמן בכותרת השלב)', { attr: 'data-edit' })}</div>
+          <div class="rg">${rb('wkLineUp', ic('lnup'), 'שורה למעלה', 'מזיז את השורה למעלה, גם לשלב הקודם (Alt+Shift+חץ למעלה)', { attr: 'data-edit' })}${rb('wkLineDown', ic('lndown'), 'שורה למטה', 'מזיז את השורה למטה, גם לשלב הבא (Alt+Shift+חץ למטה)', { attr: 'data-edit' })}${rb('wkAddFree', ic('free'), 'טקסט חופשי', 'מוסיף שורה בלי ריבוע אות, לכתיבה חופשית בתוך הגמרא', { attr: 'data-edit' })}</div>
+          <div class="rg">${rb('wkSplitTopic', ic('splittp'), 'העברה לדף חדש', 'מהשלב שבו עומד הסמן והלאה הכול עובר לדף חדש', { attr: 'data-edit' })}${rb('wkMergeTopic', ic('mergetp'), 'צירוף מנושא אחר', 'מצרף לסוף הדף את השלבים של נושא אחר. הנושא האחר לא נמחק', { attr: 'data-edit' })}</div>
         </div>
         <div class="wk-tabpanel" data-tab="file" id="wkPanelFile" role="tabpanel">
           <div class="rg rg-mode rg-print"><div class="rg-cap">הדפסה</div><div class="rg-row">${rb('wkPrintClosed', ic('print'), 'הדפסת סגור', 'מציג את הדף עם התשובות ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintOpen', ic('print'), 'הדפסת פתוח', 'מציג את הדף לתלמיד ופותח מיד את חלון ההדפסה', { cls: 'rb-mode' })}${rb('wkPrintSet', ic('print'), 'הדפסה עם הגדרות מדפסת', 'מציג את הדף ואת ההנחיה: להגדרות מדפסת (חוברת, הידוק, כמה עותקים) לוחצים Ctrl+Shift+P', { cls: 'rb-mode' })}</div><div class="rg-help" id="wkPrintHelp">${PRINT_HELP_RB}</div></div>
@@ -2955,6 +3521,7 @@
     const sheet = $('#wkSheet');
     sheet.addEventListener('input', onInput);
     sheet.addEventListener('keydown', onKeyDown);
+    sheet.addEventListener('focusin', edgeSpaceToNbsp);
     sheet.addEventListener('paste', onPaste);
     sheet.addEventListener('click', onClick);
     sheet.addEventListener('focusout', onFocusOutNumber);
@@ -2979,6 +3546,15 @@
     $('#wkAddHead').onclick = () => insertBlock(true);
     ROOT.querySelectorAll('[data-ins]').forEach(b => b.onclick = () => { INS_POS = b.dataset.ins; ROOT.querySelectorAll('[data-ins]').forEach(x => x.classList.toggle('on', x === b)); });
     $('#wkAddStage').onclick = () => ribbonAdd('addstage');
+    $('#wkSplitStage').onclick = splitStage;
+    $('#wkMergeStage').onclick = mergeStage;
+    $('#wkStageUp').onclick = () => moveStage(-1);
+    $('#wkStageDown').onclick = () => moveStage(1);
+    $('#wkLineUp').onclick = () => moveLine(-1);
+    $('#wkLineDown').onclick = () => moveLine(1);
+    $('#wkAddFree').onclick = () => insertBlock(false, true);
+    $('#wkSplitTopic').onclick = splitTopic;
+    $('#wkMergeTopic').onclick = mergeTopic;
     $('#wkAddSum').onclick = () => ribbonAdd('addsum', 'sum');
     $('#wkAddShort').onclick = () => ribbonAdd('addsum', 'short');
     $('#wkNum').onclick = toggleShortNum;
@@ -3093,10 +3669,17 @@
         <b style="flex:1">חוברת אחת מכל הסוגיות, עם מפתח עניינים ומספרי עמודים רצופים</b>
         <button id="wkBkPdfC">PDF סגור</button><button id="wkBkPdfO">PDF פתוח</button><button id="wkBkWdC">וורד סגור</button><button id="wkBkWdO">וורד פתוח</button>
       </div>
+      <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
+        <b style="flex:1">דף סיכומים נפרד מכל הסוגיות, עם תוכן עניינים (וורד)</b>
+        <button id="wkSumAll">כל הסיכומים</button><button id="wkSumReg">סיכומים</button><button id="wkSumShort">סיכומים קצרים</button>
+      </div>
       <div class="wk-sub">הסוגיות מסודרות לפי פרק ונושא. לוחצים על "פתח" כדי לערוך סוגיה, או על "סוגיה חדשה" כדי לפתוח דף חדש.</div>
       <div class="wk-card" id="wkCards"><div class="wk-empty">טוען...</div></div>
     </div></div>`;
     $('#wkNew').onclick = () => newFromList();
+    $('#wkSumAll').onclick = e => exportSums('all', e.currentTarget);
+    $('#wkSumReg').onclick = e => exportSums('sum', e.currentTarget);
+    $('#wkSumShort').onclick = e => exportSums('short', e.currentTarget);
     $('#wkBkPdfC').onclick = e => exportBookletPdf('closed', e.currentTarget);
     $('#wkBkPdfO').onclick = e => exportBookletPdf('open', e.currentTarget);
     $('#wkBkWdC').onclick = e => exportBookletWord(false, e.currentTarget);
@@ -3116,7 +3699,7 @@
       h += `<div class="wk-row" data-id="${esc(x.id)}">
         <span class="wk-t">${esc(x.title)}</span>
         <span class="wk-d">${x.updated_at ? esc(new Date(x.updated_at).toLocaleDateString('he-IL')) : ''}</span>
-        <button data-a="open">פתח</button><button data-a="rename" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים">שינוי שם</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
+        <button data-a="open">פתח</button><button data-a="rename" title="משנה את הפרק, מספר הנושא, השם והמילים בצדדים. הרשימה מסודרת לפי המספר, ולכן שינוי המספר מזיז את הנושא ברשימה">שינוי שם</button><button data-a="dup">שכפול</button><button data-a="del" class="wk-danger" title="מוחק את הסוגיה הזאת לצמיתות (שואל לפני כן)">מחק</button></div>`;
     });
     box.innerHTML = h;
     box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => rowAction(b.dataset.a, b.closest('.wk-row').dataset.id, r.data));
@@ -3170,7 +3753,7 @@
       const c = await Store.create(recordTitle(d), d);
       if (!c.ok) { showEditor(d, { id: null, title: '' }); scheduleSave(); toast('הסוגיה נטענה, אבל לא נשמרה באתר. אפשר להמשיך לעבוד, ננסה לשמור שוב בשינוי הבא.', 7000); return; }
       const g = await Store.get(c.id);
-      showEditor(g.ok ? g.data : d, { id: c.id, title: recordTitle(d) });
+      showEditor(g.ok ? g.data : d, { id: c.id, title: recordTitle(d), nover: !g.ok });
     } catch (err) { alert('לא הצלחתי לטעון את הקובץ: ' + err.message); }
   }
 
@@ -3180,6 +3763,7 @@
     // ניקוי טיימר/חלון פתוח מהכניסה הקודמת
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; if (S && CUR && dirty) doSave(); }
     document.querySelectorAll('.wk-modal-bg').forEach(x => x.remove());
+    TOPIC_BUSY = false; SHORT_ASK = false;
     // בהמשך: אם הדף נסגר עם שינוי שלא נשמר, נשמור לפני מעבר (ראו wkBack)
     if (!window.__wkvStyled) {
       window.__wkvStyled = true;
