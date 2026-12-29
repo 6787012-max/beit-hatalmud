@@ -35,6 +35,14 @@
       '.wp-line .grow{flex:1 1 180px;min-width:0}',
       '.wp-muted{color:var(--muted);font-size:.82rem}',
       '.wp .btn-primary{width:auto}',
+      '#wtShow{position:fixed;inset:0;z-index:100000;background:#fff;color:#111;direction:rtl;display:flex;flex-direction:column;padding:4vh 4vw;overflow:auto;text-align:center}',
+      '#wtShow .wts-in{margin:auto;max-width:100%;overflow-wrap:anywhere}#wtShow h1{font-size:clamp(2rem,6vw,5rem);margin:.2em 0}',
+      '#wtShow .wts-kind{font-size:clamp(1.1rem,2.5vw,2rem);color:#2b7c98;font-weight:700}',
+      '#wtShow .wts-body{font-size:clamp(1.5rem,4vw,3.4rem);line-height:1.5;white-space:pre-wrap}',
+      '#wtShow .wts-ans{font-size:clamp(1.5rem,4vw,3.4rem);margin-top:1em;border-top:3px solid #2b7c98;padding-top:.5em;white-space:pre-wrap}',
+      '#wtShow .wts-bar{display:flex;gap:12px;justify-content:center;margin-top:3vh}',
+      '#wtShow button{font-family:inherit;font-size:1.2rem;padding:10px 24px;border-radius:10px;border:2px solid #2b7c98;background:#fff;color:#2b7c98;cursor:pointer}',
+      '@media print{body.wt-showing>*:not(#wtShow){display:none !important}#wtShow{position:static}#wtShow .wts-bar{display:none}}',
       '.wt-stages{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}',
       '.wp-stage{flex:1 1 130px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);font-family:inherit;font-size:.8rem;font-weight:700;padding:6px 8px;cursor:pointer}',
       '.wp-stage.done{border-color:var(--g,#1f8a5b);color:var(--g,#1f8a5b)}',
@@ -137,7 +145,7 @@
       (t.content ? '<div style="white-space:pre-wrap">' + esc(t.content) + '</div>' : '') +
       (t.reported_at ? '<div class="wp-muted">דווח ' + day(t.reported_at) + ' · ' + who(t.reported_by) + (t.report_note ? ' · ' + esc(t.report_note) : '') + '</div>' : '') +
       (ctx.canWrite ? '<div class="wp-line" style="margin-top:7px"><input class="inp grow" data-rnote placeholder="הערה לדיווח (רשות)" value="' + esc(t.report_note || '') + '">' +
-        (t.is_private ? '<span class="wp-muted">לא להעתיק לכאן את מה שהתלמיד כתב, רק אם בוצע</span>' : '') + '</div><div class="wp-line">' + btns + '</div>' : '') +
+        (t.is_private || (ctx.therapy && ctx.therapy.has(String(t.activity_id))) ? '<span class="wp-muted">לא להעתיק לכאן את מה שהתלמיד כתב, רק אם בוצע</span>' : '') + '</div><div class="wp-line">' + btns + '</div>' : '') +
       (manage ? '<div class="wp-line"><button type="button" class="btn-ghost xs" data-tedit><i class="bi bi-pencil"></i> עריכה</button><button type="button" class="btn-ghost xs" data-tdel style="color:var(--danger)"><i class="bi bi-trash"></i> מחיקה</button></div>' : '') +
       '</div>';
   }
@@ -154,6 +162,22 @@
     if (ok) toast('הדיווח נשמר');
     return !!ok;
   }
+  const therapyIds = acts => new Set(acts.filter(a => a.category === C().THERAPY).map(a => String(a.id)));
+  // ניהול המאגר: הוספה לכל איש צוות; עריכה וכיבוי ליוצר, למנהל ולמי שעורך מדדים
+  const canAct = a => C().canManage(a, window.currentUser) || window.cv3WriteTrack.canEditMetrics(window.currentUser);
+  function libraryAdmin(acts, edit) {
+    const a = edit || {};
+    return '<details class="wp-card" data-lib' + (edit ? ' open' : '') + '><summary>ניהול מאגר הפעילויות (' + acts.length + ')</summary>' +
+      C().CATEGORIES.map(cat => acts.filter(x => x.category === cat).map(x => '<div class="wp-line" data-act="' + x.id + '"><span class="grow">' + esc(x.title) + ' <span class="wp-muted">· ' + esc(cat) + (x.active === false ? ' · כבויה' : '') + '</span></span>' +
+        (canAct(x) ? '<button type="button" class="btn-ghost xs" data-aedit>עריכה</button><button type="button" class="btn-ghost xs" data-aact>' + (x.active === false ? 'הפעלה' : 'כיבוי') + '</button>' : '') + '</div>').join('')).join('') +
+      '<div class="wp-line" style="margin-top:8px"><input class="inp grow" data-a="title" placeholder="שם הפעילות" value="' + esc(a.title || '') + '">' +
+      '<select class="inp" data-a="category">' + C().CATEGORIES.map(c => '<option' + (a.category === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></div>' +
+      '<div class="wp-line"><textarea class="inp" rows="2" data-a="instructions" placeholder="הוראות קצרות">' + esc(a.instructions || '') + '</textarea></div>' +
+      '<div class="wp-line"><button type="button" class="btn-ghost sm" data-asave>' + (a.id ? 'שמירת השינוי' : 'הוספה למאגר') + '</button></div></details>';
+  }
+  const libraryPick = acts => '<div data-pick hidden>' + (C().byCategory(acts).map(g => '<div class="wp-muted">' + esc(g.category) + '</div><div class="wp-line">' +
+    g.list.map(a => '<button type="button" class="btn-ghost sm" data-use="' + a.id + '">' + esc(a.title) + '</button>').join('') + '</div>').join('') || '<div class="wp-muted">המאגר ריק</div>') + '</div>';
+
   async function softDelete(table, id) {
     if (!await window.UI.confirm('להעביר לסל? הרשומה לא תוצג יותר.')) return false;
     return !!await write(table, { deleted_at: new Date().toISOString() }, id);
@@ -161,11 +185,12 @@
 
   async function tasks(el, ctx) {
     const sid = ctx.student.id;
-    const [rows, plans] = await Promise.all([window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_plans', sid)]);
+    const [rows, plans, acts] = await Promise.all([window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_plans', sid), window.store.list('writing_activities')]);
+    ctx = Object.assign({}, ctx, { therapy: therapyIds(acts) });
     const list = C().liveRows(rows).slice().sort(C().byDue);
     const goals = ((C().latestPlan(plans) || {}).goals) || [];
     const goalText = id => (goals.find(g => g.id === id) || {}).text || '';
-    let editId = null;
+    let editId = null, activityId = null, editAct = null;
     const goalOpts = cur => '<option value="">בלי מטרה</option>' + goals.map(g => '<option value="' + esc(g.id) + '"' + (g.id === cur ? ' selected' : '') + '>' + esc(g.text) + '</option>').join('');
     const card = t => taskCard(ctx, t, goalText(t.goal_id) ? '<div class="wp-muted"><i class="bi bi-bullseye"></i> ' + esc(goalText(t.goal_id)) + '</div>' : '');
 
@@ -174,16 +199,19 @@
       return '<div class="wp-card" data-tform><div class="wp-line"><b>' + (t.id ? 'עריכת משימה' : 'משימה חדשה') + '</b></div>' +
         '<div class="wp-line"><label>תאריך <input type="date" class="inp" data-f="due_date" value="' + esc(t.due_date || todayStr()) + '"></label>' +
         '<label>שעה (רשות) <input type="time" class="inp" data-f="due_time" value="' + esc(String(t.due_time || '').slice(0, 5)) + '"></label></div>' +
+        '<div class="wp-line"><button type="button" class="btn-ghost sm" data-lpick><i class="bi bi-collection"></i> בחירה מהמאגר</button></div>' + libraryPick(acts) +
         '<div class="wp-line"><input class="inp grow" data-f="title" placeholder="כותרת המשימה" value="' + esc(t.title || '') + '"></div>' +
         '<div class="wp-line"><textarea class="inp" rows="2" data-f="content" placeholder="מה לעשות">' + esc(t.content || '') + '</textarea></div>' +
         '<div class="wp-line"><select class="inp grow" data-f="goal_id">' + goalOpts(t.goal_id) + '</select></div>' +
+        '<div class="wp-line"><label><input type="checkbox" data-f="is_private"' + (t.is_private ? ' checked' : '') + '> משימה פרטית: נראית רק למי שיצר אותה ולמנהל</label></div>' +
         '<div class="wp-line"><button type="button" class="btn-primary sm" data-tsave><i class="bi bi-check2-circle"></i> שמירת המשימה</button>' +
         (t.id ? '<button type="button" class="btn-ghost sm" data-tcancel>ביטול</button>' : '') + '</div></div>';
     }
     function draw(edit) {
       editId = edit ? edit.id : null;
+      activityId = edit ? edit.activity_id || null : null;
       const open = list.filter(t => t.status === 'open'), done = list.filter(t => t.status !== 'open').reverse();
-      el.innerHTML = '<div class="wp">' + (ctx.canWrite ? form(edit) : '') +
+      el.innerHTML = '<div class="wp">' + (ctx.canWrite ? form(edit) + libraryAdmin(acts, editAct) : '') +
         '<h4>פתוחות (' + open.length + ')</h4>' + (open.map(card).join('') || '<div class="wp-muted">אין משימות פתוחות</div>') +
         (done.length ? '<h4>דווחו (' + done.length + ')</h4>' + done.map(card).join('') : '') + '</div>';
     }
@@ -193,12 +221,31 @@
       const b = e.target.closest('button'); if (!b || !ctx.canWrite) return;
       const box = b.closest('[data-task]');
       const t = box && list.find(x => String(x.id) === box.dataset.task);
-      if (b.hasAttribute('data-tsave')) {
+      const actBox = b.closest('[data-act]');
+      const act = actBox && acts.find(x => String(x.id) === actBox.dataset.act);
+      if (b.hasAttribute('data-lpick')) { const p = el.querySelector('[data-pick]'); p.hidden = !p.hidden; }
+      else if (b.dataset.use) {
+        const a = acts.find(x => String(x.id) === b.dataset.use);
+        const v = C().fromActivity(a), f = k => el.querySelector('[data-tform] [data-f="' + k + '"]');
+        f('title').value = v.title; f('content').value = v.content; f('is_private').checked = v.is_private;
+        activityId = v.activity_id; el.querySelector('[data-pick]').hidden = true;
+      } else if (b.hasAttribute('data-asave')) {
+        const f = k => val(el, '[data-a="' + k + '"]');
+        if (!f('title')) { toast('חובה שם לפעילות', 'err'); return; }
+        const row = { title: f('title'), category: f('category'), instructions: f('instructions') || null };
+        b.disabled = true;
+        const ok = await write('writing_activities', editAct ? row : Object.assign({ active: true, sort_order: 100 }, row), editAct ? editAct.id : null);
+        b.disabled = false;
+        if (ok) { toast('המאגר עודכן'); await again(); }
+      } else if (b.hasAttribute('data-aedit')) { editAct = act; draw(); el.querySelector('[data-lib]').scrollIntoView({ block: 'nearest' }); }
+      else if (b.hasAttribute('data-aact')) { if (await write('writing_activities', { active: act.active === false }, act.id)) await again(); }
+      else if (b.hasAttribute('data-tsave')) {
         const f = k => val(el, '[data-tform] [data-f="' + k + '"]');
         if (!f('title') || !f('due_date')) { toast('חובה כותרת ותאריך', 'err'); return; }
-        const row = { due_date: f('due_date'), due_time: f('due_time') || null, title: f('title'), content: f('content') || null, goal_id: f('goal_id') || null };
+        const row = { due_date: f('due_date'), due_time: f('due_time') || null, title: f('title'), content: f('content') || null, goal_id: f('goal_id') || null,
+          activity_id: activityId, is_private: el.querySelector('[data-tform] [data-f="is_private"]').checked };
         b.disabled = true;
-        const ok = await write('writing_tasks', editId == null ? Object.assign({ student_id: Number(sid), status: 'open', is_private: false }, row) : row, editId);
+        const ok = await write('writing_tasks', editId == null ? Object.assign({ student_id: Number(sid), status: 'open' }, row) : row, editId);
         b.disabled = false;
         if (ok) { toast('המשימה נשמרה'); await again(); }
       } else if (b.hasAttribute('data-tcancel')) draw();
@@ -214,7 +261,9 @@
   async function today(el, ctx) {
     injectCss();
     const byId = new Map(ctx.students.map(s => [String(s.id), s]));
-    const list = C().openToday(await window.store.list('writing_tasks'), todayStr()).filter(t => byId.has(String(t.student_id)));
+    const [all, acts] = await Promise.all([window.store.list('writing_tasks'), window.store.list('writing_activities')]);
+    ctx = Object.assign({}, ctx, { therapy: therapyIds(acts) });
+    const list = C().openToday(all, todayStr()).filter(t => byId.has(String(t.student_id)));
     const cls = s => (ctx.classes.find(c => String(c.id) === String(s.class_id)) || {}).name || '';
     el.innerHTML = '<div class="wp"><div class="wp-muted">' + list.length + ' משימות פתוחות להיום, ' + list.filter(t => t.late).length + ' מהן באיחור</div>' +
       (list.map(t => {
@@ -277,7 +326,6 @@
   const lsKey = sid => 'wt_sw_' + (me() || 'x') + '_' + sid;
   const lsLoad = sid => { try { return JSON.parse(localStorage.getItem(lsKey(sid))) || {}; } catch (_) { return {}; } };
   const lsSave = (sid, d) => { try { localStorage.setItem(lsKey(sid), JSON.stringify(d)); } catch (_) {} };
-  const lsDrop = sid => { try { localStorage.removeItem(lsKey(sid)); } catch (_) {} };
 
   async function dict(el, ctx) {
     const sid = ctx.student.id;
@@ -404,7 +452,7 @@
           duration_ms: time.duration_ms, excluded_ms: time.excluded_ms, stops: time.stops, text_words: t.word_count || C().wordCount(t.body),
           words_written: words, note: String(d.note || '').trim() || null });
         b.disabled = false;
-        if (saved) { lsDrop(sid); toast('הבדיקה נשמרה'); await again(); }
+        if (saved) { lsSave(sid, { textId: d.textId, kind: d.kind }); toast('הבדיקה נשמרה'); await again(); }
       } else if (b.hasAttribute('data-ddel')) { if (await softDelete('writing_dictations', row.id)) await again(); }
       else if (b.hasAttribute('data-xsave')) {
         const title = val(el, '[data-x="title"]'), body = val(el, '[data-x="body"]');
@@ -454,7 +502,8 @@
 
   async function evaluate(el, ctx) {
     const sid = ctx.student.id;
-    const [plans, rows, all] = await Promise.all([window.store.byStudent('writing_plans', sid), window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_dictations', sid)]);
+    const [plans, rows, all, acts] = await Promise.all([window.store.byStudent('writing_plans', sid), window.store.byStudent('writing_tasks', sid), window.store.byStudent('writing_dictations', sid), window.store.list('writing_activities')]);
+    const notebook = list => { const n = C().notebookCounts(list, acts); return n.total ? 'משימות סדר המחברת: בוצעו ' + n.done + ' מתוך ' + n.total : 'אין משימות סדר המחברת'; };
     const items = C().firstLast(ctx.metrics, ctx.rows);
     const series = C().speedSeries(all);
     const goals = ((C().latestPlan(plans) || {}).goals) || [];
@@ -464,7 +513,7 @@
     el.innerHTML = '<div class="wp"><div class="wp-line"><button type="button" class="btn-ghost sm" data-summary><i class="bi bi-printer"></i> דף מסכם להדפסה</button></div>' +
       '<h4>מיפוי ראשון מול אחרון</h4>' + table +
       '<h4>מהירות כתיבה לאורך זמן</h4>' + (series.length ? speedSvg(series) : '<div class="wp-muted">עדיין אין בדיקות מהירות</div>') +
-      '<h4>משימות לפי מצב</h4><div data-counts>' + countsText(C().taskCounts(rows)) + '</div>' +
+      '<h4>משימות לפי מצב</h4><div data-counts>' + countsText(C().taskCounts(rows)) + '</div><div data-notebook>' + notebook(rows) + '</div>' +
       '<h4>מטרות שהושגו</h4>' + goalsHtml + '</div>';
     el.oninput = el.onchange = null;
     el.onclick = e => {
@@ -473,7 +522,7 @@
       print(sheetHead('סיכום מעקב כתיבה', window.UI.fullName(ctx.student), day(todayStr())) +
         '<h3>מיפוי ראשון מול אחרון</h3>' + table +
         '<h3>מהירות כתיבה</h3>' + (series.length ? series.map(s => '<div><b>' + s.kind + ':</b> ' + s.points.map(p => day(p.date) + ' – ' + p.wpm).join(' · ') + ' (מילים בדקה)</div>').join('') : '<div>אין בדיקות</div>') +
-        '<h3>משימות</h3><div>' + countsText(t.counts) + '</div>' +
+        '<h3>משימות</h3><div>' + countsText(t.counts) + '</div><div>' + notebook(t.list) + '</div>' +
         (t.list.length ? '<ul>' + t.list.map(x => '<li>' + day(x.due_date) + ' · ' + esc(x.title) + ' · ' + C().TASK_STATUS[x.status] + '</li>').join('') + '</ul>' : '') +
         (t.privateCount ? '<div>משימות פרטיות: ' + t.privateCount + ' (לא מפורטות)</div>' : '') +
         '<h3>מטרות</h3>' + (goals.length ? '<ul>' + goals.map(g => goalLine(ctx, g)).join('') + '</ul>' : '<div>לא נקבעו מטרות</div>'));
@@ -489,5 +538,5 @@
     catch (e) { el.innerHTML = '<div class="wt-empty"><i class="bi bi-exclamation-triangle"></i>טעינת הלשונית נכשלה: ' + esc(e && e.message || e) + '</div>'; console.error(e); }
   }
 
-  window.cv3WriteTabs = { TABS, render, today, stageBar };
+  window.cv3WriteTabs = { TABS, render, today, stageBar, util: { esc, val, day, write, toast, todayStr, injectCss } };
 })();

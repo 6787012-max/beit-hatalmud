@@ -233,6 +233,7 @@
       '<div class="head-actions"><button class="btn-ghost sm" id="wtTable"><i class="bi bi-table"></i> מבט כיתתי</button> ' +
       '<button class="btn-ghost sm" id="wtProg"><i class="bi bi-graph-up"></i> התקדמות לפי תאריכים</button> ' +
       '<button class="btn-ghost sm" id="wtToday"><i class="bi bi-calendar-day"></i> פתוח היום</button> ' +
+      '<button class="btn-ghost sm" id="wtContests"><i class="bi bi-trophy"></i> תחרויות וחידות</button> ' +
       (canEditMetrics(window.currentUser) ? '<button class="btn-ghost sm" id="wtCfg"><i class="bi bi-gear"></i> מדדים</button>' : '') + '</div></div>' +
       '<div class="wt-bar"><select class="inp" id="wtClass"><option value="">בחר כיתה…</option></select></div>' +
       '<div class="wt-main"><aside class="wt-list" id="wtList"></aside><section class="wt-pane" id="wtPane"></section></div></div>';
@@ -292,11 +293,12 @@
       }).join('') || '<div class="wt-empty">אין תלמידים בכיתה</div>';
     }
 
-    function setOpen(open) { root.classList.toggle('wt-open', !!open); root.classList.toggle('wt-wide', (S.view === 'table' && S.cls === ALL) || S.view === 'today'); }
+    function setOpen(open) { root.classList.toggle('wt-open', !!open); root.classList.toggle('wt-wide', (S.view === 'table' && S.cls === ALL) || S.view === 'today' || S.view === 'contests'); }
 
     function drawPane() {
       const pane = $('#wtPane');
       if (S.view === 'today' && window.cv3WriteTabs) { drawToday(); return; }
+      if (S.view === 'contests' && window.cv3WriteContests) { drawContests(); return; }
       if (!S.metrics.length) return;
       if (!S.cls) { pane.innerHTML = '<div class="wt-empty"><i class="bi bi-people"></i>בחר כיתה כדי להתחיל</div>'; setOpen(false); return; }
       if (S.view === 'table') { drawTable(); return; }
@@ -318,6 +320,14 @@
           S.view = 'form'; S.tab = 'tasks'; S.sel = s.id; S.draftFor = null; S.forceNew = false; drawList(); drawPane();
         },
       });
+    }
+
+    // ── תחרויות וחידות ──
+    function drawContests() {
+      setOpen(true);
+      $('#wtPane').innerHTML = '<div class="wt-ph"><button type="button" class="btn-ghost sm wt-back" id="wtBack"><i class="bi bi-arrow-right"></i> לרשימה</button><h3>תחרויות וחידות</h3>' +
+        '<button type="button" class="btn-ghost sm" id="wtToForm"><i class="bi bi-pencil"></i> חזרה לדיווח</button></div><div id="wtContestsBody"></div>';
+      window.cv3WriteContests.render($('#wtContestsBody'), { students, canWrite: S.canWrite }).catch(e => { console.error(e); window.UI.toast('טעינת התחרויות נכשלה', 'err'); });
     }
 
     // ── מבט כיתתי: תלמידים × מדדים, הערך האחרון ──
@@ -582,6 +592,7 @@
         case 'wtClear': S.draft = {}; S.notes = {}; S.openNotes = {}; drawForm(); return;
         case 'wtNew': S.forceNew = true; S.draftFor = null; drawForm(); return;
         case 'wtBackToday': S.forceNew = false; S.draftFor = null; drawForm(); return;
+        case 'wtContests': S.view = 'contests'; S.sel = null; drawList(); drawPane(); return;
         case 'wtToday': S.view = 'today'; S.sel = null; drawList(); drawPane(); return;
         case 'wtPrev': case 'wtNext': {
           const i = S.kids.findIndex(k => String(k.id) === String(S.sel)); const n = S.kids[i + (t.id === 'wtNext' ? 1 : -1)];

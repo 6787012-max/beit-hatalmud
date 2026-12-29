@@ -144,6 +144,29 @@
     return { list: open, counts: taskCounts(open), privateCount: live.filter(t => t.is_private && canManage(t, user)).length };
   }
 
-  window.cv3WriteCore = { firstLast, speedSeries, stages, printableTasks, KINDS, swStart, swAct, swRead, wpm, pctOf, wordCount, median, byDate, compareClass, previousOwn, fmtMs, MIN_COMPARE, newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
+  // ── מאגר פעילויות, תחרויות וחידות ──
+  const CATEGORIES = ['גרפותרפיה', 'כתיבה טיפולית', 'תרגול טכני', 'סדר המחברת', 'תחרות', 'חידה'];
+  const THERAPY = 'כתיבה טיפולית';
+  const NOTEBOOK = 'סדר המחברת';
+  const CONTEST_KINDS = ['תחרות', 'חידה'];
+  const byCategory = acts => CATEGORIES.map(c => ({ category: c, list: (acts || []).filter(a => a.category === c && a.active !== false)
+    .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id - b.id) })).filter(g => g.list.length);
+  // בחירה מהמאגר: כתיבה טיפולית מסומנת פרטית כברירת מחדל
+  const fromActivity = a => ({ title: a.title, content: a.instructions || '', activity_id: a.id, is_private: a.category === THERAPY });
+  function notebookCounts(tasks, acts) {
+    const ids = new Set((acts || []).filter(a => a.category === NOTEBOOK).map(a => String(a.id)));
+    const mine = liveRows(tasks).filter(t => ids.has(String(t.activity_id)));
+    return { total: mine.length, done: mine.filter(t => t.status === 'done').length };
+  }
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // תוכן המסך: רק כותרת, סוג ותוכן. התשובה נכנסת רק כש-withAnswer.
+  function showHtml(c, withAnswer) {
+    return '<div class="wts-in"><div class="wts-kind">' + esc(c.kind) + '</div><h1>' + esc(c.title) + '</h1><div class="wts-body">' + esc(c.body) + '</div>' +
+      (withAnswer && c.answer ? '<div class="wts-ans"><b>התשובה:</b> ' + esc(c.answer) + '</div>' : '') + '</div>' +
+      '<div class="wts-bar">' + (!withAnswer && c.answer ? '<button type="button" data-show-answer>הצגת התשובה</button>' : '') +
+      '<button type="button" data-show-close>סגירה</button></div>';
+  }
+
+  window.cv3WriteCore = { CATEGORIES, THERAPY, NOTEBOOK, CONTEST_KINDS, byCategory, fromActivity, notebookCounts, showHtml, firstLast, speedSeries, stages, printableTasks, KINDS, swStart, swAct, swRead, wpm, pctOf, wordCount, median, byDate, compareClass, previousOwn, fmtMs, MIN_COMPARE, newId, byCreated, PRIORITY, latestPlan, cleanGoals, suggestGoals,
     TASK_STATUS, liveRows, byDue, openToday, taskCounts, canManage };
 })();

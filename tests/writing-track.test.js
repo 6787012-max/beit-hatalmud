@@ -209,3 +209,22 @@ test('דף מסכם: משימות פרטיות לא מפורטות, וספירת
   assert.deepStrictEqual(plain([own.list.map(t => t.title), own.privateCount, own.counts.open]), [['גלוי'], 1, 0]);
   assert.strictEqual(C.printableTasks(tasks, { id: 'u2', role: 'מלמד' }).privateCount, 0);
 });
+
+test('תצוגה על המסך: בלי התשובה ובלי שמות, והתשובה רק אחרי בחירה נפרדת', () => {
+  const C = loadCore();
+  const c = { kind: 'חידה', title: 'חידה <1>', body: 'מה הדבר?', answer: 'תשובה-סודית', student: 'תלמיד לדוגמה', entries: ['תלמיד לדוגמה'] };
+  const hidden = C.showHtml(c, false);
+  assert.ok(hidden.includes('מה הדבר?') && hidden.includes('חידה &lt;1&gt;') && hidden.includes('data-show-answer'));
+  assert.ok(!hidden.includes('תשובה-סודית') && !hidden.includes('תלמיד לדוגמה'));
+  assert.ok(C.showHtml(c, true).includes('תשובה-סודית'));
+  assert.ok(!C.showHtml(c, true).includes('תלמיד לדוגמה'));
+});
+
+test('מאגר: כתיבה טיפולית פרטית כברירת מחדל, וספירת משימות סדר המחברת', () => {
+  const C = loadCore();
+  const acts = [{ id: 1, title: 'מכתב', category: 'כתיבה טיפולית', instructions: 'א' }, { id: 2, title: 'דפים', category: 'סדר המחברת' }, { id: 3, title: 'כבוי', category: 'סדר המחברת', active: false }];
+  assert.deepStrictEqual(plain(C.fromActivity(acts[0])), { title: 'מכתב', content: 'א', activity_id: 1, is_private: true });
+  assert.strictEqual(C.fromActivity(acts[1]).is_private, false);
+  assert.deepStrictEqual(plain(C.byCategory(acts).map(g => [g.category, g.list.map(a => a.id)])), [['כתיבה טיפולית', [1]], ['סדר המחברת', [2]]]);
+  assert.deepStrictEqual(plain(C.notebookCounts([{ activity_id: 2, status: 'done' }, { activity_id: 3, status: 'open' }, { activity_id: 1, status: 'done' }], acts)), { total: 2, done: 1 });
+});

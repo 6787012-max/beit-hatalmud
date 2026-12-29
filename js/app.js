@@ -389,7 +389,7 @@
         document.head.appendChild(s);
       });
       // הקבצים הנלווים קודם: writing-track.js מחליף את הרנדרר הזה ברגע שהוא נטען
-      return Promise.all(['js/writing-core.js', 'js/writing-tabs.js'].map(load)).then(() => load('js/writing-track.js'))
+      return Promise.all(['js/writing-core.js', 'js/writing-tabs.js', 'js/writing-contests.js'].map(load)).then(() => load('js/writing-track.js'))
         .then(() => window.cv3WriteTrack.render(target))
         .catch(e => { target.innerHTML = '<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><div>' + String(e && e.message || e) + '</div></div>'; });
     };
