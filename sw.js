@@ -2,7 +2,7 @@
 // network-first לנכסי האפליקציה: תיקון/עדכון שנפרס מגיע למשתמש מיד.
 // ה-cache משמש רק כגיבוי כשאין רשת. (cache-first עם CACHE קבוע גרם לכך
 // שמשתמש שטען את האתר פעם אחת המשיך לקבל את הגרסה הישנה לנצח.)
-const CACHE = 'cv3-v168';
+const CACHE = 'cv3-v169';
 const ASSETS = ['./', 'index.html', 'css/main.css', 'css/ads-editor.css', 'manifest.webmanifest', 'favicon.svg', 'icon-192.png',
   'js/config.js', 'js/phone-utils.js', 'js/session-store.js', 'js/supabase.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sortui.js', 'js/auth.js',
   'js/author.js', 'js/students.js', 'js/student-contacts.js', 'js/picker.js', 'js/behavior.js', 'js/tla.js', 'js/tla-autofill.js', 'js/letter.js', 'js/form-templates.js', 'css/letter.css', 'js/passport.js', 'js/shacharit.js', 'js/medical.js', 'js/meds-info.js', 'js/meds.js', 'js/books.js', 'js/reading-assess.js', 'js/writing-track.js', 'js/certificate.js', 'js/tracking.js', 'js/dashboard.js',
@@ -33,6 +33,7 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const u = new URL(e.request.url);
   if (u.origin !== location.origin) return;   // לא לשמור בקשות ל-Supabase/CDN
+  if (u.pathname.indexOf('/demo/') !== -1 || u.search.indexOf('token=') !== -1) return;   // הדגמה וקישורים חתומים: לא נשמרים
   e.respondWith(
     // cache:'no-cache' — תמיד מאמת מול השרת (304 אם לא השתנה), כדי שעדכון ייתפס מיד
     fetch(e.request, { cache: 'no-cache' })

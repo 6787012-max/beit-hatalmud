@@ -1,0 +1,196 @@
+// בדיקות לכפתור "והראנו בבנינו (הדגמה)": מוצג רק למשתמשים מורשים (לפי מספר משתמש), ההדגמה נטענת במסך מלא.
+// שום סיסמה אמיתית לא נכתבת כאן ולא נקראת מנתוני הדמו: המשתמשים נוצרים בזמן הבדיקה בתוך מצב הדמו בלבד.
+// שרת מדומה: tests/fixtures/vehareinu-stub.html במקום ההדגמה האמיתית, ו-Storage מדומה. בלי Supabase ובלי רשת חיצונית.
+// הרצה: node --test tests/vehareinu-demo.test.mjs
+// משתנים: PLAYWRIGHT_CORE (נתיב ל-playwright-core/index.js), DEMO_PORT (ברירת מחדל 8093)
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(here, '..');
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'C:/projects/beit-hatalmud/node_modules/playwright-core/index.js');
+const PORT = process.env.DEMO_PORT || '8093';
+const BASE = `http://127.0.0.1:${PORT}/`;
+const FIXTURE = BASE + 'tests/fixtures/vehareinu-stub.html';
+const TITLE = 'והראנו בבנינו - הדגמה';
+const TEST_PW = 'pw-test-only-1';                    // סיסמה בדויה לחשבון בדיקה שנוצר בזמן הריצה
+
+// בכניסה ראשונה app.js מרענן את הדף כשה-service worker תופס שליטה, וזה סוגר את ההדגמה באמצע הבדיקה.
+// מנטרלים אותו כאן בלבד; הסינון שלו עצמו נבדק בנפרד.
+const NO_SW = { serviceWorkers: 'block' };
+let server, browser;
+
+async function newPage(ctx) {
+  await ctx.route('**/*', route => (route.request().url().startsWith(BASE) ? route.continue() : route.abort()));
+  // רישום אחרון גובר: מכריח מצב הדמו (בלי Supabase), כך שהכניסה נעשית מול מצב הדמו המקומי בלבד
+  await ctx.route('**/js/config.js', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: "window.CV3={INSTANCE:'beit-hatalmud',INSTANCE_NAME:'בדיקה',SUPABASE_URL:'',SUPABASE_ANON_KEY:''};window.CV3.DEMO=true;"
+  }));
+  return ctx.newPage();
+}
+// יוצר משתמש בדיקה בתוך מצב הדמו המקומי ומחזיר את המספר שלו
+async function addUser(page, name, role) {
+  await page.evaluate(async ({ name, role, pw }) => {
+    await window.store.add('users', { name, phone: '0000000000', password: pw, role, active: true });
+  }, { name, role, pw: TEST_PW });
+  return page.evaluate(async (name) => {
+    const list = await window.store.list('users');
+    return list.find(x => x.name === name).id;
+  }, name);
+}
+async function login(page, name) {
+  await page.locator('#loginTz').evaluate(el => el.removeAttribute('readonly'));
+  await page.locator('#loginPw').evaluate(el => el.removeAttribute('readonly'));
+  await page.fill('#loginTz', name);
+  await page.fill('#loginPw', TEST_PW);
+  await page.click('#loginBtn');
+  await page.waitForFunction(() => !!(window.Auth && window.Auth.currentUser), null, { timeout: 15000 });
+}
+// Storage מדומה: קישורים חתומים שמצביעים לקובץ הבדוי, או דחייה (כמו מדיניות שחוסמת)
+async function fakeStorage(page, mode) {
+  await page.evaluate(({ url, mode }) => {
+    window.vhDemo._setStorageForTest({
+      createSignedUrls: async (paths) => (mode === 'denied'
+        ? { data: null, error: { message: 'denied' } }
+        : { data: paths.map(p => ({ path: p, signedUrl: url, error: null })), error: null })
+    });
+  }, { url: FIXTURE, mode });
+}
+
+test.before(async () => {
+  server = spawn('python', ['-m', 'http.server', PORT, '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
+  for (let i = 0; i < 50; i++) { try { await fetch(BASE); break; } catch (_) { await new Promise(r => setTimeout(r, 200)); } }
+  browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-gpu'] });
+});
+test.after(async () => {
+  if (browser) await browser.close();
+  if (server) server.kill();
+});
+
+test('לפני כניסה הכפתור מוסתר', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  await page.goto(BASE);
+  assert.equal(await page.locator('#demoLink').count(), 1);
+  assert.equal(await page.locator('#demoLink').isHidden(), true);
+  await ctx.close();
+});
+
+test('משתמש מורשה רואה את הכפתור; משתמש אחר לא, וכתובת ישירה במערכת לא פותחת', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  await page.goto(BASE);
+  const allowedId = await addUser(page, 'בדיקה מורשה', 'מחנך');
+  const otherId = await addUser(page, 'בדיקה לא מורשה', 'מחנך');
+  await page.evaluate(id => { window.VH_DEMO_ALLOW = [id]; }, allowedId);
+  await login(page, 'בדיקה מורשה');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#demoLink').isVisible(), true);
+  await page.evaluate(() => window.Auth.logout && window.Auth.logout());
+  await page.waitForTimeout(500);
+  await login(page, 'בדיקה לא מורשה').catch(() => {});
+  await page.waitForTimeout(300);
+  assert.notEqual(otherId, allowedId);
+  assert.equal(await page.locator('#demoLink').isHidden(), true);
+  await page.goto(BASE + '#vehareinu-demo');
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#vhDemoOverlay').count(), 0);
+  await ctx.close();
+});
+
+test('מורשה: לחיצה פותחת את ההדגמה במסך מלא עם sandbox ופס קבוע; משתנים מוזרקים; קוד 4821 נכנס; חזרה סוגרת', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  await page.goto(BASE);
+  const id = await addUser(page, 'בדיקה מורשה', 'מחנך');
+  await page.evaluate(v => { window.VH_DEMO_ALLOW = [v]; }, id);
+  await login(page, 'בדיקה מורשה');
+  await fakeStorage(page, 'ok');
+  await page.click('#demoLink');
+  await page.locator('#vhDemoOverlay iframe').waitFor({ timeout: 15000 });
+  assert.ok((await page.locator('#vhDemoOverlay').innerText()).includes('הדגמה, נתונים לדוגמה בלבד'));
+  const frame = page.locator('#vhDemoOverlay iframe');
+  const sandbox = await frame.getAttribute('sandbox');
+  assert.ok(sandbox.includes('allow-scripts'));
+  assert.equal(sandbox.includes('allow-same-origin'), false, 'אסור allow-same-origin');
+  const fh = page.frameLocator('#vhDemoOverlay iframe');
+  await fh.locator('body').waitFor({ timeout: 10000 });
+  const fr = page.frames().find(f => f !== page.mainFrame());
+  const inj = await fr.evaluate(() => ({ nav0: window.KB_NAV0 === true, hasBooklet36: !!(window.KB_FILES && window.KB_FILES['booklet/p36.jpg']), hasVideo: !!(window.KB_FILES && window.KB_FILES['video.mp4']) }));
+  assert.deepEqual(inj, { nav0: true, hasBooklet36: true, hasVideo: true });
+  await fh.locator('#code').fill('4821');
+  await fh.locator('#enter').click();
+  await fh.locator('#app').waitFor({ timeout: 10000 });
+  await page.click('#vhDemoOverlay .vh-demo-back');
+  assert.equal(await page.locator('#vhDemoOverlay').count(), 0);
+  await ctx.close();
+});
+
+test('ההדגמה לא ניגשת לאחסון או לחלון האב, ואין בקשות רשת חיצוניות', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  const external = [];
+  page.on('request', r => { const u = r.url(); if (!u.startsWith(BASE) && !u.startsWith('blob:') && !u.startsWith('data:') && u !== 'about:srcdoc') external.push(u); });
+  await page.goto(BASE);
+  const id = await addUser(page, 'בדיקה מורשה', 'מחנך');
+  await page.evaluate(v => { window.VH_DEMO_ALLOW = [v]; }, id);
+  await login(page, 'בדיקה מורשה');
+  await fakeStorage(page, 'ok');
+  await page.click('#demoLink');
+  await page.locator('#vhDemoOverlay iframe').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+  const fr = page.frames().find(f => f !== page.mainFrame());
+  assert.ok(fr, 'ההדגמה חייבת להיות פריים');
+  const access = await fr.evaluate(() => {
+    const out = {};
+    try { void window.parent.document.title; out.parent = 'open'; } catch (e) { out.parent = 'blocked'; }
+    try { void window.localStorage; out.storage = 'open'; } catch (e) { out.storage = 'blocked'; }
+    return out;
+  });
+  assert.equal(access.parent, 'blocked');
+  assert.equal(access.storage, 'blocked');
+  assert.deepEqual(external, [], 'אסור בקשות רשת חיצוניות');
+  await ctx.close();
+});
+
+test('הרשאה נדחתה או קישור פג: מוצגת הודעה ברורה ואין מסגרת', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  await page.goto(BASE);
+  const id = await addUser(page, 'בדיקה מורשה', 'מחנך');
+  await page.evaluate(v => { window.VH_DEMO_ALLOW = [v]; }, id);
+  await login(page, 'בדיקה מורשה');
+  await fakeStorage(page, 'denied');
+  await page.click('#demoLink');
+  await page.locator('#vhDemoOverlay .vh-demo-msg').waitFor({ timeout: 10000 });
+  assert.ok((await page.locator('#vhDemoOverlay .vh-demo-msg').innerText()).includes('לא ניתן לפתוח את ההדגמה'));
+  assert.equal(await page.locator('#vhDemoOverlay iframe').count(), 0);
+  await ctx.close();
+});
+
+test('מנהל אחר, שאינו ברשימה, לא רואה את הכפתור', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  const page = await newPage(ctx);
+  await page.goto(BASE);
+  const otherAdmin = await addUser(page, 'בדיקה מנהל אחר', 'מנהל');
+  const listed = ['32f84274-a2e7-4929-b9f2-cd9c9258b2cc', 'efb7ba7d-3f92-4c36-957a-e3b18ad6882a'];
+  assert.equal(listed.includes(String(otherAdmin)), false, 'המנהל הבדוי לא ברשימה');
+  await login(page, 'בדיקה מנהל אחר');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#demoLink').isHidden(), true);
+  assert.equal(await page.evaluate(() => window.vhDemo.allowed(window.Auth.currentUser)), false);
+  await ctx.close();
+});
+
+test('שירות העבודה לא שומר קבצי הדגמה או קישורים חתומים (בדיקת קוד)', () => {
+  const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  assert.ok(sw.includes("u.origin !== location.origin"), 'הסינון לפי מקור קיים');
+  assert.ok(sw.includes("'/demo/'") && sw.includes("'token='"), 'חסימה מפורשת של נתיבי הדגמה וקישורים עם token');
+});

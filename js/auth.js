@@ -304,6 +304,9 @@
     // כפתור "מפת הסוגיה" בכותרת: למנהל בלבד (בקשת יוסף 14/12/2026)
     const gmLink = document.getElementById('gemaraLink');
     if (gmLink) gmLink.hidden = !isAdmin;
+    // הדגמה "והראנו בבנינו": רק משתמשים מורשים (רשימה מפורשת ב-vehareinu-demo.js)
+    const vhLink = document.getElementById('demoLink');
+    if (vhLink) vhLink.hidden = !(window.vhDemo && window.vhDemo.allowed(u));
     // כפתורי "משנה בעל פה" ו"בודק מבחנים": באותו כלל בדיוק כמו מפת הסוגיה (מנהל בלבד)
     const mishnaLink = document.getElementById('mishnaLink');
     if (mishnaLink) mishnaLink.hidden = !isAdmin;

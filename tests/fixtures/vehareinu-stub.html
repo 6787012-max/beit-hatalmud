@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><title>הדגמה לבדיקה</title></head>
+<body style="font-family:sans-serif">
+<!-- נתונים בדויים לבדיקה בלבד. לא ההדגמה האמיתית. -->
+<div id="gate"><input id="code" placeholder="קוד"><button id="enter">כניסה</button></div>
+<div id="app" hidden><p>ההדגמה נטענה</p><button id="print">הדפסה</button></div>
+<script>
+  if (window.KB_NAV0 === true) document.body.setAttribute('data-nav', '0');
+  window.__fileKeys = Object.keys(window.KB_FILES || {});
+  document.getElementById('enter').addEventListener('click', function () {
+    if (document.getElementById('code').value === '4821') {
+      document.getElementById('gate').hidden = true;
+      document.getElementById('app').hidden = false;
+    }
+  });
+  document.getElementById('print').addEventListener('click', function () { window.print(); });
+</script>
+</body></html>
