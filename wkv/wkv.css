@@ -411,6 +411,42 @@ body.wkv-pv-open{overflow:hidden}
 .wk-modal-bg.wk-ins-bg{user-select:none;-webkit-user-select:none}
 .wk-ins-bg input,.wk-ins-bg .wk-prev{user-select:text;-webkit-user-select:text}
 .wk-ins .wk-pickbar{position:sticky;top:0;bottom:0;z-index:2;box-shadow:0 0 8px rgba(0,30,45,.18)}
+/* כלי עיצוב קטנים: שתי שורות, בגובה של כפתור רגיל */
+.wkv-root .wk-ribbon .rg-fmt{display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,18px);align-content:center;gap:0 1px}
+.wkv-root .wk-ribbon .rg-fmt .rb.rb-s{min-width:24px;height:18px;padding:0 3px;justify-content:center;gap:0}
+.wkv-root .rb-s .gl{font:700 14px/1 "Times New Roman",serif;color:#222}
+.wkv-root .rb-s .gl-c{border-bottom:3px solid #c00000;padding:0 2px;line-height:.9}
+.wkv-root .rb-s .gl-m{background:#ffff66;padding:0 3px}
+.wkv-root .wk-pal{position:fixed;z-index:60;display:grid;grid-template-columns:repeat(4,26px);gap:5px;padding:8px;background:#fff;border:1px solid #bbb;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+.wkv-root .wk-pal[hidden]{display:none}
+.wkv-root .wk-pal .sw{width:26px;height:26px;border:1px solid #777;border-radius:4px;cursor:pointer;padding:0}
+.wkv-root .wk-pal .sw-none{grid-column:1/-1;font:600 .8rem var(--ui);padding:3px;border:1px solid #bbb;border-radius:4px;background:#fff;cursor:pointer}
+/* צבע סימון יוצא גם בהדפסה */
+.wkv-root span[style*="background"], #wkv-print-host span[style*="background"]{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+/* חלונית חיפוש והחלפה: צפה בצד, לא מזיזה את הסרגל ולא את הדף */
+.wkv-root .wk-find{position:fixed;left:14px;bottom:14px;z-index:50;display:flex;flex-direction:column;gap:5px;padding:8px;background:#f3f6fa;border:1px solid #9bb0cc;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.22);direction:rtl}
+.wkv-root .wk-find[hidden]{display:none}
+.wkv-root .wk-find .fr{display:flex;gap:4px}
+.wkv-root .wk-find input{width:190px;font:500 .95rem var(--ui);padding:4px 6px;border:1px solid #bbb;border-radius:4px}
+.wkv-root .wk-find button{font:600 .8rem var(--ui);border:1px solid #b7c6da;background:#fff;border-radius:4px;padding:3px 9px;cursor:pointer}
+.wkv-root .wk-find button:hover{background:#e3ecf7}
+.wkv-root .wk-find .fc{font:600 .8rem var(--ui);color:#1d3f73;min-height:1em}
+::highlight(wk-find){background-color:#ff9632;color:#000}
+/* תבליטים ומספור בסיכומים */
+.wkv-root .sumtext[data-list]{counter-reset:shc}
+.wkv-root .sumtext[data-list]>div{counter-increment:shc;position:relative;padding-inline-start:1.4em}
+.wkv-root .sumtext[data-list]>div::before{content:"\2022";position:absolute;inset-inline-start:0;font-weight:700}
+.wkv-root .sumtext[data-list=num]>div::before{content:counter(shc,decimal) "."}
+.wkv-root .short-t[data-list=bul]>div::before,.wkv-root .pg .short-t[data-list=bul]>div::before{content:"\2022 "}
+/* מרווח שורות לדף: רק כשנבחר */
+.wkv-root .sheet.pg[data-lh="1.15"]{--lh:1.15}
+.wkv-root .sheet.pg[data-lh="1.5"]{--lh:1.5}
+.wkv-root .sheet.pg[data-lh="2"]{--lh:2}
+.wkv-root .pg[data-lh] .line,.wkv-root .pg[data-lh] .range,.wkv-root .pg[data-lh] h2.sh{line-height:calc(1.06 * var(--lh))}
+.wkv-root .pg[data-lh] .sumbox{line-height:calc(1.6222 * var(--lh))}
+.wkv-root .pg[data-lh] .shortbox,.wkv-root .pg[data-lh] .mishna{line-height:calc(1.149 * var(--lh))}
+.wkv-root .pg[data-lh] .stbl{line-height:calc(1.12 * var(--lh))}
+.wkv-root .wk-ribbon .rg-fmt select{height:18px;font:600 .68rem var(--ui);padding:0;border:1px solid #bbb;border-radius:4px;background:#fff;width:auto}
 /* סיכום קצר: שורה נוספת בתוך אותו סעיף, בלי מספר */
 .wkv-root .short-t>div[data-cont]{counter-increment:none}
 .wkv-root .short-t>div[data-cont]::before,.wkv-root .pg .short-t>div[data-cont]::before,.wkv-root .short-t[data-num=dec]>div[data-cont]::before,.wkv-root .pg .short-t[data-num=dec]>div[data-cont]::before{content:none}
