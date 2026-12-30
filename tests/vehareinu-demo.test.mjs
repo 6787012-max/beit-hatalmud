@@ -175,6 +175,57 @@ test('הרשאה נדחתה או קישור פג: מוצגת הודעה ברור
   await ctx.close();
 });
 
+async function openAs(ctx, route) {
+  const page = await newPage(ctx);
+  await page.route('**/vehareinu-stub.html*', route);
+  await page.goto(BASE);
+  const id = await addUser(page, 'בדיקה מורשה', 'מחנך');
+  await page.evaluate(v => { window.VH_DEMO_ALLOW = [v]; }, id);
+  await login(page, 'בדיקה מורשה');
+  await fakeStorage(page, 'ok');
+  await page.click('#demoLink');
+  return page;
+}
+const STUB = fs.readFileSync(path.join(here, 'fixtures', 'vehareinu-stub.html'), 'utf8');
+const okStub = r => r.fulfill({ contentType: 'text/html', body: STUB });
+
+test('רשת איטית: בזמן ההורדה מוצג חיווי טעינה, ולא מסך ריק', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  let free; const gate = new Promise(r => { free = r; });
+  const page = await openAs(ctx, async r => { await gate; await okStub(r); });
+  await page.locator('.vh-demo-load').waitFor({ timeout: 5000 });
+  assert.ok((await page.locator('.vh-demo-load').innerText()).includes('ההדגמה נטענת'));
+  free();
+  await page.frameLocator('#vhDemoOverlay iframe').locator('#code').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.vh-demo-load').isVisible(), false, 'החיווי נעלם כשההדגמה מוצגת');
+  await ctx.close();
+});
+
+test('ההורדה נקטעה פעם אחת: מנסים שוב לבד וההדגמה נפתחת', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  let n = 0;
+  const page = await openAs(ctx, r => (++n === 1 ? r.abort() : okStub(r)));
+  await page.frameLocator('#vhDemoOverlay iframe').locator('#code').waitFor({ timeout: 10000 });
+  assert.equal(n, 2);
+  await ctx.close();
+});
+
+test('נחסם בסינון (418): הודעה עם הסיבה והקוד, וכפתור לנסות שוב שעובד', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  let blocked = true;
+  const page = await openAs(ctx, r => (blocked ? r.fulfill({ status: 418, body: 'x' }) : okStub(r)));
+  const box = page.locator('#vhDemoOverlay .vh-demo-msg');
+  await box.waitFor({ timeout: 10000 });
+  const txt = await box.innerText();
+  assert.ok(txt.includes('סינון האינטרנט') && txt.includes('http-418'), txt);
+  assert.equal(await page.locator('#vhDemoOverlay iframe').count(), 0);
+  blocked = false;
+  await page.click('.vh-demo-again');
+  await page.frameLocator('#vhDemoOverlay iframe').locator('#code').waitFor({ timeout: 10000 });
+  assert.equal(await box.isVisible(), false);
+  await ctx.close();
+});
+
 test('מנהל אחר, שאינו ברשימה, לא רואה את הכפתור', async () => {
   const ctx = await browser.newContext(NO_SW);
   const page = await newPage(ctx);
