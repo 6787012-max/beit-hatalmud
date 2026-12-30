@@ -971,7 +971,7 @@
   // מנתחים לפסקאות של רצפים: [{ al, runs: [{ t, b, sz }] }]. כל הקוד (מסך, הדפסה, וורד) עובד על המבנה הזה.
   function parseRuns(html) {
     const tpl = document.createElement('template'); tpl.innerHTML = html;
-    const paras = []; let cur = { al: '', runs: [] };
+    const paras = []; let cur = { al: '', runs: [] };   // cont: שורה נוספת בתוך אותו סעיף (בלי מספר)
     const flush = () => { if (cur.runs.some(r => r.t.trim() !== '' || r.b)) paras.push(cur); cur = { al: '', runs: [] }; };
     const szOf = n => { const m = /font-size:\s*([\d.]+)\s*pt/i.exec(n.getAttribute('style') || ''); if (!m) return 0; const v = Math.round(+m[1]); return SIZES.indexOf(v) >= 0 ? v : 0; };
     const walk = (node, st) => {
@@ -983,6 +983,7 @@
           if (tag === 'div' || tag === 'p') {
             flush();
             const al = n.getAttribute('data-al'); if (al && ALIGNS.indexOf(al) >= 0) cur.al = al;
+            if (n.hasAttribute('data-cont')) cur.cont = true;
             walk(n, st); flush(); continue;
           }
           const bold = tag === 'b' || tag === 'strong' || /font-weight:\s*(bold|[6-9]00)/i.test(n.getAttribute('style') || '');
@@ -1006,7 +1007,7 @@
     return x;
   }
   const runsHtml = runs => runs.map(runHtml).join('');
-  const parasHtml = paras => paras.map(p => '<div' + (p.al ? ` data-al="${p.al}"` : '') + '>' + runsHtml(p.runs) + '</div>').join('');
+  const parasHtml = paras => paras.map(p => '<div' + (p.al ? ` data-al="${p.al}"` : '') + (p.cont ? ' data-cont="1"' : '') + '>' + runsHtml(p.runs) + '</div>').join('');
   function sanitizeSum(html) { return parasHtml(parseRuns(html)); }
   // טקסט שורה: פסקה אחת. מחזיר '' אם אין עיצוב (אז שומרים רק טקסט רגיל)
   function inlineRuns(html) {
@@ -1258,7 +1259,7 @@
               // נשאר הרבה מקום בעמוד, או שהסיכום הקצר ארוך מעמוד שלם: הוא מתחיל כאן וממשיך לעמוד הבא, פסקה אחר פסקה
               flowShort = true;
               const list = [];
-              shorts.querySelectorAll('.shortbox').forEach(bx => Array.from(bx.querySelectorAll('.sumtext > div')).forEach((p, i) => { const q = p.getBoundingClientRect(); list.push({ bx, i, el: p, top: i ? q.top : bx.getBoundingClientRect().top, bot: q.bottom }); }));
+              shorts.querySelectorAll('.shortbox').forEach(bx => Array.from(bx.querySelectorAll('.sumtext > div')).forEach((p, i) => { const q = p.getBoundingClientRect(); list.push({ bx, i, n: Array.from(p.parentElement.children).slice(0, i).filter(x => !x.hasAttribute('data-cont')).length, el: p, top: i ? q.top : bx.getBoundingClientRect().top, bot: q.bottom }); }));
               for (let a = 0; a < list.length;) {
                 const room = (a ? BODY_H : avail) - 26 * PT;
                 let b2 = a; while (b2 < list.length && list[b2].bot - list[a].top <= room) b2++;
@@ -1314,7 +1315,7 @@
               of = A.bx; box = of.cloneNode(false); wr.appendChild(box);
               if (!A.i) box.appendChild(of.querySelector('.stl'));
               of._tx = of._tx || of.querySelector('.sumtext');
-              const tx = of._tx.cloneNode(false); tx.style.counterReset = 'shc ' + A.i; box.appendChild(tx);
+              const tx = of._tx.cloneNode(false); tx.style.counterReset = 'shc ' + A.n; box.appendChild(tx);
               const c = A.i ? null : of.querySelector('.lctl'); if (c) box.appendChild(c);
             }
             box.querySelector('.sumtext').appendChild(A.el);
@@ -2900,7 +2901,7 @@
         s += blankRuns(sp.dash + m[2], o, w => measure(w, false, pt * 96 / 72, fam), nbw(pt));
         if (m[3]) s += R(m[3], o);
       });
-      return { al: p.al, s };
+      return { al: p.al, cont: p.cont, s };
     });
   }
   /* כותרת שלב פתוחה: קו תחתון על רווחים קשיחים באורך הכותרת (נמדד באותו גופן וגודל), באותה פריסה כמו ב"סגור" */
@@ -3020,7 +3021,13 @@
         const paras = sumParas(sm.html, open, true);
         parts.push(P(R(sm.name || 'סיכום קצר', { font: SHORT_FONT, u: true, sz: SHORT_PT * 2 }), Object.assign({ keepNext: true, jc: 'center', before: 120 }, bx)));
         const hang = sm.hang ? { ind: [bx.ind[0] + HANG_TW, bx.ind[1]], hang: HANG_TW } : null;
-        paras.forEach((p, i) => parts.push(P(R((sm.num === 'dec' ? String(i + 1) : heNum(i + 1)) + (hang ? '.' : '. '), { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + (hang ? '<w:r><w:tab/></w:r>' : '') + p.s, Object.assign({ keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') }, bx, hang))));
+        let no = 0;
+        paras.forEach((p, i) => {
+          const o = { keepNext: !flowShort && i < paras.length - 1, keepLines: true, jc: jcOf(p.al, 'j') };
+          if (p.cont) { parts.push(P(p.s, Object.assign(o, bx, { ind: [bx.ind[0] + (hang ? HANG_TW : 300), bx.ind[1]] }))); return; }
+          no++;
+          parts.push(P(R((sm.num === 'dec' ? String(no) : heNum(no)) + (hang ? '.' : '. '), { font: SHORT_FONT, b: true, sz: SHORT_PT * 2 }) + (hang ? '<w:r><w:tab/></w:r>' : '') + p.s, Object.assign(o, bx, hang)));
+        });
         if (q < shorts.length - 1) parts.push(P('', { after: 120, line: 120 }));
       });
       final = SECT_COMMON(COLS1, 'continuous');
@@ -3247,10 +3254,13 @@
           const nm = sm.name || (isShort(sm) ? 'סיכום קצר' : 'סיכום');
           if (nm !== 'סיכום' && !(which === 'short' && nm === 'סיכום קצר')) body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));
           if (sm.tbl) { body.push(tblXml(sm, false), P('', { line: 120 })); return; }
-          parseRuns(sm.html).forEach((p, i) => {
-            const mk = sm.num === 'dec' ? (i + 1) + '.' : '•';
-            const runs = R(mk, { sz: 24 }) + '<w:r><w:tab/></w:r>' + p.runs.map(r => R(r.t, { b: r.b, sz: 24 })).join('');
-            body.push(P(runs, { jc: jcOf(p.al, 'j'), after: 40, ind: [HANG_TW, 0], hang: HANG_TW }));
+          let no = 0;
+          parseRuns(sm.html).forEach(p => {
+            const txt = p.runs.map(r => R(r.t, { b: r.b, sz: 24 })).join('');
+            if (p.cont) { body.push(P(txt, { jc: jcOf(p.al, 'j'), after: 40, ind: [HANG_TW, 0] })); return; }
+            no++;
+            const mk = sm.num === 'dec' ? no + '.' : '•';
+            body.push(P(R(mk, { sz: 24 }) + '<w:r><w:tab/></w:r>' + txt, { jc: jcOf(p.al, 'j'), after: 40, ind: [HANG_TW, 0], hang: HANG_TW }));
           });
         });
       });
@@ -3969,6 +3979,39 @@
     }
     return Array.from(sh.querySelectorAll(BLOCK_SEL)).filter(el => { try { return rng.intersectsNode(el); } catch (e) { return false; } });
   }
+  // ירידת שורה בסיכום קצר בלי מספר חדש (כמו Shift+Enter בוורד), ו-Enter רגיל משורה כזאת פותח שוב מספר
+  const curPara = field => { const sel = getSelection(); if (!sel.rangeCount) return null; let n = sel.anchorNode; while (n && n.parentNode !== field) n = n.parentNode; return n && n.nodeType === 1 && n.tagName === 'DIV' ? n : null; };
+  const shortField = () => { const sel = getSelection(); const n = sel.rangeCount && sel.anchorNode; const el = n && (n.nodeType === 1 ? n : n.parentElement); return el && el.closest ? el.closest('#wkSheet .short-t[data-f="sum"]') : null; };
+  function shortBreak(cont) {
+    const f = shortField();
+    if (MODE === 'open' || !f) { if (cont) toast('עומדים עם הסמן בתוך סיכום קצר, ואז לוחצים.', 3500); return false; }
+    if (multiRange()) { toast('מסמנים בתוך סיכום קצר אחד, או עומדים עם הסמן.', 3500); return false; }
+    beforeStructural();
+    if (!getSelection().isCollapsed) document.execCommand('delete');   // כמו Enter: הסימון מוחלף בירידת השורה
+    const cur = curPara(f);
+    if (cont && cur) {
+      // בתחילת שורה לא נוצרת שורה ריקה: השורה עצמה מאבדת את המספר ומצטרפת לסעיף שמעליה
+      const r = document.createRange(); r.selectNodeContents(cur); const sel = getSelection(); r.setEnd(sel.anchorNode, sel.anchorOffset);
+      if (!r.toString().replace(/[\s\u200b]/g, '')) {
+        if (!cur.previousElementSibling) { toast('השורה הראשונה בסיכום תמיד ממוספרת.', 3000); return false; }
+        cur.setAttribute('data-cont', '1'); syncSum(f); schedulePages(); scheduleSave(); return true;
+      }
+    }
+    document.execCommand('insertParagraph');
+    const p = curPara(f);
+    if (p) { if (cont) p.setAttribute('data-cont', '1'); else p.removeAttribute('data-cont'); }
+    syncSum(f); schedulePages(); scheduleSave();
+    return true;
+  }
+  function shortEnter(e) {
+    if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || MODE === 'open') return;
+    const f = shortField(); if (!f || multiRange()) return;
+    const p = curPara(f);
+    if (!e.shiftKey && !(p && p.hasAttribute('data-cont'))) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    shortBreak(e.shiftKey);
+  }
+
   function syncSum(el) { const tx = el.closest('.sumtext'); const c = ctxOf(tx); S.stages[c.si].sums[c.xi].html = sanitizeSum(sameFields(tx).map(x => x.innerHTML).join('')); }
   function setAlign(a) {
     if (!needEdit()) return;
@@ -4156,7 +4199,7 @@
           <div class="rg">${rb('wkAddLine', ic('addline'), 'שורה חדשה', 'מוסיף שורה חדשה במקום הסמן, מתחת לשורה שבה אתם עומדים (או מעליה, לפי הבחירה משמאל). קיצור: Enter באמצע שורה מפצל אותה', { attr: 'data-edit' })}${rb('wkAddHead', ic('heading'), 'כותרת', 'מוסיף שורת כותרת מודגשת במקום הסמן: למשל מתחת לכותרת הנושא או מעל שורה', { attr: 'data-edit' })}<div class="rb rb-seg" title="היכן תיכנס שורה או כותרת חדשה ביחס לסמן"><span class="seg"><button data-ins="below" class="on">מתחת לסמן</button><button data-ins="above">מעל הסמן</button></span><span class="rl">מקום ההוספה</span></div></div>
         </div>
         <div class="wk-tabpanel" data-tab="add" id="wkPanelAdd" role="tabpanel">
-          <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkHang', ic('num'), 'אותיות בחוץ', 'סיכום קצר שבו עומד הסמן: האות או המספר עומדים מחוץ לשורות, וכל הטקסט מיושר לידם', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
+          <div class="rg">${rb('wkAddStage', ic('addstage'), 'שלב חדש', 'מוסיף שלב חדש אחרי השלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddSum', ic('addsum'), 'תיבת סיכום', 'מוסיף תיבת סיכום (מקווקוות, גופן יד) לשלב שבו אתם עומדים', { attr: 'data-edit' })}${rb('wkAddShort', ic('short'), 'סיכום קצר', 'מוסיף סיכום קצר: מסגרת רציפה, תיבה מרובעת בסוף הדף', { attr: 'data-edit' })}${rb('wkCont', ic('addline'), 'שורה בלי מספר', 'בסיכום קצר: יורד שורה בתוך אותו סעיף, בלי מספר חדש (גם Shift+Enter)', { attr: 'data-edit' })}${rb('wkNum', ic('num'), 'מספור 1. 2. 3.', 'סיכום קצר שבו עומד הסמן: מספרים (1. 2. 3.) במקום אותיות (א. ב. ג.). לחיצה נוספת מחזירה לאותיות', { attr: 'data-edit' })}${rb('wkHang', ic('num'), 'אותיות בחוץ', 'סיכום קצר שבו עומד הסמן: האות או המספר עומדים מחוץ לשורות, וכל הטקסט מיושר לידם', { attr: 'data-edit' })}${rb('wkInsert', ic('insert'), 'הכנס גמרא', 'מוסיף שורות מספריית הגמרא שבאתר: בוחרים פרק, ואז מאיפה עד איפה', { attr: 'data-edit' })}${rb('wkSuggest', ic('suggest'), 'הצעת אותיות', 'מציע אותיות בריבועים לפי הניסוח. הרב מאשר בלחיצה על כל ריבוע', { attr: 'data-edit' })}</div>
           <div class="rg">${rb('wkMishnaOn', ic('mishna'), 'הוסף משנה', 'מוסיף תיבת משנה בראש הדף. בלי זה אין משנה בדף, בוורד ובהדפסה', { attr: 'data-edit' })}${rb('wkMishnaOff', ic('mishnaoff'), 'הסר משנה', 'מסיר את תיבת המשנה מהדף (אפשר לבטל עם Ctrl+Z)', { attr: 'data-edit' })}${rb('wkMpR', ic('mpos'), 'משנה: ימין', 'מזיז את תיבת המשנה לימין הדף', { attr: 'data-edit' })}${rb('wkMpC', ic('mpos'), 'משנה: מרכז', 'ממרכז את תיבת המשנה', { attr: 'data-edit' })}${rb('wkMpL', ic('mpos'), 'משנה: שמאל', 'מזיז את תיבת המשנה לשמאל הדף', { attr: 'data-edit' })}${rb('wkMwMinus', ic('mw'), 'משנה: צרה', 'מצמצם את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}${rb('wkMwPlus', ic('mw'), 'משנה: רחבה', 'מרחיב את רוחב תיבת המשנה. אפשר גם לגרור את הקצה שלה', { attr: 'data-edit' })}</div>
         </div>
         <div class="wk-tabpanel" data-tab="struct" id="wkPanelStruct" role="tabpanel">
@@ -4213,6 +4256,7 @@
     sheet.addEventListener('focusout', onFocusOutNumber);
     sheet.addEventListener('mousedown', startMishnaDrag);
     sheet.addEventListener('mousedown', selMouseDown);
+    sheet.addEventListener('keydown', shortEnter, true);
     sheet.addEventListener('mousemove', selMouseMove);
     sheet.addEventListener('mouseup', () => { SEL_DRAG = null; });
     sheet.addEventListener('copy', e => onCopyCut(e, false));
@@ -4253,6 +4297,7 @@
     $('#wkAddShort').onclick = () => ribbonAdd('addsum', 'short');
     $('#wkNum').onclick = toggleShortNum;
     $('#wkHang').onclick = toggleShortHang;
+    $('#wkCont').onclick = () => shortBreak(true);
     $('#wkMishnaOn').onclick = mishnaOn;
     $('#wkMishnaOff').onclick = mishnaOff;
     $('#wkMpR').onclick = () => mishnaPos('r');

@@ -411,3 +411,7 @@ body.wkv-pv-open{overflow:hidden}
 .wk-modal-bg.wk-ins-bg{user-select:none;-webkit-user-select:none}
 .wk-ins-bg input,.wk-ins-bg .wk-prev{user-select:text;-webkit-user-select:text}
 .wk-ins .wk-pickbar{position:sticky;top:0;bottom:0;z-index:2;box-shadow:0 0 8px rgba(0,30,45,.18)}
+/* סיכום קצר: שורה נוספת בתוך אותו סעיף, בלי מספר */
+.wkv-root .short-t>div[data-cont]{counter-increment:none}
+.wkv-root .short-t>div[data-cont]::before,.wkv-root .pg .short-t>div[data-cont]::before,.wkv-root .short-t[data-num=dec]>div[data-cont]::before,.wkv-root .pg .short-t[data-num=dec]>div[data-cont]::before{content:none}
+.wkv-root .pg .short-t:not([data-hang])>div[data-cont]{padding-inline-start:1.3em}
