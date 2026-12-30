@@ -15,6 +15,7 @@
   var storageOverride = null;                           // לבדיקות בלבד
   var STALL_MS = 60000;                                 // כמה זמן בלי שום התקדמות עד שמוותרים על ניסיון
   var RETRY_MS = 1500;
+  var PAINT_MS = 45000;                                 // כמה מחכים שההדגמה תצויר אחרי שהגיעה
 
   var FILE_KEYS = ['video.mp4'];
   for (var i = 1; i <= 36; i++) FILE_KEYS.push('booklet/p' + (i < 10 ? '0' + i : String(i)) + '.jpg');
@@ -76,10 +77,11 @@
   // קוד קצר של הסיבה, כדי שאפשר יהיה לדעת מה קרה גם מצילום מסך
   function reason(e) {
     var m = String((e && e.message) || '');
-    return /^(http-\d+|stalled|partial|sign-failed|main-missing|no-storage)$/.test(m) ? m : 'network';
+    return /^(http-\d+|stalled|partial|blank|sign-failed|main-missing|no-storage)$/.test(m) ? m : 'network';
   }
   function explain(code) {
     if (code === 'http-418') return 'סינון האינטרנט ברשת הזאת לא פתח את הקובץ.';
+    if (code === 'blank') return 'ההדגמה הגיעה, אבל הדפדפן לא הציג אותה.';
     if (code === 'stalled') return 'החיבור לאינטרנט איטי מדי או נקטע.';
     if (code === 'network' || code === 'partial') return 'ההורדה נקטעה באמצע.';
     if (/^(sign-failed|main-missing|no-storage|http-40[013])$/.test(code)) return 'אין הרשאה, או שהכניסה למערכת פגה. כדאי לצאת, להיכנס ולנסות שוב.';
@@ -90,7 +92,10 @@
   function injectScript(html, files) {
     var json = JSON.stringify(files).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
       .replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-    var s = '<script>window.KB_NAV0=true;window.KB_FILES=' + json + ';</script>';
+    // ההדגמה מודיעה כשיש על המסך תוכן אמיתי; עד אז חיווי הטעינה נשאר, כדי שלא ייראה מסך לבן
+    var ready = "addEventListener('load',function(){var t=setInterval(function(){" +
+      "if(document.body&&document.body.innerText.trim()){clearInterval(t);parent.postMessage('vh-demo-ready','*');}},100);});";
+    var s = '<script>window.KB_NAV0=true;window.KB_FILES=' + json + ';' + ready + '</script>';
     if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, function (m) { return m + s; });
     return s + html;
   }
@@ -169,6 +174,17 @@
         loadText.textContent = 'ההדגמה נטענת: ' + (got / 1048576).toFixed(1) + ' מגה';
       }
     }
+    function painted(frame) {
+      return new Promise(function (ok, bad) {
+        var timer = setTimeout(function () { done(); bad(new Error('blank')); }, window.VH_DEMO_PAINT_MS || PAINT_MS);
+        function done() { clearTimeout(timer); window.removeEventListener('message', on); }
+        function on(ev) {
+          if (ev.source !== frame.contentWindow || ev.data !== 'vh-demo-ready') return;
+          done(); ok();
+        }
+        window.addEventListener('message', on);
+      });
+    }
     function attempt() {
       return signAll().then(function (got) {
         return download(got.mainUrl, progress).then(function (html) { return injectScript(html, got.files); });
@@ -194,12 +210,12 @@
         frame.setAttribute('sandbox', 'allow-scripts allow-modals');
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.style.cssText = 'flex:1;width:100%;border:0;background:#14323B;visibility:hidden;position:absolute;inset:0;height:100%';
-        frame.addEventListener('load', function () {
-          load.style.display = 'none';
-          frame.style.cssText = 'flex:1;width:100%;border:0;background:#fff';
-        });
         frame.srcdoc = doc;
         wrap.appendChild(frame);
+        return painted(frame).then(function () {
+          load.style.display = 'none';
+          frame.style.cssText = 'flex:1;width:100%;border:0;background:#14323B';
+        }, function (e) { frame.remove(); throw e; });
       }).catch(function (e) {
         if (!alive()) return;
         var c = reason(e);

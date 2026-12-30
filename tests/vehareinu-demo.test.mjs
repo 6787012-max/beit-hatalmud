@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -65,13 +65,23 @@ async function fakeStorage(page, mode) {
 }
 
 test.before(async () => {
-  server = spawn('python', ['-m', 'http.server', PORT, '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
-  for (let i = 0; i < 50; i++) { try { await fetch(BASE); break; } catch (_) { await new Promise(r => setTimeout(r, 200)); } }
+  // שרת קבצים קטן בתוך הבדיקה: http.server של פייתון השמיט לפעמים קובץ, והבדיקה נכשלה סתם
+  const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
+  server = http.createServer((req, res) => {
+    const rel = decodeURIComponent(new URL(req.url, BASE).pathname);
+    const file = path.join(ROOT, rel === '/' ? 'index.html' : rel);
+    if (!file.startsWith(ROOT)) { res.writeHead(403).end(); return; }
+    fs.readFile(file, (err, data) => {
+      if (err) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' }).end(data);
+    });
+  });
+  await new Promise((ok, bad) => { server.once('error', bad); server.listen(Number(PORT), '127.0.0.1', ok); });
   browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-gpu'] });
 });
 test.after(async () => {
   if (browser) await browser.close();
-  if (server) server.kill();
+  if (server) { server.closeAllConnections(); server.close(); }
 });
 
 test('לפני כניסה הכפתור מוסתר', async () => {
@@ -197,7 +207,8 @@ test('רשת איטית: בזמן ההורדה מוצג חיווי טעינה, �
   assert.ok((await page.locator('.vh-demo-load').innerText()).includes('ההדגמה נטענת'));
   free();
   await page.frameLocator('#vhDemoOverlay iframe').locator('#code').waitFor({ timeout: 10000 });
-  assert.equal(await page.locator('.vh-demo-load').isVisible(), false, 'החיווי נעלם כשההדגמה מוצגת');
+  await page.locator('.vh-demo-load').waitFor({ state: 'hidden', timeout: 2000 });
+  assert.equal(await page.locator('#vhDemoOverlay iframe').isVisible(), true, 'ההדגמה גלויה');
   await ctx.close();
 });
 
@@ -207,6 +218,17 @@ test('ההורדה נקטעה פעם אחת: מנסים שוב לבד וההדג
   const page = await openAs(ctx, r => (++n === 1 ? r.abort() : okStub(r)));
   await page.frameLocator('#vhDemoOverlay iframe').locator('#code').waitFor({ timeout: 10000 });
   assert.equal(n, 2);
+  await ctx.close();
+});
+
+test('הקובץ הגיע אבל לא צויר כלום: הודעה עם קוד, ולא מסך לבן', async () => {
+  const ctx = await browser.newContext(NO_SW);
+  await ctx.addInitScript(() => { window.VH_DEMO_PAINT_MS = 1500; });
+  const page = await openAs(ctx, r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head></head><body><script>throw new Error("x")</script></body></html>' }));
+  const box = page.locator('#vhDemoOverlay .vh-demo-msg');
+  await box.waitFor({ timeout: 10000 });
+  assert.ok((await box.innerText()).includes('(קוד: blank)'));
+  assert.equal(await page.locator('#vhDemoOverlay iframe').count(), 0);
   await ctx.close();
 });
 
