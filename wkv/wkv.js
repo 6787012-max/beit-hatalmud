@@ -3352,7 +3352,7 @@
         if (!open) entry(head, bm, 1);
         sums.forEach(sm => {
           const nm = sm.name || (isShort(sm) ? 'סיכום קצר' : 'סיכום');
-          if (nm !== 'סיכום' && !(which === 'short' && nm === 'סיכום קצר')) body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));
+          body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));   // תמיד כותרת: בלי זה סיכום בשם ברירת מחדל נראה כאילו יש לו את הכותרת של הסיכום שלפניו
           if (sm.tbl) { body.push(tblXml(sm, !!open), P('', { line: 120 })); return; }
           let no = 0;
           const paras = open ? sumParas(sm.html, true, isShort(sm))
