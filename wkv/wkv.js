@@ -2751,7 +2751,7 @@
   let PRINT_ST = null;
   function printOn() {
     if (PRINT_ST || !PV) return;
-    PRINT_ST = document.createElement('style'); PRINT_ST.textContent = '@page{size:A4;margin:0}'; document.head.appendChild(PRINT_ST);
+    PRINT_ST = document.createElement('style'); PRINT_ST.textContent = PV.page || '@page{size:A4;margin:0}'; document.head.appendChild(PRINT_ST);
     document.body.classList.add('wkv-printing');
   }
   function printOff() {
@@ -3326,7 +3326,8 @@
   /* ---------- דף סיכומים נפרד, בסדר של "סדורה משנתו" ---------- */
   const SUMS_NAMES = { sum: 'הסיכומים', short: 'הסיכומים הקצרים', all: 'כל הסיכומים' };
   function sumsOf(st, which) { return (st.sums || []).filter(sm => which === 'all' || (which === 'short') === isShort(sm)); }
-  function sumsDocx(all, which) {
+  // open (לתלמידים): כמו בוורד הפתוח של הדף. כותרת השלב והתשובות הופכות לקו (openHeadRuns, sumParas, tblXml), ולכן השלבים גם לא בתוכן העניינים
+  function sumsDocx(all, which, open) {
     const items = all.map(d => ({ d, stages: (d.stages || []).map((st, si) => ({ st, si, sums: sumsOf(st, which) })).filter(x => x.sums.length) })).filter(x => x.stages.length);
     if (!items.length) throw new Error('אין עדיין ' + SUMS_NAMES[which] + ' בסוגיות השמורות');
     const toc = [], body = []; let bm = 0, lastCh = null, tocCh = null;
@@ -3346,15 +3347,18 @@
       stages.forEach(({ st, si, sums }) => {
         const head = heNum(si + 1) + '] ' + (st.title || '');
         bm++;
-        body.push(mark(P(R(head, { b: true, sz: 26 }), { jc: 'start', before: 160, after: 60, keepNext: true, outline: 2 }), bm));
-        entry(head, bm, 1);
+        const hRuns = open ? openHeadRuns(heNum(si + 1) + ']', st.title || '', 13) : R(head, { b: true, sz: 26 });
+        body.push(mark(P(hRuns, { jc: 'start', before: 160, after: 60, keepNext: true, outline: 2 }), bm));
+        if (!open) entry(head, bm, 1);
         sums.forEach(sm => {
           const nm = sm.name || (isShort(sm) ? 'סיכום קצר' : 'סיכום');
           if (nm !== 'סיכום' && !(which === 'short' && nm === 'סיכום קצר')) body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));
-          if (sm.tbl) { body.push(tblXml(sm, false), P('', { line: 120 })); return; }
+          if (sm.tbl) { body.push(tblXml(sm, !!open), P('', { line: 120 })); return; }
           let no = 0;
-          parseRuns(sm.html).forEach(p => {
-            const txt = p.runs.map(r => R(r.t, { b: r.b, i: r.i, u: r.u, c: r.c, hl: r.hl, sz: 24 })).join('');
+          const paras = open ? sumParas(sm.html, true, isShort(sm))
+            : parseRuns(sm.html).map(p => ({ al: p.al, cont: p.cont, s: p.runs.map(r => R(r.t, { b: r.b, i: r.i, u: r.u, c: r.c, hl: r.hl, sz: 24 })).join('') }));
+          paras.forEach(p => {
+            const txt = p.s;
             if (p.cont) { body.push(P(txt, { jc: jcOf(p.al, 'j'), after: 40, ind: [HANG_TW, 0] })); return; }
             no++;
             const mk = sm.num === 'dec' || sm.list === 'num' ? no + '.' : '•';
@@ -3378,15 +3382,110 @@
     ];
     return { blob: zipStore(files), count: items.length, xml: doc };
   }
+  // הגופנים חייבים להיות טעונים לפני שמודדים את אורך קו ההשלמה
+  async function loadSumFonts() {
+    if (!document.fonts) return;
+    const all = [SUM_FONT_FAMILY, SHORT_FONT_FAMILY, 'David,"David CLM","David Libre",serif'];
+    const jobs = [].concat(...all.map(f => ['', 'bold '].map(w => document.fonts.load(w + '12px ' + f, 'אבג').catch(() => {}))));
+    await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 4000))]);
+  }
+  async function exportSumsWord(sel, which, open, dups) {
+    try {
+      if (open) await loadSumFonts();
+      const r = sumsDocx(sel, which, open);
+      download('וקשרתם וכתבתם - ' + SUMS_NAMES[which] + (open ? ' - פתוח' : '') + '.docx', r.blob);
+      toast(`${SUMS_NAMES[which]} ירדו לתיקיית ההורדות (${r.count} סוגיות). כשוורד שואל אם לעדכן שדות, לוחצים "כן". אם מספרי העמודים בתוכן לא נכונים: Ctrl+A ואז F9.`
+        + (dups.length ? ' שימו לב, לא נכללו דפים כפולים: ' + dups.join(', ') + '.' : ''), dups.length ? 25000 : 14000);
+    } catch (e) {
+      console.warn('[wkv] sums', e);
+      toast('לא הצלחתי להכין את הקובץ: ' + (e && e.message ? e.message : e), 9000);
+    }
+  }
+  // הסיכומים להדפסה: אותן תיבות שבדף עצמו (sumHtml). בפתוח אותם קווי השלמה שבדף (blankAnswers)
+  function sumsPrintHtml(items, which, open) {
+    let h = `<div class="sumsdoc"><div class="sd-h">${esc('וקשרתם וכתבתם – ' + SUMS_NAMES[which])}</div>`, lastCh = null;
+    items.forEach(d => {
+      if (d.chapter && d.chapter !== lastCh) { lastCh = d.chapter; h += `<div class="sd-ch">${esc(d.chapter)}</div>`; }
+      h += `<div class="sd-tp">נושא ${esc(topicNum(d.number))} – ${esc(d.title)}</div>` + (d.range ? `<div class="sd-rg">${esc(d.range)}</div>` : '');
+      (d.stages || []).forEach((st, si) => {
+        const sums = sumsOf(st, which);
+        if (!sums.length) return;
+        h += `<h2 class="sh"><span class="lbl">${heNum(si + 1)}]</span><span${open ? ' class="otitle"' : ''}>${esc(st.title || '')}</span></h2>`;
+        sums.forEach(sm => { h += sumHtml(sm, 0, si, open, '', false); });
+      });
+    });
+    return h + '</div>';
+  }
+  const SUMS_PAGE_CSS = '@page{size:A4;margin:14mm 14mm 16mm;@bottom-center{content:counter(page);font:11pt "David Libre",David,serif}}';
+  async function printSums(items, which, open) {
+    endTextBurst();
+    await loadSumFonts();
+    if (view !== 'list') return;
+    closePreview();
+    const bg = document.createElement('div'); bg.id = 'wkv-print-host'; bg.setAttribute('role', 'dialog'); bg.setAttribute('aria-label', 'תצוגה לפני הדפסה');
+    bg.innerHTML = `<div class="pv-bar"><b>תצוגה לפני הדפסה</b><span class="pv-n">${open ? 'פתוח לתלמידים' : 'סגור (עם תשובות)'}, סוגיות: ${items.length}</span><span class="pv-sp"></span>` +
+      `<button class="pv-main" data-pv="print">הדפסה</button><button data-pv="close">סגירה</button>` +
+      `<div class="pv-help"><b>לשמירה כקובץ PDF:</b> בחלון ההדפסה, בשורה של המדפסת, בוחרים "שמירה כ-PDF".</div></div>` +
+      `<div class="pv-pages wkv-root wkv-out mode-${open ? 'open' : 'closed'}"></div>`;
+    document.body.appendChild(bg); document.body.classList.add('wkv-pv-open');
+    PV = { bg, mode: open ? 'open' : 'closed', page: SUMS_PAGE_CSS };
+    bg.querySelector('[data-pv="print"]').onclick = () => printNow();
+    bg.querySelector('[data-pv="close"]').onclick = closePreview;
+    const box = bg.querySelector('.pv-pages');
+    box.innerHTML = sumsPrintHtml(items, which, open);
+    if (open) blankAnswers(box);   // מיד, בלי המתנה: שלא יהיה רגע שבו אפשר להדפיס את התשובות
+    await nextPaint();
+    if (PV && PV.bg === bg) printNow();
+  }
+  // חלון הבחירה: אילו סוגיות, סגור או פתוח, ואז וורד או הדפסה
+  let SUMS_WIN = null;
+  function closeSums() { if (SUMS_WIN) { SUMS_WIN.remove(); SUMS_WIN = null; } }
+  document.addEventListener('keydown', e => { if (SUMS_WIN && e.key === 'Escape') closeSums(); });
+  window.addEventListener('hashchange', closeSums);
+  function sumsDialog(all, which) {
+    const items = all.filter(d => (d.stages || []).some(st => sumsOf(st, which).length));
+    if (!items.length) throw new Error('אין עדיין ' + SUMS_NAMES[which] + ' בסוגיות השמורות');
+    closeSums();
+    let lastCh = null, list = '';
+    items.forEach((it, i) => {
+      const ch = it.chapter || 'אחר';
+      if (ch !== lastCh) { lastCh = ch; list += `<div class="wk-chh">${esc(ch)}</div>`; }
+      list += `<label><input type="checkbox" data-i="${i}" checked><span>נושא ${esc(topicNum(it.number))} – ${esc(it.title)}</span></label>`;
+    });
+    const d = document.createElement('div'); d.className = 'wk-modal-bg wkv-root';
+    d.innerHTML = `<div class="wk-modal wk-sums" role="dialog" aria-label="הורדה והדפסה של סיכומים"><h3>הורדה והדפסה: ${SUMS_NAMES[which]}</h3>` +
+      `<div class="sd-kind"><label><input type="radio" name="wksd" value="closed" checked><span>סגור (עם התשובות)</span></label><label><input type="radio" name="wksd" value="open"><span>פתוח לתלמידים (קו להשלמה)</span></label></div>` +
+      `<div class="sd-tools"><button data-a="all">סמן הכול</button><button data-a="none">נקה</button><span class="sd-n"></span></div>` +
+      `<div class="sd-list">${list}</div>` +
+      (all.dups && all.dups.length ? `<div class="sd-note">לא נכללו דפים כפולים: ${esc(all.dups.join(', '))}</div>` : '') +
+      `<div class="wk-actions"><button class="wk-ok" data-a="word">הורדת וורד</button><button class="wk-ok" data-a="print">הדפסה</button><button data-a="close">סגירה</button></div></div>`;
+    const boxes = Array.from(d.querySelectorAll('input[type=checkbox]'));
+    const picked = () => boxes.filter(x => x.checked).map(x => items[+x.dataset.i]);
+    const count = () => {
+      const n = picked().length;
+      d.querySelector('.sd-n').textContent = `נבחרו ${n} מתוך ${items.length}`;
+      d.querySelectorAll('[data-a=word],[data-a=print]').forEach(b => { b.disabled = !n; });
+    };
+    d.onchange = count;
+    d.onclick = e => {
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const a = b.dataset.a;
+      if (a === 'all' || a === 'none') { boxes.forEach(x => { x.checked = a === 'all'; }); count(); return; }
+      const sel = picked(), open = d.querySelector('input[name=wksd]:checked').value === 'open';
+      closeSums();
+      if (a === 'word') exportSumsWord(sel, which, open, all.dups || []);
+      else if (a === 'print') printSums(sel, which, open);
+    };
+    document.body.appendChild(d); SUMS_WIN = d; count();
+  }
   async function exportSums(which, btn) {
     if (bookBusy) { toast('הקובץ הקודם עוד בהכנה, רגע אחד.'); return; }
     bookBusy = true; if (btn) btn.classList.add('dis');
     try {
       toast('אוסף את הסיכומים מכל הסוגיות...', 600000); await nextPaint();
-      const all = await loadAllSheets(), r = sumsDocx(all, which);
-      download('וקשרתם וכתבתם - ' + SUMS_NAMES[which] + '.docx', r.blob);
-      toast(`${SUMS_NAMES[which]} ירדו לתיקיית ההורדות (${r.count} סוגיות). כשוורד שואל אם לעדכן שדות, לוחצים "כן". אם מספרי העמודים בתוכן לא נכונים: Ctrl+A ואז F9.`
-        + (all.dups.length ? ' שימו לב, לא נכללו דפים כפולים: ' + all.dups.join(', ') + '.' : ''), all.dups.length ? 25000 : 14000);
+      const all = await loadAllSheets();
+      document.querySelectorAll('.wk-toast').forEach(x => x.remove());
+      if (view === 'list') sumsDialog(all, which);
     } catch (e) {
       console.warn('[wkv] sums', e);
       toast('לא הצלחתי להכין את הקובץ: ' + (e && e.message ? e.message : e), 9000);
@@ -4802,7 +4901,7 @@
         <button id="wkBkPdfC">PDF סגור</button><button id="wkBkPdfO">PDF פתוח</button><button id="wkBkWdC">וורד סגור</button><button id="wkBkWdO">וורד פתוח</button>
       </div>
       <div class="wk-bar" style="position:static;border-radius:14px;margin-bottom:12px">
-        <b style="flex:1">דף סיכומים נפרד מכל הסוגיות, עם תוכן עניינים (וורד)</b>
+        <b style="flex:1">דף סיכומים נפרד: בוחרים סוגיות, ומורידים לוורד או מדפיסים</b>
         <button id="wkSumAll">כל הסיכומים</button><button id="wkSumReg">סיכומים</button><button id="wkSumShort">סיכומים קצרים</button>
       </div>
       <div class="wk-sub">הסוגיות מסודרות לפי פרק ונושא. לוחצים על "פתח" כדי לערוך סוגיה, או על "סוגיה חדשה" כדי לפתוח דף חדש.</div>

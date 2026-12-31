@@ -451,3 +451,27 @@ body.wkv-pv-open{overflow:hidden}
 .wkv-root .short-t>div[data-cont]{counter-increment:none}
 .wkv-root .short-t>div[data-cont]::before,.wkv-root .pg .short-t>div[data-cont]::before,.wkv-root .short-t[data-num=dec]>div[data-cont]::before,.wkv-root .pg .short-t[data-num=dec]>div[data-cont]::before{content:none}
 .wkv-root .pg .short-t:not([data-hang])>div[data-cont]{padding-inline-start:1.3em}
+/* חלון בחירת הסיכומים, ודף ההדפסה שלהם */
+.wk-modal.wk-sums{width:min(620px,94vw);display:flex;flex-direction:column}
+.wk-modal.wk-sums label{display:flex;align-items:center;gap:9px;margin:0;padding:5px 4px;font-size:1rem;color:#111;cursor:pointer}
+.wk-modal.wk-sums label input{width:19px;height:19px;flex:none;margin:0}
+.wk-modal .sd-kind{display:flex;flex-wrap:wrap;gap:4px 22px;margin:2px 0 8px;font-weight:700}
+.wk-modal .sd-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+.wk-modal .sd-tools button{font:600 .92rem var(--ui);border:1px solid var(--line,#e4e9ef);border-radius:10px;padding:6px 14px;background:#fff;cursor:pointer}
+.wk-modal .sd-n{font-weight:700;color:#7a2e00}
+.wk-modal .sd-list{flex:1 1 auto;min-height:110px;overflow:auto;border:1px solid var(--line,#e4e9ef);border-radius:10px;padding:2px 10px 6px}
+.wk-modal.wk-sums .sd-list label:hover{background:#f0f7fa}
+.wk-modal .sd-note{margin-top:6px;font-size:.85rem;color:#7a2e00}
+.wk-modal.wk-sums .wk-actions button:disabled{opacity:.45;cursor:default}
+#wkv-print-host .sumsdoc{box-sizing:border-box;flex:none;width:595pt;max-width:100%;background:#fff;color:#111;padding:36pt 48pt;font-family:var(--wk-body);direction:rtl}
+.wkv-root .sumsdoc .sd-h{font:700 17pt var(--wk-head);text-align:center;margin:0 0 8pt}
+.wkv-root .sumsdoc .sd-ch{font:700 15pt var(--wk-head);text-align:center;margin:14pt 0 2pt;break-after:avoid}
+.wkv-root .sumsdoc .sd-tp{font:700 14pt var(--wk-head);text-align:center;margin:10pt 0 2pt;break-after:avoid}
+.wkv-root .sumsdoc .sd-rg{font-size:11pt;text-align:center;break-after:avoid}
+.wkv-root .sumsdoc h2.sh{margin:8pt 0 5pt}
+.wkv-root .sumsdoc h2.sh .lbl{display:inline;font:inherit;color:inherit;text-align:inherit;margin:0;margin-inline-end:.3em;padding:0}
+.wkv-root .sumsdoc .shortbox.stbox{width:auto;border:0;padding:0}
+@media print{
+  body.wkv-printing #wkv-print-host .sumsdoc{width:auto;max-width:none;margin:0;padding:0}
+  body.wkv-printing .sumsdoc .stbl tr{break-inside:avoid}
+}
