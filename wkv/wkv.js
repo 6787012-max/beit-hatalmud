@@ -3345,11 +3345,14 @@
       entry(title, bm, 0);
       if (d.range) body.push(P(R(d.range, { sz: 22 }), { jc: 'center', after: 100, keepNext: true }));
       stages.forEach(({ st, si, sums }) => {
-        const head = heNum(si + 1) + '] ' + (st.title || '');
-        bm++;
-        const hRuns = open ? openHeadRuns(heNum(si + 1) + ']', st.title || '', 13) : R(head, { b: true, sz: 26 });
-        body.push(mark(P(hRuns, { jc: 'start', before: 160, after: 60, keepNext: true, outline: 2 }), bm));
-        if (!open) entry(head, bm, 1);
+        // בסיכומים הקצרים בלבד אין כותרת שלב (לא מעל הסיכומים ולא בתוכן העניינים): כך ביקש הרב לינצ'נר
+        if (which !== 'short') {
+          const head = heNum(si + 1) + '] ' + (st.title || '');
+          bm++;
+          const hRuns = open ? openHeadRuns(heNum(si + 1) + ']', st.title || '', 13) : R(head, { b: true, sz: 26 });
+          body.push(mark(P(hRuns, { jc: 'start', before: 160, after: 60, keepNext: true, outline: 2 }), bm));
+          if (!open) entry(head, bm, 1);
+        }
         sums.forEach(sm => {
           const nm = sm.name || (isShort(sm) ? 'סיכום קצר' : 'סיכום');
           body.push(P(R(nm, { b: true, sz: 24 }), { jc: 'start', before: 80, keepNext: true }));   // תמיד כותרת: בלי זה סיכום בשם ברירת מחדל נראה כאילו יש לו את הכותרת של הסיכום שלפניו
@@ -3410,7 +3413,8 @@
       (d.stages || []).forEach((st, si) => {
         const sums = sumsOf(st, which);
         if (!sums.length) return;
-        h += `<h2 class="sh"><span class="lbl">${heNum(si + 1)}]</span><span${open ? ' class="otitle"' : ''}>${esc(st.title || '')}</span></h2>`;
+        // בסיכומים הקצרים בלבד בלי כותרת שלב (כמו בוורד)
+        if (which !== 'short') h += `<h2 class="sh"><span class="lbl">${heNum(si + 1)}]</span><span${open ? ' class="otitle"' : ''}>${esc(st.title || '')}</span></h2>`;
         sums.forEach(sm => { h += sumHtml(sm, 0, si, open, '', false); });
       });
     });
